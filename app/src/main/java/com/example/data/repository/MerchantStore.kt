@@ -26,10 +26,6 @@ class MerchantStore(
     private fun prefs() = context.getSharedPreferences("merchant_paging", Context.MODE_PRIVATE)
     private fun currentOwner(): String =
         secureStorage?.getString(SecureStorage.KEY_USER_ID, null)?.takeIf { it.isNotBlank() } ?: "anonymous"
-
-    // G-39: paging state is persisted per owner (survives process death and
-    // does not bleed across accounts). Caller must hold pageMutex (or be in
-    // IO context at start after acquiring it).
     private fun restorePagingLocked() {
         val owner = currentOwner()
         if (pagingOwner == owner) return
@@ -64,8 +60,6 @@ class MerchantStore(
     fun getAllMerchants(): Flow<List<MerchantEntity>> = shopDao.getAllMerchants()
     suspend fun getMerchantProfile(id: String): MerchantEntity? = withContext(Dispatchers.IO) {
         shopDao.getMerchantById(id)?.let { return@withContext it }
-        // G-39: fetch on miss — there is no get-user-by-id endpoint, so scan
-        // the first merchant pages (bounded) for this id and upsert it.
         try {
             for (page in 1..3) {
                 val resp = aiApiService.getMerchants(page = page, limit = PAGE_SIZE)
@@ -86,7 +80,6 @@ class MerchantStore(
     private suspend fun upsertMerchants(users: List<com.example.data.ai.dto.MerchantSyncDto>) {
         val mdb = com.example.data.database.ShopDatabase.getDatabase(context)
         mdb.withTransaction {
-            // G-39: one batch read instead of a query per row.
             val existingById = shopDao.getMerchantsByIds(users.map { it.id }.filter { it.isNotBlank() })
                 .associateBy { it.id }
             for (dto in users) {
@@ -170,10 +163,6 @@ class MerchantStore(
                     }
                     upsertMerchants(users)
                     nextPage = page + 1
-                    // Backend `count` is THIS page's row count (SocialController
-                    // listMerchantsBlocking:935), not a catalogue total — so a
-                    // full page means "maybe more", a short page ends it. The
-                    // server honors limit<=100, and we request PAGE_SIZE=40.
                     hasMorePages = users.size >= PAGE_SIZE
                     persistPagingLocked()
                     if (!hasMorePages) return@withLock true

@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# ---------------------------------------------------------------------------
-# perf-profile.sh - find out where the CPU and the RAM actually go.
-#
-# Run it on the machine that runs the stack:
-#     cd backend && ./perf-profile.sh
-#
-# It is read only: it never writes to the database, never restarts a
-# container and never changes a configuration. Everything it prints can be
-# pasted straight into a bug report.
-#
-# What it collects:
-#   1. container CPU / memory / throttling
-#   2. the backend's own /metrics (cache hit ratio, queue depth, latency)
-#   3. the hottest threads inside the backend container
-#   4. the slowest SQL statements (if pg_stat_statements is installed)
-#   5. a short read-only load sample against the public feed
-# ---------------------------------------------------------------------------
 set -uo pipefail
 
 BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:8088}"
@@ -40,7 +23,6 @@ if have uptime; then uptime; fi
 
 hr "containers: cpu / memory / throttling"
 if have docker; then
-  # --no-stream avoids blocking on the streaming output.
   docker stats --no-stream --format \
     'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}\t{{.NetIO}}\t{{.BlockIO}}\t{{.PIDs}}' 2>/dev/null || true
 
@@ -79,12 +61,6 @@ fi
 
 hr "slowest SQL statements"
 if have docker; then
-  # E-29: guard on the view's existence first. The compose postgres command
-  # does not shared_preload_libraries pg_stat_statements, so on the stock
-  # deployment this section must SKIP CLEANLY (one line) instead of dumping
-  # a psql error. To enable permanently: add
-  # -c shared_preload_libraries=pg_stat_statements (and CREATE EXTENSION)
-  # to the db service -- a deliberate ops change, not done here.
   if docker exec "$DB_CONTAINER" psql -U "${POSTGRES_USER:-ghassan}" -d "${POSTGRES_DB:-ghassanstore}" -tAX -c \
        "SELECT count(*) FROM pg_views WHERE viewname='pg_stat_statements'" 2>/dev/null | grep -q '^[1-9]'; then
     docker exec "$DB_CONTAINER" psql -U "${POSTGRES_USER:-ghassan}" -d "${POSTGRES_DB:-ghassanstore}" -c \

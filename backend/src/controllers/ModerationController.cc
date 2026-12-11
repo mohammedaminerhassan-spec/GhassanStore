@@ -26,11 +26,6 @@ namespace {
 std::string userIdOf(const HttpRequestPtr& req) {
     return ::utils::bearerUid(req);
 }
-// The callback is taken by value on purpose: the quota check is also called
-// from inside an offload callback, where the argument is a temporary built
-// from the worker's lambda. A non-const lvalue reference cannot bind to
-// that temporary. Delegates to the shared utils::aiQuotaCheck (one
-// budget per user across Ai + Moderation endpoints).
 bool aiQuotaAllow(const std::string& uid, std::function<void(const HttpResponsePtr&)> cb,
                   int cap = 200, const std::string& endpoint = "chat") {
     switch (::utils::aiQuotaCheck(uid, cap, endpoint.c_str(), 1)) {
@@ -83,9 +78,6 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     if (title.size() > 500) title = ::utils::truncateUtf8(title, 500);
     if (cat.size() > 200) cat = ::utils::truncateUtf8(cat, 200);
     if (desc.size() > 4000) desc = ::utils::truncateUtf8(desc, 4000);
-    // Provider availability BEFORE charging quota (shared "moderation"
-    // bucket with analyze-images: one Gemini budget per user, not two
-    // additive ones).
     {
         const char* gk = std::getenv("GEMINI_API_KEY");
         if (!g_ai || !gk || !*gk) {
@@ -133,9 +125,6 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     if (msg.empty()) {
         auto r = ::utils::jsonError("message_required"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    // Sales-coach is an NVIDIA provider call: with no key configured it must
-    // fail 503 BEFORE quota is charged (previously a canned "not configured"
-    // sentence was returned as a 200 AI reply, and quota was burned anyway).
     {
         const char* nk = std::getenv("NVIDIA_API_KEY");
         if (!g_ai || !nk || !*nk) {
@@ -199,8 +188,6 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     };
     appendItems("products", "Products", 10);
     appendItems("reels", "Reels", 10);
-    // Enrich AI context directly from PostgreSQL based on account_type
-    // (professional_merchant vs personal_shopper) so the model reads live store/marketplace data.
     try {
         auto db = ::utils::resolveDb();
         if (!uid.empty() && db) {
@@ -221,8 +208,6 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
                     const std::string addr = urow["store_address"].as<std::string>();
                     if (!desc.empty()) dbCtx += " | store_desc=" + ::utils::truncateUtf8(desc, 200);
                     if (!addr.empty()) dbCtx += " | store_addr=" + ::utils::truncateUtf8(addr, 120);
-                    // One round-trip for products + reels + order totals
-                    // (was three sequential queries on the aiPool thread).
                     auto agg = db->execSqlSync(
                         "SELECT "
                         "(SELECT COALESCE(jsonb_agg(jsonb_build_object('title',title,'price',price,'currency',currency,'quantity',quantity) ORDER BY date_added DESC),'[]'::jsonb) FROM (SELECT title,price,currency,quantity,date_added FROM products WHERE merchant_id=$1 AND is_deleted=false ORDER BY date_added DESC LIMIT 12) s) AS prods_json, "
@@ -311,8 +296,6 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
     if (uid.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    // URL-based vision keeps image bytes out of backend RAM. Admission is heavy
-    // because up to 12 images may require four provider calls.
     ::utils::offloadCallback(::utils::WorkerPools::aiPool(), [req, uid](auto&& done) {
         const auto j = ::utils::JsonIn::parseBody(req);
         if (!j || !j->isObject()) {
@@ -346,8 +329,6 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                 if (!::utils::MediaCleanup::isAllowedPublicMediaUrl(imageUrl, false)) {
                     auto r = ::utils::jsonError("invalid_image_url"); r->setStatusCode(k400BadRequest); done(r); return;
                 }
-                // Local product uploads are allowed by the media validator, but
-                // the provider requires an absolute, publicly fetchable URL.
                 if (!imageUrl.empty() && imageUrl.front() == '/') {
                     std::string base = ::utils::MediaCleanup::publicBaseUrl();
                     while (!base.empty() && base.back() == '/') base.pop_back();
@@ -363,12 +344,6 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                     imageUrls.push_back(std::move(imageUrl));
             }
         }
-
-        // Provider availability BEFORE charging quota, and ONE atomic
-        // multi-unit charge (was: a loop of 1-unit charges that could
-        // partially consume budget, re-ran the ban check per unit, then
-        // checked the provider). The shared "moderation" bucket unifies
-        // text+vision Gemini spend per user.
         if (!g_ai) {
             auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
             r->addHeader("Retry-After", ::utils::retryAfterFor(::utils::Governor::Class::Heavy)); done(r); return;
@@ -397,10 +372,6 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                 }
             }
         }
-
-        // With no images this endpoint intentionally falls back to text-only
-        // moderation. The client distinguishes this from a completed image scan
-        // using image_count=0 and images_analyzed=false.
         if (imageUrls.empty()) {
             const auto result = g_ai->moderate(title, category, description, lang, 8L);
             if (result.providerFailed) {
@@ -448,7 +419,6 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                 if (std::find(seenViolations.begin(), seenViolations.end(), violation) != seenViolations.end()) continue;
                 seenViolations.push_back(violation);
             }
-            // First unsafe batch decides: remaining batches only burn quota.
             if (!allSafe) break;
         }
 

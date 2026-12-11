@@ -102,8 +102,6 @@ fun CallIncomingOverlay(
         enter = fadeIn() + scaleIn(initialScale = 0.95f),
         exit = fadeOut()
     ) {
-        // Hosted inside the visible content so the pulse/ring animations only
-        // run while an incoming call is actually on screen.
         val infiniteTransition = rememberInfiniteTransition(label = "incoming_pulse")
         val pulse by infiniteTransition.animateFloat(
             initialValue = 1f,
@@ -224,9 +222,6 @@ fun CallIncomingOverlay(
                                 } finally {
                                     responding = false
                                 }
-                                // Clear only after the decline was attempted:
-                                // clearing first left the peer ringing on
-                                // slow/failed responses.
                                 CallSessionManager.clear()
                             }
                         }

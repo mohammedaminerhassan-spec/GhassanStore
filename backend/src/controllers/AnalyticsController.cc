@@ -42,9 +42,6 @@ const PeriodCfg& cfgFor(const std::string& p) {
     if (p == "year") return yearCfg;
     return weekCfg;
 }
-// Growth percentage, or nullopt when there is no previous-period baseline:
-// reporting 100%/0% for a zero baseline fabricated a metric (a brand-new
-// merchant showed "+100% growth"). Callers emit JSON null in that case.
 std::optional<double> growthPct(double cur, double prev) {
     if (prev <= 0.0) return std::nullopt;
     return (cur - prev) / prev * 100.0;
@@ -62,8 +59,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
     if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
     bool banKnown = false;
     const bool banned = ::utils::callerBannedState(uid, banKnown);
-    // Ban gate BEFORE any cache read: a cached dashboard must never be
-    // served to a banned (or ban-indeterminate) account, even for 60s.
     if (!banKnown || banned) { cb(::utils::accountSuspendedResponse()); return; }
     std::string period = req->getParameter("period");
     if (period != "day" && period != "week" && period != "month" && period != "year") period = "week";
@@ -126,9 +121,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             "(SELECT COALESCE(sum(o.total_price) FILTER (WHERE o.status IN ('confirmed','shipped','delivered')), 0) FROM orders o WHERE o.merchant_id=$1 "
               "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS revenue "
             "FROM ev");
-        // The previous version ran three independent scans of the very same
-        // `analytics_events ⋈ products` range (one per event type) plus two
-        // more over `orders`. This is a single aggregate pass instead.
         auto prev = db->execSqlSync(prevSql, uid);
         const std::string topSql =
             std::string("SELECT p.id AS id, p.title AS title, COALESCE(p.logo_uri, '') AS logo_uri, "
@@ -221,14 +213,7 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
            .rawField("series", seriesB.str()).rawField("top_products", topB.str()).endObj();
         auto resp = ::utils::jsonResponse(std::move(out));
         resp->addHeader("X-Cache", "MISS");
-        // The response body is already the serialised payload: reuse it for
-        // both cache tiers instead of running a second (jsoncpp) serialiser.
         std::string body(resp->body());
-        // Both tiers use the SAME TTL. The L1 entry used to expire after 60 s
-        // while the shared entry lived for 300 s, so once L1 expired the
-        // handler was served a five-minute-old payload and re-armed it for
-        // another 60 s - the effective TTL was 300 s and the dashboard could
-        // show revenue that was five minutes stale.
         constexpr int kAnalyticsCacheTtlSec = 60;
         ::utils::RedisCache::instance().set(cacheKey, body, kAnalyticsCacheTtlSec);
         ::utils::LruCache::instance().put(cacheKey, body, kAnalyticsCacheTtlSec);

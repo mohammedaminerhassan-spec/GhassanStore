@@ -17,12 +17,6 @@ import dagger.hilt.components.SingletonComponent
 import javax.inject.Named
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
-// F-47..F-50 (§G deletions): all pass-through domain interfaces/usecases and
-// the dead AI repository chains were deleted with zero remaining callers
-// (ViewModels now inject ShopRepository / AiApiService / PayPalApiService
-// directly — shard I updates those call sites). Surviving bindings only:
-// ShopRepository (concrete facade used app-wide), NotificationRepository
-// (real HTTP-code mapping in RepositoryImpls), DashboardAnalytics (live).
 @Module
 @InstallIn(SingletonComponent::class)
 object RepositoryModule {

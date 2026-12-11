@@ -20,12 +20,8 @@ import com.example.ui.state.userErrorString
 @HiltViewModel
 class ReelViewModel @Inject constructor(
     application: Application,
-    // ReelRepositoryInterface deleted by F: delegations live on the concrete
-    // ShopRepository (ReelStore/SocialStore).
     private val reelRepository: ShopRepository
 ) : AndroidViewModel(application) {
-    // selectedVideoUri/setSelectedVideoUri deleted: grep-zero readers
-    // (ReelEditorScreen keeps its own local selection state).
     private val _reels = MutableStateFlow<List<ReelEntity>>(emptyList())
     val reels: StateFlow<List<ReelEntity>> = _reels.asStateFlow()
     private val _merchantReels = MutableStateFlow<List<ReelEntity>>(emptyList())
@@ -40,16 +36,12 @@ class ReelViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     private var reelsJob: Job? = null
     private var merchantReelsJob: Job? = null
-    // Lazy: no init load. Creating this VM (e.g. as a screen-scoped default)
-    // must not start a Room collect; screens that display reels call
-    // loadReels() (internal refreshers below still do).
     fun loadReels() {
         reelsJob?.cancel()
         _isLoading.value = true
         reelsJob = viewModelScope.launch {
             reelRepository.getRecentVisibleReels(limit = 300)
                 .catch { e ->
-                    // A Room/IO failure must not crash the app.
                     _error.value = userErrorString(e)
                     _isLoading.value = false
                 }
@@ -84,9 +76,6 @@ class ReelViewModel @Inject constructor(
         reelsJob?.cancel()
         merchantReelsJob?.cancel()
     }
-    // addReel/addReelDirectly/isLiked/setReaction/getReaction deleted:
-    // grep-zero callers in ui (publishing goes through ShopViewModel +
-    // ReelUploadWorker; reactions/likes read the flows directly).
     fun toggleLike(reelId: String, productId: String?) {
         viewModelScope.launch {
             reelRepository.toggleReelLike(reelId, productId)

@@ -17,8 +17,6 @@ object DeepLinkManager {
         synchronized(consumeLock) { _pending.value = target }
     }
     fun consume(): Target? =
-        // M-17: atomic take — concurrent consumers can't both win, and a
-        // consume racing a post never resurrects a stale target.
         synchronized(consumeLock) {
             val taken = _pending.value
             _pending.value = null

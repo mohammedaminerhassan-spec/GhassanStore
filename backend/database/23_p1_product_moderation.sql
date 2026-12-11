@@ -1,9 +1,3 @@
--- =============================================================================
--- 23_p1_product_moderation.sql
---
--- Adds is_visible and moderation_status to products for store visibility and AI/admin moderation.
--- =============================================================================
-
 ALTER TABLE IF EXISTS products 
     ADD COLUMN IF NOT EXISTS is_visible BOOLEAN NOT NULL DEFAULT TRUE;
 

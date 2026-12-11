@@ -83,9 +83,6 @@ inline void appendNumber(std::string &out, double d)
         out.append("null", 4);
         return;
     }
-
-    // Preserve the JSON spelling of negative zero. It compares equal to +0,
-    // but some clients use its sign when later performing floating-point math.
     if (d == 0.0)
     {
         if (std::signbit(d))
@@ -94,10 +91,6 @@ inline void appendNumber(std::string &out, double d)
             out.push_back('0');
         return;
     }
-
-    // Keep integer-looking values compact, but check the conversion range
-    // BEFORE casting. A finite double can still be far outside int64_t and
-    // converting it first invokes undefined/implementation-defined behavior.
     if (d > -1e15 && d < 1e15)
     {
         const auto integer = static_cast<long long>(d);
@@ -110,13 +103,8 @@ inline void appendNumber(std::string &out, double d)
                 out.append(intBuf, static_cast<size_t>(intResult.ptr - intBuf));
                 return;
             }
-            // Fall through to floating to_chars as a safe fallback.
         }
     }
-
-    // C++20 floating-point to_chars emits a shortest round-trippable decimal
-    // without allocating a locale-aware stream or doing snprintf + strtod
-    // round-trip probes for every numeric field in every response.
     char buf[128];
     const auto result = std::to_chars(
         buf, buf + sizeof(buf), d, std::chars_format::general);
@@ -125,9 +113,6 @@ inline void appendNumber(std::string &out, double d)
         out.append(buf, static_cast<size_t>(result.ptr - buf));
         return;
     }
-
-    // Defensive fallback for standard libraries with an incomplete floating
-    // to_chars implementation. The buffer is ample for a finite double.
     const int n = std::snprintf(buf, sizeof(buf), "%.17g", d);
     if (n > 0 && static_cast<size_t>(n) < sizeof(buf))
         out.append(buf, static_cast<size_t>(n));
@@ -143,16 +128,6 @@ inline void appendInteger(std::string &out, T v)
         appendNumber(out, static_cast<double>(v));
 }
 }
-// Streaming JSON writer: builds the response body directly into one string
-// with no intermediate value tree (no per-field std::string copies, no map nodes).
-// This is the write-side counterpart of the simdjson request parser
-// (JsonIn): simdjson itself is parse-only, so outbound JSON is
-// produced here with the same table-driven escaping + to_chars numbers as
-// appendAny above. Usage:
-//   JsonBuilder b;
-//   b.beginObj().strField("id", row.id).intField("price", 99).endObj();
-//   auto resp = jsonResponseStr(b.take());
-// Arrays: b.beginArr(); ...items...; b.endArr();
 class JsonBuilder
 {
 public:
@@ -223,7 +198,6 @@ public:
         out_.append("null", 4);
         return *this;
     }
-    // Append a pre-serialized JSON fragment (array element or field value).
     JsonBuilder &raw(std::string_view json)
     {
         beforeValue();
@@ -233,14 +207,9 @@ public:
     JsonBuilder &valueless(std::string_view json)
     {
         out_.append(json);
-        // A value was emitted for the pending key: clear afterKey so the
-        // next key()/beforeValue() emits the separating comma. Leaving it
-        // set made rawField() followed by any other field produce invalid
-        // JSON (missing comma) at Conversion/Conversation/Ai/ChatWs sites.
         if (!stack_.empty() && stack_.back().isObj) stack_.back().afterKey = false;
         return *this;
     }
-    // Named field shortcuts (object context).
     JsonBuilder &strField(std::string_view k, std::string_view v) { key(k); return str(v); }
     JsonBuilder &intField(std::string_view k, long long v) { key(k); return integer(v); }
     JsonBuilder &numField(std::string_view k, double v) { key(k); return num(v); }
@@ -282,7 +251,6 @@ inline void markJson(const drogon::HttpResponsePtr &resp)
 {
     setContentType(resp, "application/json");
 }
-// Streaming-builder counterpart: body is already serialized JSON text.
 inline drogon::HttpResponsePtr jsonResponseStr(std::string body)
 {
     auto resp = drogon::HttpResponse::newHttpResponse();
@@ -294,7 +262,6 @@ inline drogon::HttpResponsePtr jsonResponse(JsonBuilder &&b)
 {
     return jsonResponseStr(b.take());
 }
-// {"error":"..."} response without building a value tree.
 inline drogon::HttpResponsePtr jsonError(std::string_view msg)
 {
     JsonBuilder b;

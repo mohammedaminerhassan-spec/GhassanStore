@@ -6,11 +6,6 @@ googleDevtoolsKsp = "2.2.10-2.0.2"
 
 coreKtx = "1.15.0"
 activityCompose = "1.9.3"
-
-# Compose BOM kept at 2025.05.01. (The markdown-renderer constraint that
-# originally pinned this BOM is gone — entries deleted, AiChatScreen strips
-# markers itself — so a BOM downgrade is now possible in principle, but
-# deferred: it needs a build-verified pass, not a blind edit.)
 composeBom = "2025.05.01"
 
 navigationCompose = "2.8.5"
@@ -62,14 +57,7 @@ playServicesLocation = "21.3.0"
 agora = "4.4.1"
 
 zxing = "3.5.3"
-# LeakCanary 2.x publishes two-component versions (2.14, not 2.14.0). Verified
-# against Maven Central: 2.14 exists, 2.14.0 does not. Latest 2.x is 2.14.
 leakcanary = "2.14"
-
-# Markdown renderer and profileinstaller entries deleted: zero code
-# references (AiChatScreen strips markers itself; baseline-profile
-# installer was unused).
-
 [libraries]
 
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

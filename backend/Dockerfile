@@ -1,20 +1,3 @@
-# =============================================================================
-# GhassanStore backend image
-# =============================================================================
-# Multi-architecture on purpose: linux/amd64 for local development and CI,
-# linux/arm64 for Oracle Cloud Always Free "VM.Standard.A1.Flex" (Ampere).
-# Every package used here exists for both architectures, so the same Dockerfile
-# is the single source of truth; there is no cross-compilation step.
-#
-# BUILD_JOBS defaults to 2 because the free A1 shape is 2 OCPU / 12 GB (Oracle
-# reduced it from 4/24 in June 2026). A higher -j on two cores mostly adds
-# context switching, and on a build that runs on the production VM it would
-# starve the containers that are serving traffic.
-#
-# Two build-context paths used to be mandatory: `patches/` (applied to
-# Drogon) and `tests/` (compiled when BUILD_TESTS=ON). Both were removed with
-# the unused files, so the image now builds from src/ + CMakeLists.txt only.
-# =============================================================================
 ARG DROGON_VERSION=v1.9.14
 ARG USE_MIMALLOC=ON
 ARG BUILD_JOBS=2
@@ -24,10 +7,6 @@ ARG DROGON_VERSION
 ARG USE_MIMALLOC
 ARG BUILD_JOBS
 ENV DEBIAN_FRONTEND=noninteractive
-# Ubuntu's base image excludes man pages by default, which prevents dpkg from
-# creating the c++ man-page alternative during the builder install. Restore
-# man pages only in this throwaway builder stage. The final runtime stage uses
-# a fresh Ubuntu base, so this does not increase the shipped runtime image.
 RUN set -eu; \
     rm -f /etc/dpkg/dpkg.cfg.d/excludes /etc/dpkg/dpkg.cfg.d/docker; \
     if grep -Rqs 'path-exclude=/usr/share/man' /etc/dpkg/dpkg.cfg /etc/dpkg/dpkg.cfg.d 2>/dev/null; then echo "ERROR: dpkg still excludes man pages" >&2; exit 1; fi; \
@@ -49,9 +28,6 @@ RUN set -eu; \
     command -v git; \
     command -v cmake; \
     rm -rf /var/lib/apt/lists/*
-# Drogon is built unpatched: the warning-cleanup patch was removed with the
-# rest of the unused files, and the deprecation warnings it silenced were
-# cosmetic.
 RUN git clone --depth 1 --branch ${DROGON_VERSION} https://github.com/drogonframework/drogon.git /tmp/drogon \
  && cd /tmp/drogon && git submodule update --init \
  && mkdir build && cd build && cmake .. -DCMAKE_BUILD_TYPE=Release \
@@ -77,9 +53,6 @@ RUN mkdir build && cd build \
  && cp ghassanstore_backend ghassanstore_backend.debug \
  && strip ghassanstore_backend
 FROM ubuntu:24.04
-# Carry the build-time allocator choice into the runtime entrypoint. Linking
-# mimalloc alone does not interpose malloc/free when --as-needed drops the
-# unused library; the entrypoint activates it with LD_PRELOAD when enabled.
 ARG USE_MIMALLOC
 ENV USE_MIMALLOC=${USE_MIMALLOC}
 ENV DEBIAN_FRONTEND=noninteractive
@@ -113,13 +86,6 @@ COPY config.json.template ./config.json.template
 COPY docker-entrypoint.sh ./docker-entrypoint.sh
 RUN chmod +x ./ghassanstore_backend ./docker-entrypoint.sh
 RUN useradd -m -s /bin/bash app 2>/dev/null || useradd -m -s /usr/sbin/nologin app; chown -R app:app /app && mkdir -p /app/uploads/products /app/uploads/private /app/uploads/tmp /app/logs /app/static && chown -R app:app /app/uploads /app/logs /app/static
-# The container starts as root on purpose: /app/uploads and /app/logs are
-# bind mounts from the host, so Docker creates them as root and the
-# unprivileged "app" user cannot create the sub directories inside them.
-# docker-entrypoint.sh creates them, fixes the ownership and then drops to
-# "app" before the server starts. Starting as "app" made the directory
-# creation fail silently and every media upload answered
-# "storage_unavailable" because /app/uploads/products did not exist.
 RUN if ldd ./ghassanstore_backend | grep -qi "not found"; then \
         echo "UNRESOLVED SHARED LIBRARIES:"; \
         ldd ./ghassanstore_backend | grep -i "not found"; \

@@ -17,17 +17,6 @@
 
 namespace utils {
 namespace {
-
-// C-2 streaming byte caps, enforced DURING transfer (write callback aborts
-// past the limit; the over-cap body is never assigned to the response):
-//   probes (getRange / HEAD) ...... 4KB range window
-//   JSON/provider calls ........... 2MB
-//   video-ish GET/POST URLs ....... 10MB
-// Redirect policy (accepted): redirects are NOT followed (same as the old
-// Drogon transport). A 3xx is returned as-is; callers treat code != 200 as
-// failure. Concurrency is bounded by the caller worker pools, which
-// WorkerPools sizes from the cgroup CPU quota (utils::cgroupCpuQuota) —
-// the old Drogon loop pool is gone, so no separate loop count remains (M-8).
 constexpr std::size_t kProbeMaxBodyBytes = 4096;
 constexpr std::size_t kDefaultMaxBodyBytes = 2ULL * 1024ULL * 1024ULL;
 constexpr std::size_t kVideoMaxBodyBytes = 10ULL * 1024ULL * 1024ULL;
@@ -51,12 +40,6 @@ struct ParsedUrl {
     std::string pathAndQuery;
     bool valid = false;
 };
-
-// SSRF guard for literal hosts: loopback/private/link-local/CGNAT/
-// benchmark/reserved/multicast targets and localhost-style names are never
-// fetched. DNS names are not resolved here (rebinding residual is accepted:
-// callers pass provider/CDN/allowlisted-media URLs, and literal-target
-// watering holes are the concrete exposure).
 bool isBlockedLiteralHost(std::string host) {
     if (!host.empty() && host.front() == '[') {
         const auto rb = host.find(']');
@@ -148,9 +131,6 @@ ParsedUrl parseUrl(std::string_view url) {
     out.valid = !out.baseUrl.empty();
     return out;
 }
-
-// Validates caller header lines (same CR/LF smuggling rules as before) and
-// returns clean "Key: Value" lines for CURLOPT_HTTPHEADER.
 std::vector<std::string> sanitizeHeaderLines(const std::vector<std::string>& headers) {
     std::vector<std::string> out;
     out.reserve(headers.size());
@@ -185,7 +165,7 @@ std::size_t writeCb(void* ptr, std::size_t size, std::size_t nmemb, void* userda
     if (s->overflow) return 0;
     if (s->expectBody && s->body.size() + n > s->maxBody) {
         s->overflow = true;
-        return 0;  // abort transfer; body is never assigned over-cap
+        return 0;
     }
     if (s->expectBody) s->body.append(static_cast<const char*>(ptr), n);
     return n;
@@ -194,7 +174,6 @@ std::size_t headerCb(void* ptr, std::size_t size, std::size_t nmemb, void* userd
     Sink* s = static_cast<Sink*>(userdata);
     const std::size_t n = size * nmemb;
     const char* data = static_cast<const char*>(ptr);
-    // Header lines end CRLF; match case-insensitively on the name.
     std::string_view line(data, n);
     const auto colon = line.find(':');
     if (colon != std::string_view::npos) {
@@ -211,7 +190,6 @@ std::size_t headerCb(void* ptr, std::size_t size, std::size_t nmemb, void* userd
             const auto res = std::from_chars(value.data(), value.data() + value.size(), v);
             if (res.ec == std::errc() && res.ptr == value.data() + value.size() && v >= 0) {
                 s->contentLength = v;
-                // Pre-check: declared length over the cap aborts before body.
                 if (s->expectBody && static_cast<unsigned long long>(v) > s->maxBody) {
                     s->overflow = true;
                     return 0;
@@ -225,7 +203,7 @@ std::size_t headerCb(void* ptr, std::size_t size, std::size_t nmemb, void* userd
 }
 
 struct CurlRequest {
-    std::string method;  // GET/HEAD/POST/DELETE
+    std::string method;
     std::vector<std::string> headers;
     std::string body;
     bool captureContentType{false};
@@ -313,14 +291,14 @@ HttpClient::Response executeRequest(const std::string& url, const CurlRequest& s
     return out;
 }
 
-}  // namespace
+}
 
 HttpClient::Response HttpClient::head(const std::string& url, long timeoutSec) {
     CurlRequest spec;
     spec.method = "HEAD";
     spec.captureContentType = true;
     spec.maxBody = 0;
-    spec.expectBody = false;  // HEAD has no body; Content-Length stays informational
+    spec.expectBody = false;
     return executeRequest(url, spec, timeoutSec);
 }
 
@@ -335,8 +313,6 @@ HttpClient::Response HttpClient::getRange(const std::string& url, long long star
     spec.headers.push_back("Range: bytes=" + std::to_string(start) + "-" + std::to_string(end));
     spec.maxBody = kProbeMaxBodyBytes;
     Response res = executeRequest(url, spec, timeoutSec);
-    // Require 206: a 200 means the server ignored Range and the bytes are
-    // not a probe window (discard them rather than validating wrong data).
     if (res.code != 206) {
         if (res.error.empty()) res.error = "range request not honored (expected 206)";
         res.body.clear();
@@ -390,4 +366,4 @@ HttpClient::Response HttpClient::getWithHeaders(const std::string& url, const st
     return executeRequest(url, spec, timeoutSec);
 }
 
-}  // namespace utils
+}

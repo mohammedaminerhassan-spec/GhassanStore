@@ -47,9 +47,6 @@ fun FavoritesScreen(
     var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    // hasLoaded: WhileSubscribed flows start at emptyList, so an empty list
-    // alone cannot distinguish "still loading" from "genuinely empty" —
-    // show skeleton rows until the first real emission (or a short timeout).
     var productsLoaded by remember { mutableStateOf(false) }
     var reelsLoaded by remember { mutableStateOf(false) }
     LaunchedEffect(favoriteProducts) { if (favoriteProducts.isNotEmpty()) productsLoaded = true }

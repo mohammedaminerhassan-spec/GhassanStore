@@ -45,8 +45,6 @@ class ShopRepository @Inject constructor(
     private val messaging = MessagingStore(shopDao, aiApiService, session, chatWsClient)
     private val sync = SyncStore(shopDao, context, aiApiService, session, media)
     init {
-        // EncryptedSharedPreferences/Keystore init is disk I/O: never run it on
-        // the main thread while Compose is building ShopViewModel.
         appScope.launch(kotlinx.coroutines.Dispatchers.IO) { session.restoreSession() }
     }
     val currentUser: StateFlow<MerchantEntity?> get() = session.currentUser
@@ -68,8 +66,6 @@ class ShopRepository @Inject constructor(
     fun logout() = auth.logout()
     suspend fun tryRefreshTokenSilently(failedToken: String? = null): Boolean = auth.tryRefreshTokenSilently(failedToken)
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null) {
-        // Upload picked local images first (mirrors activateProfessionalMode)
-        // so the server sync in AuthStore receives durable URLs.
         val uploadedAvatar = if (avatar.isNotBlank()) media.uploadToCdn(avatar, "avatar") else ""
         val uploadedCover = if (cover.isNotBlank()) media.uploadToCdn(cover, "avatar") else ""
         auth.updateProfile(
@@ -154,7 +150,6 @@ class ShopRepository @Inject constructor(
         maxPages: Int = 1,
         preserveCursor: Boolean = false
     ): Boolean = products.syncProductsFromServer(maxPages, preserveCursor)
-    /** Fetches the next page of the product feed (infinite scroll). */
     suspend fun loadMoreProducts(): Boolean = products.loadMoreProducts()
     fun hasMoreProductPages(): Boolean = products.hasMoreProductsPages()
     fun getAllMerchants(): Flow<List<MerchantEntity>> = merchants.getAllMerchants()
@@ -192,7 +187,6 @@ class ShopRepository @Inject constructor(
     ): Boolean = reels.syncReelsFromServer(maxPages, preserveCursor)
     suspend fun resumePendingReelUploads(merchantId: String) =
         reels.resumePendingUploadsForMerchant(merchantId)
-    /** Fetches the next page of the reels feed (infinite scroll). */
     suspend fun loadMoreReels(): Boolean = reels.loadMoreReels()
     fun hasMoreReelPages(): Boolean = reels.hasMoreReelsPages()
     fun getCommentsForReel(reelId: String): Flow<List<com.example.data.database.CommentEntity>> =
@@ -295,7 +289,6 @@ class ShopRepository @Inject constructor(
     fun cancelScheduledReelUpload(reelId: String) =
         com.example.data.sync.SyncManager(context).cancelReelUpload(reelId)
     suspend fun flushOfflineQueue(): Boolean = sync.flushOfflineQueue()
-    // G-04/G-17: background flush entry points used by SyncWorker.
     suspend fun flushPendingOrders(): Int = ordersRepository.flushPendingSync()
     suspend fun flushAllPendingMessages(): Int = messaging.flushAllPendingMessages()
     suspend fun flushPendingComments(): Int {

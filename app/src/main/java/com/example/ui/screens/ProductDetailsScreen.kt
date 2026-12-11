@@ -67,9 +67,6 @@ fun ProductDetailsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Single-product observation by primary key (was: collect the whole
-    // 300-row catalogue in ProductViewModel and find() it here). The
-    // ProductViewModel dependency is gone from this screen.
     val localProduct by shopViewModel.observeProductById(productId)
         .collectAsStateWithLifecycle(initialValue = null)
     val favoriteIds by shopViewModel.favoriteProductIds.collectAsStateWithLifecycle()
@@ -78,24 +75,15 @@ fun ProductDetailsScreen(
     var remoteLoading by remember(productId) { mutableStateOf(false) }
     var remoteFailed by remember(productId) { mutableStateOf(false) }
     var retryTick by remember(productId) { mutableIntStateOf(0) }
-    // The server copy wins: the locally cached copy can hold the shortened
-    // description that the feed endpoint returns, while the detail endpoint
-    // returns the complete text.
     val product = remoteProduct ?: localProduct
     val shopRepo = shopViewModel.repository
     val currentUser by shopViewModel.currentUser.collectAsStateWithLifecycle()
-    // Unconditional effect keyed on (productId, retryTick): the old
-    // `if (!remoteAttempted) LaunchedEffect` composed conditionally, which
-    // broke effect identity across recompositions.
     LaunchedEffect(productId, retryTick) {
         remoteLoading = true
         try {
             remoteProduct = shopViewModel.fetchProductById(productId)
             remoteFailed = remoteProduct == null
         } catch (_: Exception) {
-            // A network failure is not the same thing as a missing
-            // product; the previous code showed "product not found" for
-            // both, which sent users to a dead end.
             remoteFailed = true
         } finally {
             remoteLoading = false
@@ -162,29 +150,20 @@ fun ProductDetailsScreen(
     val hasSocial = whatsappNumber.isNotBlank() || product.facebookLink.isNotBlank() || product.instagramLink.isNotBlank()
     var showMapDialog by remember { mutableStateOf(false) }
     var sharePayload by remember { mutableStateOf<com.example.ui.components.SharePayload?>(null) }
-    // The QR sheet used to keep its own `remember` inside a Row scope, which
-    // meant the state was owned by a layout node instead of by the screen.
     var showQrSheet by remember { mutableStateOf(false) }
     var orderQuantity by androidx.compose.runtime.saveable.rememberSaveable(productId) { mutableIntStateOf(1) }
     val isFavorite = remember(favoriteIds, productId) { productId in favoriteIds }
     val maxOrderable = remember(product) { product.quantity.coerceAtLeast(1) }
-    // The remote copy can replace the local one with a lower stock value: a
-    // quantity chosen earlier must never exceed what is still available.
     androidx.compose.runtime.LaunchedEffect(maxOrderable) {
         orderQuantity = orderQuantity.coerceIn(1, maxOrderable)
     }
     val isOutOfStock = product.quantity <= 0
-    // QR bitmap hoisted above both conditionals (mini tile + sheet share ONE
-    // generation, produced off-main). QrCodeUtils.generateQrBitmap is
-    // synchronous CPU work, hence produceState + Dispatchers.Default.
     val qrValue = "https://ghassanstore.ma/product/${product.id}"
     val qrBitmap by produceState<android.graphics.Bitmap?>(initialValue = null, qrValue) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 600)
         }
     }
-    // Hoisted out of the bottomBar slot (slot-local remembers were recreated
-    // whenever the bar's composition restarted).
     var isOrdering by remember { mutableStateOf(false) }
     var isChatting by remember { mutableStateOf(false) }
     if (showMapDialog) {
@@ -345,10 +324,6 @@ fun ProductDetailsScreen(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Quantity selector. The order was hard-coded to a single
-                // unit even though the backend supports a quantity and the
-                // product carries a stock level, so a buyer could never order
-                // more than one item.
                 val isOwnProductForBar = currentUser?.id == product.merchantId
                 if (isOwnProductForBar) {
                     Text(
@@ -377,7 +352,6 @@ fun ProductDetailsScreen(
                                 fontSize = 12.sp
                             )
                             Spacer(Modifier.width(AppSpacing.sm))
-                            // Line total (unit × quantity), formatted.
                             Text(
                                 text = remember(product.price, product.currency, orderQuantity) {
                                     formatPrice(product.price * orderQuantity, product.currency)
@@ -440,9 +414,6 @@ fun ProductDetailsScreen(
                         if (isOrdering) return@Button
                         isOrdering = true
                         scope.launch {
-                            // requireServer=false: offline orders queue as
-                            // pending_sync and flush on reconnect instead of
-                            // hard-failing (OrdersRepository owns the fallback).
                             val result = ordersViewModel.submitOrder(product, orderQuantity, requireServer = false)
                             isOrdering = false
                             val outcome = result.fold(
@@ -534,10 +505,6 @@ fun ProductDetailsScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
         ) {
-            // A product without any image produced a HorizontalPager with
-            // pageCount = 0, which throws. The pager is therefore only
-            // created when there is at least one image; otherwise a themed
-            // placeholder is shown.
             val pagerState = rememberPagerState(pageCount = { images.size.coerceAtLeast(1) })
             Box(modifier = Modifier.fillMaxWidth().height(300.dp)) {
                 if (images.isEmpty()) {
@@ -597,8 +564,6 @@ fun ProductDetailsScreen(
                             .size(48.dp)
                             .background(Color.Black.copy(alpha = 0.45f), CircleShape)
                     ) {
-                        // In an RTL layout "previous" is the item on the right,
-                        // so the auto-mirrored left arrow is the correct one.
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "الصورة السابقة", tint = Color.White)
                     }
                     IconButton(
@@ -698,8 +663,6 @@ fun ProductDetailsScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    // rating 0 means "unrated" (backend default since
-                    // migration 52) — never render a fabricated 0.0 score.
                     if (product.rating > 0) Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             Icons.Default.Star,
@@ -715,9 +678,6 @@ fun ProductDetailsScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    // Stock state is part of the buyer's decision, but it was
-                    // only revealed in the bottom bar after the product had
-                    // already been read.
                     if (!isOutOfStock) {
                         Box(
                             modifier = Modifier
@@ -806,9 +766,6 @@ fun ProductDetailsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                // Real mini QR (hoisted bitmap above); the
-                                // generic icon was a dishonest placeholder
-                                // that looked scannable but was not.
                                 Box(
                                     modifier = Modifier
                                         .size(56.dp)
@@ -871,9 +828,6 @@ fun ProductDetailsScreen(
                         )
                     }
                 }
-                // Validate contact targets AT DISPLAY: an invalid saved link
-                // hides its chip entirely instead of rendering a tappable
-                // chip whose tap silently does nothing.
                 val validWhatsapp = remember(whatsappNumber) {
                     whatsappNumber.filter { it.isDigit() }.length >= 7
                 }
@@ -905,8 +859,6 @@ fun ProductDetailsScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
-                                        // Merchant-controlled value: digits only, so it
-                                        // cannot inject extra query params (&text=…).
                                         val digits = whatsappNumber.filter { it.isDigit() }
                                         if (digits.isNotBlank()) {
                                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=$digits")))
@@ -924,7 +876,6 @@ fun ProductDetailsScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
-                                        // Merchant-controlled link: https + facebook host only.
                                         val uri = Uri.parse(product.facebookLink)
                                         val host = uri.host?.lowercase()
                                         if (uri.scheme == "https" && host != null &&
@@ -945,7 +896,6 @@ fun ProductDetailsScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
-                                        // Merchant-controlled link: https + instagram host only.
                                         val uri = Uri.parse(product.instagramLink)
                                         val host = uri.host?.lowercase()
                                         if (uri.scheme == "https" && host != null &&
@@ -982,9 +932,6 @@ fun ProductDetailsScreen(
                         .clickable { onNavigateToProfile?.invoke(product.merchantId) }
                         .padding(16.dp)
                 ) {
-                    // Explicit avatar handling: blank/"default_logo" shows the
-                    // initial tile instead of requesting a bogus "default"
-                    // URL; real values go through resolveMediaUrl.
                     val sellerAvatarUrl = remember(product.logoUri) {
                         com.example.core.util.MediaUtils.resolveMediaUrl(
                             product.logoUri.takeIf { it.isNotBlank() && it != "default_logo" && it != "default" }.orEmpty()
@@ -1024,9 +971,6 @@ fun ProductDetailsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            // The previous label claimed every merchant was a
-                            // "certified seller" regardless of the actual
-                            // verification state.
                             text = "بائع على Ghassanstore",
                             color = MaterialTheme.colorScheme.primary,
                             fontSize = 12.sp
@@ -1038,7 +982,6 @@ fun ProductDetailsScreen(
         }
     }
 }
-/** One consistent section header for the product detail page. */
 @Composable
 private fun DetailSectionTitle(
     title: String,

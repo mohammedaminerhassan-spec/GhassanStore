@@ -14,7 +14,5 @@ public:
     void getOne(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id);
     void updateStatus(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id);
     void updateStatusPost(const drogon::HttpRequestPtr& req, std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id);
-    // Cancels pending orders older than 24h and restocks their units.
-    // Called periodically from main.cc; work runs on the analytics pool.
     static void expireStalePendingOrders();
 };

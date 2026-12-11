@@ -1,14 +1,4 @@
 @echo off
-REM ---------------------------------------------------------------------------
-REM Starts the whole GhassanStore stack on this PC: postgres, redis, pgbouncer,
-REM nginx, the backend and the ngrok tunnel. The cloudflared QUICK tunnel is
-REM OFF by default (E-29: it publishes a second public URL nobody asked for);
-REM set GHASSAN_ENABLE_CF_QUICK=1 before running to also start it.
-REM Run it after a reboot, or whenever Docker Desktop was closed.
-REM
-REM The server lives on this machine, so the app only works while this PC is
-REM on and Docker Desktop is running.
-REM ---------------------------------------------------------------------------
 setlocal
 cd /d "%~dp0"
 

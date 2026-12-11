@@ -52,4 +52,4 @@ public:
         out += getStats();
     }
 };
-} // namespace utils
+}

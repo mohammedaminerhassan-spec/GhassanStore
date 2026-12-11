@@ -113,23 +113,15 @@ fun ForgotPasswordFlow(
     val passwordResetResult by authViewModel.passwordResetResult.collectAsStateWithLifecycle()
     val passwordResetVerified by authViewModel.passwordResetVerified.collectAsStateWithLifecycle()
     val passwordUpdateResult by authViewModel.passwordUpdateResult.collectAsStateWithLifecycle()
-    // Secrets (reset code + passwords) use plain remember: saved-state
-    // bundles are persisted to disk by the system.
     var code by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    // verificationId is a plain string: survive rotation/process death so a
-    // phone manual-confirm after recreation doesn't dead-end on a lost id.
-    // ForceResendingToken is not parcelable/saveable — stays in memory.
     var verificationId by rememberSaveable { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var firebaseLoading by remember { mutableStateOf(false) }
     var otpErrorTrigger by remember { mutableStateOf(0) }
     var resendSeconds by remember { mutableIntStateOf(0) }
     var awaitingAutoLogin by remember { mutableStateOf(false) }
-    // Once the password has actually been changed we must not depend on
-    // passwordUpdateResult re-emitting: StateFlow conflates equal values, so a
-    // second "true" would never reach the effect and the retry would be dead.
     var passwordChanged by remember { mutableStateOf(false) }
     val backButtonInteractionSource = remember { MutableInteractionSource() }
     val busy = isLoading || firebaseLoading
@@ -150,14 +142,10 @@ fun ForgotPasswordFlow(
             Toast.makeText(context, "تمت استعادة حسابك بنجاح ✓", Toast.LENGTH_LONG).show()
             onResetComplete()
         } else {
-            // Never leave the flow stuck on "جاري تسجيل الدخول...". Release the
-            // button so the user can retry instead of restarting the whole flow.
             awaitingAutoLogin = false
             toast("تعذر تسجيل الدخول تلقائياً بعد تغيير كلمة المرور. اضغط استعادة للمحاولة مجدداً.", true)
         }
     }
-    // Watchdog: loginWithEmail swallows its own exceptions and may never emit
-    // a result, so never leave the restore button stuck in "logging in".
     LaunchedEffect(awaitingAutoLogin) {
         if (!awaitingAutoLogin) return@LaunchedEffect
         delay(20_000)
@@ -195,8 +183,6 @@ fun ForgotPasswordFlow(
             } else {
                 try { normalizeMoroccanPhone(target) } catch (_: Exception) { target }
             }
-            // Clear the previous result first: loginWithEmail does not reset it,
-            // and an equal result would not re-emit from the StateFlow.
             authViewModel.clearResults()
             authViewModel.loginWithEmail(backendId, newPassword)
         } else if (passwordUpdateResult == false) {
@@ -232,19 +218,8 @@ fun ForgotPasswordFlow(
                         FirebaseAuth.getInstance().signInWithCredential(credential)
                             .addOnCompleteListener { task ->
                                 firebaseLoading = false
-                                // Never leave a FirebaseAuth session behind and
-                                // never advance unverified.
                                 FirebaseAuth.getInstance().signOut()
                                 if (task.isSuccessful) {
-                                    // Instant verification exposed no smsCode
-                                    // (credential.smsCode is null here), so we
-                                    // must NOT call the backend verifier with
-                                    // the still-empty `code` state — that sent
-                                    // "" and failed silently. Require the
-                                    // user to enter the delivered code and
-                                    // confirm manually (backend verdict then
-                                    // decides step 3), instead of pretending
-                                    // auto-verification completed the flow.
                                     toast("تم التحقق من رقمك تلقائياً. أدخل الرمز المُرسل إليك ثم اضغط تأكيد.", true)
                                 } else {
                                     toast("فشل التحقق التلقائي. أدخل الرمز يدوياً.", true)
@@ -289,8 +264,6 @@ fun ForgotPasswordFlow(
             return
         }
         if (!requireOnline()) return
-        // Drop stale results from any previous attempt first, otherwise the
-        // step-advancing effects below re-fire on the cached `true`.
         authViewModel.clearResults()
         if (target.contains('@')) {
             if (!android.util.Patterns.EMAIL_ADDRESS.matcher(target).matches()) {
@@ -383,10 +356,6 @@ fun ForgotPasswordFlow(
                                 } finally {
                                     firebaseLoading = false
                                 }
-                                // Advance ONLY on a backend-verified code.
-                                // The old fire-and-forget call returned
-                                // instantly, so step 3 was reached even when
-                                // the backend rejected the code.
                                 if (verified) {
                                     onStepChange(3)
                                 } else {
@@ -433,9 +402,6 @@ fun ForgotPasswordFlow(
             return
         }
         if (passwordChanged) {
-            // The password was already updated on the server. A failed
-            // auto-login only reset awaitingAutoLogin, so retry the login
-            // directly instead of re-posting the password change.
             awaitingAutoLogin = true
             authViewModel.clearResults()
             authViewModel.loginWithEmail(backendId, newPassword)

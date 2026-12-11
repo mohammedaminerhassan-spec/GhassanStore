@@ -5,8 +5,6 @@ class MediaController : public drogon::HttpController<MediaController> {
 public:
     METHOD_LIST_BEGIN
         ADD_METHOD_TO(MediaController::upload, "/api/v1/media/upload", drogon::Post);
-        // Direct to object storage: the backend signs a URL, the device
-        // uploads the bytes to the store and the backend never sees them.
         ADD_METHOD_TO(MediaController::presign, "/api/v1/media/presign", drogon::Post);
         ADD_METHOD_TO(MediaController::completeUpload, "/api/v1/media/complete", drogon::Post);
         ADD_METHOD_TO(MediaController::downloadPrivate, "/api/v1/media/private/{1}", drogon::Get);

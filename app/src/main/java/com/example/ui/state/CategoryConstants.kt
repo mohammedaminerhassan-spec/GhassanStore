@@ -4,24 +4,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-
-/** One catalog category: Arabic storage name + icon + accent color. */
 data class CatalogCategory(
     val name: String,
     val icon: ImageVector,
     val color: Color
 )
-
-/**
- * THE single shared category list (35 entries incl. "الكل").
- *
- * Previously three divergent lists existed: CategoriesBrowserScreen had
- * its own 35-entry CatalogCategoryDef list, AddProductScreen had a
- * different 15-name list (with names like "أدوات"/"صحة وجمال" that no
- * browser filter could ever match), and HomeScreen had a featured 5.
- * All three now consume this object so a product can never be created
- * under a category the catalog cannot filter by.
- */
 object CategoryConstants {
     val ALL: List<CatalogCategory> = listOf(
         CatalogCategory("الكل", Icons.Default.Apps, Color(0xFF6366F1)),
@@ -60,8 +47,6 @@ object CategoryConstants {
         CatalogCategory("خدمات", Icons.Default.Build, Color(0xFF475569)),
         CatalogCategory("أخرى", Icons.Default.Category, Color(0xFF6D28D9))
     )
-
-    /** Names only (excludes the "الكل" pseudo-category), for pickers. */
     val NAMES: List<String> = ALL.filter { it.name != "الكل" }.map { it.name }
 
     fun byName(name: String): CatalogCategory? = ALL.firstOrNull { it.name == name }

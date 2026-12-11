@@ -18,10 +18,6 @@ import javax.inject.Singleton
 class EngagementRepository @Inject constructor(
     private val secureStorage: SecureStorage
 ) {
-    // G-34/G-35/G-36: NO secure IO in the constructor; state loads async on
-    // IO and every toggle awaits that load, persists on IO with rollback,
-    // and is capped (no unbounded ID sets). Choice: cap+IO over new Room
-    // tables to limit schema-24 risk.
     private val mutex = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val generation = java.util.concurrent.atomic.AtomicLong(0L)
@@ -74,7 +70,6 @@ class EngagementRepository @Inject constructor(
         }
         return linked
     }
-    // Persist on IO; on failure roll the flow back to the pre-toggle value.
     private suspend fun persistSetOrRollback(
         key: String,
         newValue: Set<String>,
@@ -92,9 +87,6 @@ class EngagementRepository @Inject constructor(
     }
 
     private fun loadLikedCategories(): Map<String, Int> {
-        // M-23: JSON encoding ("[[name,count],...]") — category names may
-        // contain ':' which broke the legacy colon encoding. Legacy data
-        // (colon StringSet) is still read as a fallback.
         try {
             val raw = secureStorage.getString(JSON_CATEGORIES_KEY, null)
             if (!raw.isNullOrBlank()) {
@@ -248,7 +240,6 @@ class EngagementRepository @Inject constructor(
         _reelReactions.value = cappedValue
         val toSave = cappedValue.map { "${it.key}:${it.value}" }.toSet()
         persistSetOrRollback(StorageKeys.REEL_REACTIONS, toSave, previous.keys.map { it }.toSet()) { v ->
-            // Rollback restores the pre-toggle map via captured snapshot below.
             _reelReactions.value = previous
         }
     }
@@ -284,7 +275,6 @@ class EngagementRepository @Inject constructor(
         }
     }
     fun refresh() {
-        // G-36: reload under the same mutex on IO (never races a toggle).
         scope.launch {
             ensureLoaded()
             mutex.withLock {

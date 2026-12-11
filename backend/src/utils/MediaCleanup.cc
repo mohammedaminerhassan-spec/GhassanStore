@@ -80,7 +80,6 @@ bool fileSizeOfPath(const std::string& p, long long& out) {
 }
 }
 std::string MediaCleanup::storageMode() {
-    // M-11: cached static (env is process-lifetime config; signatures unchanged).
     static const std::string mode = [] {
         const char* m = std::getenv("STORAGE_MODE");
         return (m && *m) ? std::string(m) : std::string("local");
@@ -88,10 +87,7 @@ std::string MediaCleanup::storageMode() {
     return mode;
 }
 std::string MediaCleanup::uploadBase() {
-    // M-11: cached static — the is_directory stat ran on every call.
     static const std::string base = [] {
-        // Explicit deployment override wins (absolute path); the fallbacks keep
-        // the Docker layout working without configuration.
         if (const char* env = std::getenv("UPLOAD_BASE_DIR"); env && *env && env[0] == '/') {
             return std::string(env);
         }
@@ -104,7 +100,6 @@ std::string MediaCleanup::uploadBase() {
     return base;
 }
 std::string MediaCleanup::publicBaseUrl() {
-    // M-11: cached static — getenv + string churn on every validation call.
     static const std::string base = [] {
         const char* cdn = std::getenv("CDN_BASE_URL");
         if (cdn && *cdn) {
@@ -210,7 +205,7 @@ bool MediaCleanup::ownsPrivateMedia(const drogon::orm::DbClientPtr& db,
             leaf, ownerId);
         return !rows.empty();
     } catch (...) {
-        return false;  // fail closed
+        return false;
     }
 }
 long long MediaCleanup::fileSizeOf(const std::string& url) {
@@ -224,8 +219,6 @@ long long MediaCleanup::fileSizeOf(const std::string& url) {
 }
 std::string MediaCleanup::objectKeyOf(const std::string& url) {
     if (url.empty()) return {};
-    // Only the URL prefix of the configured object store is accepted, so a
-    // URL that merely looks like a storage URL is never mistaken for one.
     return ::utils::Presigner::instance().keyFromPublicUrl(url);
 }
 bool MediaCleanup::deleteLocalFile(const std::string& urlOrPath) {
@@ -258,8 +251,6 @@ bool MediaCleanup::deleteLocalFile(const std::string& urlOrPath) {
     try {
         std::error_code ec;
         if (!std::filesystem::exists(full, ec) || ec) return true;
-        // Never remove directories or special files that land under the
-        // upload tree by accident or race.
         if (!std::filesystem::is_regular_file(full, ec) || ec) return false;
         std::filesystem::remove(full, ec);
         return !ec;
@@ -267,10 +258,6 @@ bool MediaCleanup::deleteLocalFile(const std::string& urlOrPath) {
         return false;
     }
 }
-// NOTE: accepts the private-media prefix too (legacy URLs may reference it).
-// Public contexts must use isAllowedPublicMediaUrl(), which additionally
-// requires isSafePublicMediaPath() -- this function alone is NOT a public
-// URL validator.
 bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
     if (u.size() > 2048) return false;
@@ -285,9 +272,6 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     std::string host = u.substr(8);
     const auto authorityEnd = host.find_first_of("/?#");
     if (authorityEnd != std::string::npos) host = host.substr(0, authorityEnd);
-    // Public media URLs must not contain credentials. Besides being unnecessary
-    // for public assets, userinfo can confuse naive host parsing (for example,
-    // "trusted.example:443@attacker.example") and bypass an allowlist.
     if (host.find('@') != std::string::npos) return false;
     if (host.empty() || host.size() > 253) return false;
     for (auto& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -318,11 +302,6 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
         const std::string hh = hostOfBase(base);
         if (!hh.empty() && (host == hh || endsWith("." + hh))) return true;
     }
-    // The object store serves the public media from its own domain or from
-    // a CDN in front of it. Both have to be accepted, otherwise a product
-    // created with a direct upload would be rejected by its own URL check.
-    // M-10: snapshot the presigner config ONCE per validation (was two
-    // config() copies + two mutex-locked snapshots per call).
     const auto presignCfg = ::utils::Presigner::instance().config();
     if (!presignCfg.publicBase.empty()) {
         const std::string hh = hostOfBase(presignCfg.publicBase);
@@ -332,8 +311,6 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
         const std::string hh = hostOfBase(presignCfg.endpoint);
         if (!hh.empty() && (host == hh || endsWith("." + hh))) return true;
     }
-    // M-10: STORAGE_PUBLIC_HOSTS parsed once and cached (was getenv+split+
-    // lowercase on every URL validation).
     static const std::vector<std::string> extraHosts = [] {
         std::vector<std::string> hosts;
         const char* extra = std::getenv("STORAGE_PUBLIC_HOSTS");
@@ -366,17 +343,11 @@ bool MediaCleanup::isSafePublicMediaPath(const std::string& u) {
     const auto schemeEnd = u.find("://");
     const auto pathStart = schemeEnd == std::string::npos ? std::size_t{0}
                                                            : u.find('/', schemeEnd + 3);
-    // An absolute URL with no path has no local route to escape.
     if (pathStart == std::string::npos) return true;
 
     const auto pathEnd = u.find_first_of("?#", pathStart);
     const std::string rawPath = u.substr(
         pathStart, pathEnd == std::string::npos ? std::string::npos : pathEnd - pathStart);
-
-    // Decode percent-encoded bytes before checking route prefixes and path
-    // segments. Proxies such as Nginx normalize these escapes before routing.
-    // Reject malformed escapes, encoded separators only if they form a dot
-    // segment, and backslashes/control bytes which can change path parsing.
     auto hexValue = [](char c) -> int {
         if (c >= '0' && c <= '9') return c - '0';
         if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -398,9 +369,6 @@ bool MediaCleanup::isSafePublicMediaPath(const std::string& u) {
         if (value < 0x20 || value == 0x7f || value == '\\') return false;
         decoded.push_back(static_cast<char>(value));
     }
-    // Nginx may merge repeated URI slashes before route matching. Canonicalize
-    // them before checking for protected route prefixes to avoid a //api or
-    // encoded-slash bypass.
     std::string normalized;
     normalized.reserve(decoded.size());
     for (char c : decoded) {
@@ -435,9 +403,6 @@ bool MediaCleanup::isAllowedPublicMediaUrl(const std::string& u, bool allowEmpty
 }
 bool MediaCleanup::isAllowedPublicMediaReference(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
-    // Local product images are stored as /uploads/products/<file> and served
-    // by nginx. isAllowedMediaUrl only accepts absolute https URLs, which made
-    // every locally uploaded image look invalid and left products imageless.
     if (u.rfind(kProductsPrefix, 0) == 0) return isSafePublicMediaPath(u);
     return isAllowedPublicMediaUrl(u, allowEmpty);
 }
@@ -571,9 +536,6 @@ bool MediaCleanup::registerUpload(const drogon::orm::DbClientPtr& db,
                                   const std::string& mimeType) {
     if (!db) return false;
     if (storage == StorageKind::Local) {
-        // The sweep deletes by this path: require a safe leaf (same rule the
-        // URL validators use) so a bad caller cannot plant a traversal path
-        // that purge later honors.
         if (localRelativePath(localPath).empty()) return false;
     }
     if (storage == StorageKind::Object) {
@@ -623,22 +585,10 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         db->execSqlSync(
             "UPDATE media_assets SET deleted_at = created_at + make_interval(days => $1::int) "
             "WHERE deleted_at IS NULL AND purged_at IS NULL AND ref_table = '' AND ref_id = '' "
-            // Only kinds whose attach-to-owner step is guaranteed: product and
-            // reel media are bound to their row when it is created. Chat,
-            // comment and avatar media are still referenced by their message /
-            // comment / merchant rows while ref_table stays empty, so an
-            // age-based purge would delete bytes that are still in use.
             "AND kind IN ('product','reel') "
             "AND created_at < NOW() - make_interval(days => $2::int)",
             retain, grace);
     } catch (...) {}
-    // M-18 follow-up: orphan-age the remaining kinds ONLY with a per-kind
-    // live-reference check (age alone would delete bytes still referenced
-    // while ref_table stays empty). Reference columns verified against
-    // schema.sql: comments.image_url; merchants.avatar_uri/cover_uri;
-    // messages.media_url/thumbnail_url ('private' assets are referenced
-    // from messages rows like 'chat'). Bounded by the same sweep batch;
-    // assets without a public_url cannot be ref-checked and are excluded.
     try {
         db->execSqlSync(
             "UPDATE media_assets SET deleted_at = created_at + make_interval(days => $1::int) "
@@ -681,10 +631,6 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
     }
     if (rows.empty()) return;
     int localRemoved = 0, objectRemoved = 0, failed = 0, abandoned = 0;
-    // Object-store DELETEs are synchronous and this cleanup currently runs on
-    // a worker pool also used by media operations. Bound remote calls per run
-    // so a large backlog or a slow provider cannot occupy that worker for
-    // minutes; the next scheduled sweep continues with the remaining rows.
     constexpr int kMaxObjectDeletesPerSweep = 4;
     int objectDeleteAttempts = 0;
     for (const auto& row : rows) {
@@ -704,9 +650,6 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
                 id, storage, localPath, objectKey, remotePublicId);
             sharedWithLiveRow = !live.empty();
         } catch (...) {
-            // Fail closed: if we cannot verify no live row shares these bytes, defer purge.
-            // Count the deferral so a permanently failing check cannot retry
-            // this row silently on every sweep forever.
             try {
                 db->execSqlSync("UPDATE media_assets SET purge_attempts = purge_attempts + 1 WHERE id=$1", id);
             } catch (...) {}
@@ -714,12 +657,9 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
         }
         bool done = false;
         if (sharedWithLiveRow) {
-            // Another active row references the same underlying bytes; retire only this metadata row.
             done = true;
         } else if (storage == "object") {
             if (objectDeleteAttempts >= kMaxObjectDeletesPerSweep) {
-                // Do not age out or increment the retry counter for rows that
-                // were simply deferred to the next sweep.
                 continue;
             }
             ++objectDeleteAttempts;
@@ -729,8 +669,6 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
                 ::utils::Presigner::instance().presignDelete(objectKey, deleteUrl, signError)) {
                 ::utils::HttpClient http;
                 const auto response = http.deleteObject(deleteUrl, 3);
-                // S3-compatible DeleteObject is idempotent; 404 means the
-                // object is already absent and the registry can be purged.
                 if ((response.code >= 200 && response.code < 300) || response.code == 404) {
                     done = true;
                     ++objectRemoved;

@@ -22,8 +22,6 @@ public:
         if (probeInFlight_) {
             if (now - probeStart_ < timeout_) return false;
             probeInFlight_ = false;
-            // Takeover: bump generation so the timed-out probe's late
-            // onSuccess/onFailure cannot clear or reopen under its replacement.
             generation_.fetch_add(1, std::memory_order_acq_rel);
         }
         probeInFlight_ = true;
@@ -34,8 +32,6 @@ public:
     void onSuccess() {
         std::lock_guard<std::mutex> lk(mtx_);
         const State s0 = state_.load(std::memory_order_relaxed);
-        // Stale probe from a previous generation: ignore entirely so it
-        // cannot clear the current probe or close the breaker.
         if (s0 == State::HalfOpen && probeInFlight_ &&
             probeGen_ != generation_.load(std::memory_order_acquire)) return;
         probeInFlight_ = false;
@@ -46,16 +42,11 @@ public:
             return;
         }
         if (s == State::Open) return;
-        // Closed state counts CONSECUTIVE failures: any success resets the
-        // streak immediately (the old 60s window let failures spread over a
-        // minute accumulate toward the threshold despite intervening success).
         fails_.store(0, std::memory_order_release);
     }
     void onFailure() {
         std::lock_guard<std::mutex> lk(mtx_);
         const bool wasProbe = probeInFlight_ && probeGen_ == generation_.load(std::memory_order_acquire);
-        // Only the current probe may clear the in-flight flag; a stale
-        // probe's late failure must not free the replacement probe's slot.
         if (wasProbe) probeInFlight_ = false;
         const State s = state_.load(std::memory_order_relaxed);
         if (s == State::HalfOpen && wasProbe) {
@@ -63,16 +54,12 @@ public:
             openLocked();
             return;
         }
-        // Stale-probe gate: a late failure from a superseded probe must not
-        // increment the CURRENT generation's failure count.
         if (s == State::HalfOpen && probeInFlight_ &&
             probeGen_ != generation_.load(std::memory_order_acquire)) return;
         const int f = fails_.fetch_add(1, std::memory_order_acq_rel) + 1;
         lastFailureAt_ = std::chrono::steady_clock::now();
         if (s == State::Closed && f >= threshold_) openLocked();
     }
-    // Generation-aware release used by ProbeGuard: a guard created before a
-    // takeover must not clear the replacement probe's slot on destruction.
     void releaseProbe(unsigned long long gen) {
         std::lock_guard<std::mutex> lk(mtx_);
         if (probeInFlight_ && probeGen_ == gen) probeInFlight_ = false;

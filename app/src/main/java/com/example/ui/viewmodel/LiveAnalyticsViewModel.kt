@@ -31,8 +31,6 @@ class LiveAnalyticsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             chatWsClient.connectionState.collect { connected ->
-                // "Live now" is a session window, not a lifetime total: a
-                // dropped connection ends the window and the counters restart.
                 if (!connected) {
                     _liveViews.value = 0
                     _liveLikes.value = 0

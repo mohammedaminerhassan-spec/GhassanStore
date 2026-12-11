@@ -20,17 +20,9 @@ class SyncStore(
 ) {
     private companion object {
         const val STALE_UPLOAD_MS = 30L * 60L * 1000L
-        // G-41: after this many failed flush cycles a product is left for
-        // manual attention (nextRetryAt pushes out exponentially before that).
         const val MAX_PRODUCT_ATTEMPTS = 20
     }
-    // G-25: one flush at a time inside this process.
     private val flushMutex = Mutex()
-    // Only absolute server URLs may be written into the synced row: a local
-    // path/content URI leaking through uploadToCdn would be stored as if it
-    // were a public CDN URL and break for every other viewer.
-    // M3: https-only, mirroring ProductStore/backend isAllowedPublicMediaUrl.
-    // A bare http:// URL must never be written to (or sent from) a synced row.
     private fun isServerUrl(u: String): Boolean =
         u.startsWith("https://") ||
             u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
@@ -58,7 +50,6 @@ class SyncStore(
     private suspend fun flushOfflineQueueLocked(): Boolean = withContext(Dispatchers.IO) {
         var ok = true
         try {
-            // G-03: only the CURRENT account's pending products, under its token.
             val activeOwner = session.currentUserValue()?.id
             val pendingProducts = if (activeOwner.isNullOrBlank()) {
                 emptyList()
@@ -67,14 +58,11 @@ class SyncStore(
             }
             val now = System.currentTimeMillis()
             for (p in pendingProducts) {
-                // G-41: skip not-yet-due poison rows; dead-letter exhausted ones
-                // stay local (visible) but stop burning uploads every cycle.
                 if (p.nextRetryAt > now || p.attemptCount >= MAX_PRODUCT_ATTEMPTS) continue
                 try {
                     val logoSource = p.logoUri.takeUnless {
                         it == "default_logo" || it == "placeholder" || it == "logo_store"
                     }.orEmpty()
-                    // G-41: upload gallery in parallel (bounded semaphore).
                     val semaphore = Semaphore(3)
                     val imageUris = p.imagesUris.split(",").filter {
                         it.isNotBlank() && it != "default_logo" && it != "placeholder"
@@ -98,11 +86,6 @@ class SyncStore(
                         deferProduct(p.id, p.attemptCount)
                         continue
                     }
-                    // M3 write-back: persist the remote URLs onto the local_
-                    // row BEFORE create, so a create failure retries only the
-                    // create call instead of re-uploading every image each
-                    // 15-min sync cycle. uploadToCdn returns http(s) URLs
-                    // as-is, so already-remote values are a no-op here.
                     if ((remoteLogo.isNotBlank() && remoteLogo != p.logoUri) ||
                         (remoteImages.isNotBlank() && remoteImages != p.imagesUris) ||
                         (remoteBarcode.isNotBlank() && remoteBarcode != p.barcodeImageUri)) {
@@ -113,8 +96,6 @@ class SyncStore(
                                 barcodeImageUri = remoteBarcode.ifBlank { p.barcodeImageUri }
                             ))
                         } catch (e: Exception) {
-                            // G-41: visible now — next cycle re-uploads, and the
-                            // worker result signals retry instead of hiding it.
                             android.util.Log.w("SyncStore", "media write-back failed product=${p.id}", e)
                             ok = false
                         }
@@ -171,7 +152,6 @@ class SyncStore(
                                 quantity = serverDto.quantity,
                                 logoUri = remoteLogo.ifBlank { serverDto.logoUri },
                                 imagesUris = remoteImages.ifBlank { serverDto.imagesUris },
-                                // G-29-adjacent: keep the local reel link instead of blanking it.
                                 reelsUri = p.reelsUri,
                                 merchantId = serverDto.merchantId, merchantName = serverDto.merchantName,
                                 merchantPhone = serverDto.merchantPhone, likes = serverDto.likes, rating = serverDto.rating,
@@ -193,10 +173,7 @@ class SyncStore(
                             continue
                         }
                     }
-                    // Atomic delete+insert+reel/outbox remap (+ FAILED reset, G-06).
                     shopDao.remapLocalProduct(localId, serverEntity)
-                    // G-06: re-enqueue reels reset by the remap (replace=true so a
-                    // previously FAILED WorkManager entry does not block KEEP).
                     try {
                         for (outbox in shopDao.getReelOutboxForProduct(serverEntity.id)) {
                             if (outbox.status == "PENDING") {
@@ -237,9 +214,6 @@ class SyncStore(
                 }
                 val staleCutoff = System.currentTimeMillis() - STALE_UPLOAD_MS
                 for (stuck in shopDao.getStaleReelOutboxForMerchant(activeOwner, staleCutoff, limit = 100)) {
-                    // G-07: keep retryCount (poison must exhaust) + KEEP (never
-                    // cancel a possibly-running upload; progress refreshes
-                    // updatedAt in ReelUploadWorker).
                     shopDao.resetStaleReelOutboxToPending(stuck.id)
                     SyncManager(context).enqueueReelUpload(stuck.id, replace = false)
                 }

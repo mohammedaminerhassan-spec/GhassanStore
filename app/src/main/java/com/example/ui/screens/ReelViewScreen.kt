@@ -46,8 +46,6 @@ fun ReelViewScreen(
 ) {
     val reelFlow = remember(reelId) { viewModel.observeReelById(reelId) }
     val reel by reelFlow.collectAsStateWithLifecycle(initialValue = null)
-    // Delegated Compose state cannot be smart-cast reliably across property reads.
-    // A local immutable snapshot is stable for this recomposition.
     val currentReel = reel
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
@@ -56,8 +54,6 @@ fun ReelViewScreen(
     var isLoadingReel by remember(reelId) { mutableStateOf(currentReel == null) }
     var retryKey by remember(reelId) { mutableIntStateOf(0) }
     val context = LocalContext.current
-    // Sharing is a pure, stateless action: everything comes from the observed
-    // reel. Only the chooser is local, and a missing target must never crash.
     val shareReel = remember(currentReel, context) {
         {
             val target = currentReel
@@ -80,16 +76,8 @@ fun ReelViewScreen(
         }
     }
     LaunchedEffect(reelId, retryKey) {
-        // No outer "reel == null" guard: when the ReelView destination is
-        // reused with new arguments (launchSingleTop) the captured reel is the
-        // PREVIOUS one, so the fetch was skipped and an uncached reel showed
-        // "not available". first{} with a timeout handles both cases.
         isLoadingReel = true
         try {
-            // Race the Room cache against the network fetch instead of
-            // serialising them: cold deep-links used to wait the full 1.5s
-            // cache timeout before the request even started. A fast cache
-            // hit cancels the fetch; a miss awaits it.
             val cacheDeferred = async {
                 kotlinx.coroutines.withTimeoutOrNull(1_500L) {
                     reelFlow.first { it != null }

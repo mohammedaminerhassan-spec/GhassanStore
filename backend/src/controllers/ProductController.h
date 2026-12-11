@@ -15,8 +15,6 @@ public:
     void getOne(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void update(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
     void remove(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id);
-    // Re-queue pending products whose async moderation was interrupted
-    // (restart, pool saturation, provider outage). Called from main.cc.
     static void recoverPendingModeration();
 private:
     void listBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb);

@@ -46,8 +46,6 @@ std::string hmacSha256(const std::string& key, const std::string& data)
 {
     unsigned char mac[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
-    // HMAC() tolerates a null key pointer, but the empty key is a valid
-    // secret in the signing chain, so it is passed as a real buffer.
     const unsigned char* keyPtr = reinterpret_cast<const unsigned char*>(key.data());
     if (!HMAC(EVP_sha256(), keyPtr, static_cast<int>(key.size()),
               reinterpret_cast<const unsigned char*>(data.data()), data.size(), mac, &len)) {
@@ -55,10 +53,6 @@ std::string hmacSha256(const std::string& key, const std::string& data)
     }
     return std::string(reinterpret_cast<const char*>(mac), len);
 }
-
-// RFC 3986 encoding. AWS requires the unreserved set to stay as it is and
-// everything else, including the slash, to be percent encoded. A space is
-// %20 and never a plus.
 std::string uriEncode(const std::string& in, bool keepSlash)
 {
     static const char* digits = "0123456789ABCDEF";
@@ -85,8 +79,6 @@ std::string envOr(const char* name, const std::string& fallback)
     if (!v)
         return fallback;
     std::string s(v);
-    // A value that is only whitespace is treated as missing, so a blank
-    // line in a .env file does not silently enable a half configured mode.
     if (s.find_first_not_of(" \t\r\n") == std::string::npos)
         return fallback;
     return s;
@@ -117,7 +109,6 @@ bool validObjectKey(const std::string& objectKey, std::string& error)
         error = "invalid_object_key";
         return false;
     }
-    // The key must not be able to escape its prefix.
     if (objectKey.find("..") != std::string::npos || objectKey.find("//") != std::string::npos ||
         objectKey[0] == '/' || objectKey.find('\r') != std::string::npos ||
         objectKey.find('\n') != std::string::npos) {
@@ -126,8 +117,6 @@ bool validObjectKey(const std::string& objectKey, std::string& error)
     }
     return true;
 }
-
-// Splits the configured endpoint into its scheme, host and base path.
 void splitEndpoint(const PresignConfig& config, std::string& scheme, std::string& host,
                    std::string& basePath)
 {
@@ -140,21 +129,13 @@ void splitEndpoint(const PresignConfig& config, std::string& scheme, std::string
     }
     const auto slashPos = endpoint.find('/');
     host = slashPos == std::string::npos ? endpoint : endpoint.substr(0, slashPos);
-    // Userinfo in the endpoint authority must never leak into the signed
-    // host or the generated URL: keep only the real host[:port].
     const auto atPos = host.rfind('@');
     if (atPos != std::string::npos)
         host = host.substr(atPos + 1);
-    // SigV4 signs the host exactly as the client sends it; HTTP host names are
-    // case-insensitive and curl lowercases them, so an uppercase endpoint in
-    // the env would otherwise produce a signature mismatch.
     for (char& ch : host)
         ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     basePath = slashPos == std::string::npos ? "" : endpoint.substr(slashPos);
 }
-
-// Builds the presigned URL for one method. The canonical request only
-// differs by the method, so PUT and DELETE share the whole implementation.
 bool presignForMethod(const PresignConfig& config,
                        const std::string& method,
                        const std::string& objectKey,
@@ -178,8 +159,6 @@ bool presignForMethod(const PresignConfig& config,
     }
 
     const std::string canonicalUri = uriEncode(basePath + "/" + config.bucket + "/" + objectKey, true);
-
-    // Time.
     const std::time_t now = std::time(nullptr);
     std::tm tmUtc{};
     gmtime_r(&now, &tmUtc);
@@ -192,11 +171,6 @@ bool presignForMethod(const PresignConfig& config,
 
     const std::string scope = date + "/" + config.region + "/" + config.service + "/aws4_request";
     const std::string credential = config.accessKeyId + "/" + scope;
-
-    // Signed headers. PUTs are bound to the declared content length and
-    // content type (header names sorted per SigV4) so the signature holder
-    // cannot PUT a different size/type to the signed key; other methods
-    // sign the host only. The client must send exactly these values.
     std::string canonicalHeaders;
     std::string signedHeaders;
     if (contentLength > 0) {
@@ -208,20 +182,11 @@ bool presignForMethod(const PresignConfig& config,
         canonicalHeaders = "host:" + host + "\n";
         signedHeaders = "host";
     }
-
-    // Canonical query string: the X-Amz parameters, sorted by name.
-    // The first two parameters are one literal: "literal" + "literal" is
-    // not a valid expression, only "literal" + std::string is.
     const std::string canonicalQuery =
         std::string("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=") +
         uriEncode(credential, false) + "&" +
         "X-Amz-Date=" + amzDate + "&" +
         "X-Amz-Expires=" + std::to_string(expiresSeconds) + "&" +
-        // Per SigV4 the canonical query value is percent-encoded (';'
-        // becomes %3B). Signing the raw semicolons made S3/Neon reject
-        // every multi-header PUT with SignatureDoesNotMatch (verified
-        // live 2026-12-09) — host-only signing worked before P1-01
-        // added content-length/content-type binding.
         "X-Amz-SignedHeaders=" + uriEncode(signedHeaders, false);
 
     const std::string canonicalRequest = method + "\n" + canonicalUri + "\n" + canonicalQuery + "\n" +
@@ -250,7 +215,7 @@ bool presignForMethod(const PresignConfig& config,
           "&X-Amz-Signature=" + signature;
     return true;
 }
-}  // namespace
+}
 
 Presigner& Presigner::instance()
 {
@@ -282,9 +247,6 @@ void Presigner::configureFromEnv()
         c.expiresSeconds = 3600;
     if (c.maxBytes < 1024)
         c.maxBytes = 1024;
-    // media_assets.byte_size (and reels.file_size) are capped at 64 MB by the
-    // database. Accepting a larger max here would sign an upload that the
-    // asset registration later rejects with a 503.
     if (c.maxBytes > 64LL * 1024 * 1024)
         c.maxBytes = 64LL * 1024 * 1024;
     c.enabled = !c.endpoint.empty() && !c.bucket.empty() && !c.accessKeyId.empty() &&
@@ -317,8 +279,6 @@ bool Presigner::presignPut(const std::string& objectKey,
         error = "invalid_content_type";
         return false;
     }
-    // maxBytes is the exact declared size from the caller (the same value
-    // reserved in the quota/DB row), so sign it as the binding length.
     if (!presignForMethod(*cfg, "PUT", objectKey, cfg->expiresSeconds, contentType, maxBytes, out.uploadUrl, error))
         return false;
     out.objectKey = objectKey;
@@ -337,8 +297,6 @@ bool Presigner::presignDelete(const std::string& objectKey, std::string& url, st
         return false;
     }
     if (!validObjectKey(objectKey, error)) return false;
-    // Server-side sweep deletes immediately; a short-lived DELETE signature
-    // limits the window if a signed URL ever reaches a log line.
     return presignForMethod(*cfg, "DELETE", objectKey, std::min(cfg->expiresSeconds, 60), "", -1, url, error);
 }
 
@@ -369,13 +327,9 @@ std::string Presigner::publicUrl(const std::string& objectKey) const
     if (objectKey.empty())
         return {};
     const auto cfg = snapshot();
-    // Encode the key so stored URLs round-trip through keyFromPublicUrl
-    // even for keys containing characters that are unsafe in a URL path.
     const std::string encodedKey = uriEncode(objectKey, true);
     if (!cfg->publicBase.empty())
         return cfg->publicBase + "/" + encodedKey;
-    // Without a public base the object is addressed through the storage
-    // endpoint itself, which only works when the bucket is public.
     return cfg->endpoint + "/" + cfg->bucket + "/" + encodedKey;
 }
 
@@ -385,7 +339,7 @@ std::string Presigner::keyFromPublicUrl(const std::string& url) const
         return {};
     const auto cfg = snapshot();
     if (cfg->publicBase.empty() && cfg->endpoint.empty())
-        return {};  // unconfigured: never derive a "key" from an arbitrary URL
+        return {};
     std::string prefix = cfg->publicBase;
     if (prefix.empty()) {
         if (cfg->bucket.empty())
@@ -397,15 +351,10 @@ std::string Presigner::keyFromPublicUrl(const std::string& url) const
     if (url.rfind(prefix, 0) != 0)
         return {};
     std::string key = url.substr(prefix.size());
-    // M-9 prefix boundary: remainder must be empty or start with '/', so a
-    // sibling prefix (…/bucket2/…) never matches …/bucket.
     if (!key.empty() && key.front() != '/')
         return {};
     while (!key.empty() && key.front() == '/')
         key.erase(key.begin());
-    // M-9 percent-decode: publicUrl() encodes keys, so extraction must
-    // decode (%20 etc.) to round-trip. Malformed escapes and decoded NUL
-    // are rejected rather than smuggled into storage keys.
     std::string decoded;
     decoded.reserve(key.size());
     const auto hexVal = [](char c) -> int {
@@ -430,4 +379,4 @@ std::string Presigner::keyFromPublicUrl(const std::string& url) const
     }
     return decoded;
 }
-}  // namespace utils
+}

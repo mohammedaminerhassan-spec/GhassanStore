@@ -34,30 +34,20 @@ class ShopViewModel @Inject constructor(
     payPalRepository: PayPalRepositoryImpl,
     private val aiApiService: AiApiService,
 ) : AndroidViewModel(application) {
-    // Language has a single source of truth: AuthViewModel.appLanguage.
-    // (A duplicate flow lived here and was only ever written at init.)
     private val paypal = ShopPayPalController(viewModelScope, secureStorage, payPalRepository)
     private val aiCoach = ShopAiCoachController(viewModelScope, getSalesCoachResponse, secureStorage)
     private val uploadTracker = ShopReelUploadTracker(viewModelScope)
     val currentUser: StateFlow<MerchantEntity?> = repository.currentUser
-    // Sync failures used to be swallowed by empty catch blocks. They are now
-    // surfaced here, following the same String? error-state pattern as the
-    // other ViewModels, while the feed keeps serving its local Room cache.
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
     fun clearError() { _error.value = null }
     suspend fun fetchCurrentAccount(): com.example.data.ai.remote.UserDto? = repository.fetchMe()
-    // NOTE: the former allProducts/allReels 300-row StateFlows were deleted:
-    // grep showed zero readers outside the deleted sortedReels combine below.
-    // Feeds are paging-backed; per-merchant lists use the flows below.
     fun productsForMerchant(merchantId: String): Flow<List<ProductEntity>> =
         if (merchantId.isBlank()) flowOf(emptyList()) else repository.getRecentProductsByMerchant(merchantId, limit = 100)
     fun recentProductsForMerchant(merchantId: String, limit: Int = 100): Flow<List<ProductEntity>> =
         repository.getRecentProductsByMerchant(merchantId, limit.coerceIn(1, 100))
     fun recentReelsForMerchant(merchantId: String, limit: Int = 100): Flow<List<ReelEntity>> =
         repository.getRecentReelsByMerchant(merchantId, limit.coerceIn(1, 100))
-    // Room emits only the pages the pager has requested. Previously the feed
-    // observed a Flow<List<ReelEntity>>, materializing the entire growing table.
     val pagedReels = repository.getPagedVisibleReels().cachedIn(viewModelScope)
     val allMerchants: StateFlow<List<MerchantEntity>> = repository.getAllMerchants()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -75,8 +65,6 @@ class ShopViewModel @Inject constructor(
     private val _followingIds = MutableStateFlow<Set<String>>(emptySet())
     val followingIds: StateFlow<Set<String>> = _followingIds.asStateFlow()
     fun toggleFollow(targetUserId: String) {
-        // Atomic read-modify-write (the old toMutableSet() snapshot lost
-        // concurrent toggles), optimistic apply, rollback on failure.
         val wasFollowing = _followingIds.value.contains(targetUserId)
         _followingIds.update { cur ->
             if (wasFollowing) cur - targetUserId else cur + targetUserId
@@ -94,10 +82,6 @@ class ShopViewModel @Inject constructor(
         }
     }
     init {
-        // The catalogue is NOT fetched here. The feed is paginated and the
-        // server must not be asked for products before the user has signed
-        // in: the catalogue is pulled once per session, one page at a time,
-        // from onSessionChanged().
         viewModelScope.launch {
             repository.getFollowingIds().collect { ids ->
                 _followingIds.value = ids
@@ -113,8 +97,6 @@ class ShopViewModel @Inject constructor(
         reelsExhausted = false
         merchantsExhausted = false
         viewModelScope.launch(Dispatchers.IO) {
-            // Independent first pages sync in parallel instead of serially
-            // (was: merchants -> products -> reels wall-clock sum).
             kotlinx.coroutines.coroutineScope {
                 val merchants = async {
                     try {
@@ -158,9 +140,6 @@ class ShopViewModel @Inject constructor(
         loadingMoreProducts = false
         loadingMoreReels = false
     }
-
-    // ---- Lazy pagination -------------------------------------------------
-    // Each browse surface requests only one small page at its scroll boundary.
     private var loadingMoreMerchants = false
     private var merchantsExhausted = false
     fun loadMoreMerchants() {
@@ -217,10 +196,6 @@ class ShopViewModel @Inject constructor(
     }
     private val _reelsLoading = MutableStateFlow(true)
     val reelsLoading: StateFlow<Boolean> = _reelsLoading.asStateFlow()
-    // Dead local-notification list removed: it had zero UI collectors
-    // (real notifications live in NotificationViewModel). InAppNotification
-    // data class below is kept — NotificationsScreen/AppNavigation use it
-    // as their mapped UI model.
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
     val likedReelIds: StateFlow<Set<String>> = engagementRepository.likedReelIds
     val savedReelIds: StateFlow<Set<String>> = engagementRepository.savedReelIds
@@ -241,19 +216,12 @@ class ShopViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val reelReactions: StateFlow<Map<String, String>> = engagementRepository.reelReactions
-    // sortedReels/_reelCategoryMap/ReelsSortInput deleted: grep showed zero
-    // readers; the reels feed is paged (pagedReels) in date order.
-    // Single-flight owner for the one-time initial reels sync. The repository
-    // methods (syncReelsFromServer etc.) are G-owned; the VM-side Mutex here
-    // is what stops init + onSessionChanged racing into duplicate syncs.
     private val initialSyncMutex = kotlinx.coroutines.sync.Mutex()
     @Volatile private var initialSyncDone = false
     suspend fun ensureInitialSync() {
         initialSyncMutex.withLock {
             if (initialSyncDone) return
             try {
-                // Room is the read cache. Only an empty cache causes one small
-                // initial server page; revisiting the feed does not refetch reels.
                 val localCount = kotlinx.coroutines.withTimeoutOrNull(1500L) {
                     repository.observeVisibleReelCount().first()
                 } ?: 0
@@ -332,9 +300,6 @@ class ShopViewModel @Inject constructor(
                 val prefs = app.getSharedPreferences("ghassanstore_views", Context.MODE_PRIVATE)
                 val key = "view_$reelId"
                 val now = System.currentTimeMillis()
-                // Prune stale dedupe entries (>24h would pass the check below
-                // anyway) so the prefs file does not grow one key per reel
-                // ever watched. Only the (non-suspending) prefs ops are locked.
                 val alreadyReported = synchronized(viewsPrefsLock) {
                     val editor = prefs.edit()
                     var pruned = false
@@ -414,21 +379,13 @@ class ShopViewModel @Inject constructor(
     fun syncCommentsFromServer(reelId: String) {
         viewModelScope.launch { repository.syncCommentsFromServer(reelId) }
     }
-    // Optimistic comment bubbles (ChatVM pattern): temp entities shown while
-    // the real comment round-trips; removed on success (Room emits the real
-    // row) or on failure (with the error toast).
     private val _pendingComments = MutableStateFlow<List<CommentEntity>>(emptyList())
     val pendingComments: StateFlow<List<CommentEntity>> = _pendingComments.asStateFlow()
     private var commentSendInFlight = false
     fun addCommentToReel(reelId: String, text: String, imageUri: android.net.Uri? = null, onComplete: () -> Unit = {}) {
         if (text.trim().isBlank() && imageUri == null) return
-        // Single-flight: the sheet used to clear the text only in onComplete,
-        // so a double-tap / IME-send + tap sent the same comment twice.
         if (commentSendInFlight) return
         commentSendInFlight = true
-        // try/finally restructure: EVERY exit path (offline early-return
-        // included — it previously leaked the flag and blocked all future
-        // comments after one offline attempt) resets the guard.
         viewModelScope.launch {
             var tempId: String? = null
             try {

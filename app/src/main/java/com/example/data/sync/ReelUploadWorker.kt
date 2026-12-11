@@ -29,8 +29,6 @@ class ReelUploadWorker @AssistedInject constructor(
     companion object {
         const val KEY_REEL_ID = "reel_id"
         private const val TAG = "ReelUploadWorker"
-        // G-26: dozens of attempts — WorkManager exponential backoff spaces
-        // them over hours/days; FAILED is reserved for permanent classes.
         private const val MAX_RETRIES = 30
         private const val CHANNEL_ID = "reel_upload_progress"
         fun ensureChannel(context: Context) {
@@ -93,8 +91,6 @@ class ReelUploadWorker @AssistedInject constructor(
             Log.i(TAG, "Deferring reel=$reelId because its owner is not the active account")
             return Result.success()
         }
-        // G-06: never publish against a still-local product id — the remap
-        // in SyncStore re-enqueues with replace=true once it exists server-side.
         if (outbox.productId.startsWith("local_")) {
             shopDao.updateReelOutboxStatus(reelId, "PENDING")
             Log.i(TAG, "Deferring reel=$reelId until product ${outbox.productId} is created server-side")
@@ -107,7 +103,6 @@ class ReelUploadWorker @AssistedInject constructor(
         }
         Log.i(TAG, "Processing reel outbox id=$reelId attempt=$attempts status=${outbox.status}")
         runCatching {
-            // targetSdk 34+ rejects a foreground service without its type.
             val fgsType = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q)
                 android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
             setForeground(
@@ -136,8 +131,6 @@ class ReelUploadWorker @AssistedInject constructor(
                 shopDao.markReelOutboxRetryable(reelId, "missing_auth_token")
                 return Result.retry()
             }
-            // G-07/G-27: progress heartbeats refresh updatedAt (stale-sweep
-            // only fires on true stalls); presign persisted before each PUT.
             var lastHeartbeatPct = -1
             val remoteVideo = shopRepository.uploadToCdn(
                 outbox.localVideoUri, kind = "reel",
@@ -177,8 +170,6 @@ class ReelUploadWorker @AssistedInject constructor(
                     try {
                         remoteThumbnail = shopRepository.uploadToCdn(thumbFile.absolutePath, kind = "reel")
                     } finally {
-                        // The generated thumbnail is a temp file: delete it
-                        // after upload (moderation frames below already did).
                         runCatching { if (thumbFile.exists()) thumbFile.delete() }
                     }
                 }
@@ -191,8 +182,6 @@ class ReelUploadWorker @AssistedInject constructor(
             val videoUri = android.net.Uri.parse(outbox.localVideoUri)
             val durationMs = ReelVideoTranscoder.probeVideo(workerContext, videoUri)
                 .getOrNull()?.durationMs ?: 0L
-            // M-10: primary 3-frame sampler, with explicit-timestamp fallback
-            // (probe duration 0 / too-short sources still yield frames).
             val sampledFrames = ReelVideoTranscoder.generateModerationFrames(
                 workerContext, videoUri, durationMs / 1000f
             ).getOrElse { primaryError ->
@@ -223,9 +212,6 @@ class ReelUploadWorker @AssistedInject constructor(
             } finally {
                 sampledFrames.forEach { runCatching { it.delete() } }
             }
-            // M-10: pad short samples by repeating the first frame URL (the
-            // server reviews content, not frame distinctness) instead of
-            // failing an otherwise-uploadable reel.
             while (moderationFrameUrls.size < 3 && moderationFrameUrls.isNotEmpty()) {
                 moderationFrameUrls += moderationFrameUrls.first()
             }
@@ -283,13 +269,10 @@ class ReelUploadWorker @AssistedInject constructor(
                 Log.w(TAG, "Server returned HTTP $code for reel=$reelId")
                 when {
                     code == 409 -> {
-                        // Same-owner retries now return prior state as HTTP 200.
-                        // A 409 therefore means the ID belongs to another record.
                         shopDao.markReelOutboxFailed(reelId, "reel_id_conflict")
                         Log.e(TAG, "Reel ID conflict for $reelId; upload was not published")
                         Result.failure()
                     }
-                    // G-06: 401/403 are transient auth states, never permanent.
                     code == 401 || code == 403 || code == 404 || code == 425 || code == 429 || code in 500..599 -> {
                         if (attempts + 1 >= MAX_RETRIES) {
                             shopDao.markReelOutboxFailed(reelId, "server_error_$code")

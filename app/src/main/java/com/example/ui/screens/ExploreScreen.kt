@@ -93,8 +93,6 @@ fun ExploreScreen(
     val context = LocalContext.current
     val isOfflineState = com.example.ui.components.rememberIsOffline()
     val isReelsOnline = !isOfflineState.value
-    // Language single source: AuthViewModel (ShopViewModel's duplicate flow
-    // was deleted).
     val fallbackLang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val effectiveLang = lang ?: fallbackLang
     val reels = viewModel.pagedReels.collectAsLazyPagingItems()
@@ -105,29 +103,16 @@ fun ExploreScreen(
     val reelsLoading by viewModel.reelsLoading.collectAsStateWithLifecycle()
     var showCommentsForReelId by remember { mutableStateOf<String?>(null) }
     var sharePayload by remember { mutableStateOf<com.example.ui.components.SharePayload?>(null) }
-    // Skeleton/empty/error are driven by the paging LoadState below — no
-    // timer-based flipping from loading to "empty" while still loading.
-    // Hoisted to the Box scope: the header shows the position in the feed,
-    // which lives outside the `when` branch that owns the pager.
     val reelCount = reels.itemCount
     val pagerState = androidx.compose.foundation.pager.rememberPagerState(initialPage = 0) {
         reelCount.coerceAtLeast(1)
     }
     val activePage by remember(pagerState) { derivedStateOf { pagerState.currentPage } }
-    // Infinite scroll for the reels feed: the next page is requested only
-    // when the user gets close to the last reel. The app never downloads
-    // the whole reels feed at once.
     LaunchedEffect(activePage, reelCount) {
         if (reelCount > 0 && activePage >= reelCount - 8) {
             viewModel.loadMoreReels()
         }
     }
-    // Instagram-style preload: warm the shared disk cache with the first
-    // bytes of the NEXT reel's video (metadata via paging prefetch above,
-    // poster via beyondViewportPageCount below). Reading through the same
-    // CacheDataSource factory the player uses stores the initial spans, so
-    // swiping to that reel starts from cache instead of cold buffering.
-    // Bounded: one reel, first 2 MB, IO thread, failures are silent.
     LaunchedEffect(activePage, reelCount) {
         val nextReel = runCatching { reels.peek(activePage + 1) }.getOrNull()
             ?: return@LaunchedEffect
@@ -150,7 +135,6 @@ fun ExploreScreen(
                     ds.open(spec)
                     val buf = ByteArray(64 * 1024)
                     while (ds.read(buf, 0, buf.size) > 0) {
-                        // Discard: reading through CacheDataSource populates spans.
                     }
                 } finally {
                     try { ds.close() } catch (_: Exception) {}
@@ -159,7 +143,6 @@ fun ExploreScreen(
         } catch (_: kotlinx.coroutines.CancellationException) {
             throw kotlinx.coroutines.CancellationException()
         } catch (_: Exception) {
-            // Preload is best-effort: poster + normal buffering cover misses.
         }
     }
     Box(
@@ -203,10 +186,6 @@ fun ExploreScreen(
                 val activeReelId = remember(reelCount, activePage) {
                     if (reelCount > 0 && activePage < reelCount) reels.peek(activePage)?.id ?: "" else ""
                 }
-                // The repository returns a NEW Room Flow on every call, so
-                // collecting it directly restarted the query on every
-                // recomposition of the pager. The flow is now remembered per
-                // reel id.
                 val activeCommentsFlow = remember(activeReelId) {
                     viewModel.getCommentsForReel(activeReelId)
                 }
@@ -219,13 +198,6 @@ fun ExploreScreen(
                     beyondViewportPageCount = 2,
                     pageSpacing = 0.dp
                 ) { pageIndex ->
-                    // The reel list comes from Room and is rewritten by the
-                    // server sync (a reel can disappear, become invisible or
-                    // be soft deleted). The pager keeps its current page for
-                    // one more frame after the list shrank, so indexing
-                    // blindly threw IndexOutOfBoundsException and killed the
-                    // app - online only, because offline the table never
-                    // changes.
                     val reel = reels[pageIndex] ?: return@VerticalPager
                     key(reel.id) {
                         ReelFullScreenItem(
@@ -242,8 +214,6 @@ fun ExploreScreen(
                             onCommentsClick = { reelId -> showCommentsForReelId = reelId },
                             onProductClick = onProductClick,
                             onShareClick = { sharePayload = it },
-                            // -1 hides the count on non-active pages instead of
-                            // fabricating a "0" that was never measured.
                             commentCount = if (pageIndex == activePage) activeReelComments.size else -1,
                             sharedPlayer = sharedReelPlayer
                         )
@@ -275,10 +245,6 @@ fun ExploreScreen(
                 )
                 .padding(horizontal = 20.dp, vertical = 14.dp)
         ) {
-            // The decorative search icon announced "search" to a screen
-            // reader but had no onClick and no search UI behind it: a false
-            // affordance. It is replaced by the position in the feed, which
-            // is genuinely useful in a vertical pager.
             Text(
                 text = if (reelCount > 0) "${(activePage + 1).coerceAtMost(reelCount)} / $reelCount" else "",
                 fontWeight = FontWeight.Bold,
@@ -296,8 +262,6 @@ fun ExploreScreen(
         }
         val uploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
         val currentUpload = uploadState
-        // Slim inline banner replaces the modal dialog that used to cover
-        // the video; badge tap toggles it per upload id.
         var uploadBannerDismissed by remember(currentUpload?.reelId) { mutableStateOf(false) }
         if (currentUpload != null) {
             val progress = currentUpload.progress
@@ -348,8 +312,6 @@ fun ExploreScreen(
                 )
             }
             if (!uploadBannerDismissed) {
-                // Slim banner (not a dialog over the video): status + progress
-                // + dismiss, pinned under the header.
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -526,12 +488,6 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
         }
     }
 }
-/**
- * The ONE reel player for a feed/detail surface (H3). Created once, rebound
- * to the settled page's media item by the active item only; released on
- * dispose. Small buffers (2.5s/10s, 8MB) — the previous per-page players
- * each buffered 15–60s / 16MB with up to 3 decoders alive.
- */
 @Composable
 fun rememberSharedReelPlayer(): androidx.media3.exoplayer.ExoPlayer {
     val context = LocalContext.current
@@ -548,9 +504,6 @@ fun rememberSharedReelPlayer(): androidx.media3.exoplayer.ExoPlayer {
             .setMediaSourceFactory(sourceFactory)
             .setLoadControl(
                 androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                    // minBufferMs must be >= bufferForPlaybackAfterRebufferMs
-                    // (the previous 2_500 < 5_000 threw IllegalArgumentException
-                    // and crashed the app on entering Reels/Explore).
                     .setBufferDurationsMs(5_000, 15_000, 2_500, 2_500)
                     .setTargetBufferBytes(8 * 1024 * 1024)
                     .build()
@@ -564,8 +517,6 @@ fun rememberSharedReelPlayer(): androidx.media3.exoplayer.ExoPlayer {
     }
     return player
 }
-
-/** Leaf progress bar: the 250ms polling state is read only inside here (H4). */
 @Composable
 private fun ReelProgressBar(
     player: androidx.media3.exoplayer.ExoPlayer?,
@@ -575,8 +526,6 @@ private fun ReelProgressBar(
 ) {
     var position by remember(player) { mutableFloatStateOf(0f) }
     var duration by remember(player) { mutableFloatStateOf(1f) }
-    // Key includes isPlaying: the old loop broke on pause and never restarted
-    // (effect key lacked it), freezing the bar after the first pause/resume.
     LaunchedEffect(player, isPrepared, isPlaying) {
         val mp = player ?: return@LaunchedEffect
         if (!isPrepared || !isPlaying) return@LaunchedEffect
@@ -615,13 +564,10 @@ fun ReelFullScreenItem(
     sharedPlayer: androidx.media3.exoplayer.ExoPlayer? = null
 ) {
     val context = LocalContext.current
-    // Observe only this reel's linked product by primary key. Do not hold the
-    // entire product catalogue in memory just to render one compact product card.
     val associatedProductFlow = remember(reel.productId) {
         viewModel.observeProductById(reel.productId)
     }
     val observedProduct by associatedProductFlow.collectAsStateWithLifecycle(initialValue = null)
-    // A stable local snapshot permits Kotlin's smart-cast inside click lambdas.
     val associatedProduct = observedProduct
     val rawPhone = associatedProduct?.merchantPhone ?: com.example.core.common.SupportContact.WHATSAPP_NUMBER
     val merchantPhone = remember(rawPhone) {
@@ -631,16 +577,10 @@ fun ReelFullScreenItem(
             else it
         }
     }
-    // VerticalPager recycles composition slots. Key playback state by reel so a
-    // paused or failed previous reel cannot poison the next reel in the same slot.
     var isLocalPlaying by remember(reel.id, isActive) { mutableStateOf(isActive) }
     val isPlaying = isActive && isLocalPlaying
-    // Keyed by the reel: VerticalPager reuses the composition slot, so an
-    // unkeyed remember carried the mute state from one reel to the next.
     var isMuted by remember(reel.id) { mutableStateOf(false) }
     var videoError by remember(reel.id, reel.videoUri) { mutableStateOf(false) }
-    // A transient player error must not disable the reel forever: when the
-    // reel becomes active again, clear the error so the player is recreated.
     LaunchedEffect(isActive, reel.id) {
         if (isActive) videoError = false
     }
@@ -654,8 +594,6 @@ fun ReelFullScreenItem(
     val hasValidVideo = remember(reel.videoUri) {
         reel.videoUri.isNotBlank() && !reel.videoUri.equals("null", ignoreCase = true)
     }
-    // Single shared player (H3): only the ACTIVE page binds it; neighbors
-    // render their poster and never create a player, buffer, or decoder.
     DisposableEffect(sharedPlayer, reel.id, reel.videoUri, isActive, videoError) {
         val player = sharedPlayer
         var listener: androidx.media3.common.Player.Listener? = null
@@ -721,8 +659,6 @@ fun ReelFullScreenItem(
             isLocalPlaying = true
         }
     }
-    // Play/pause + volume sync only — progress polling lives in the leaf
-    // ReelProgressBar so this item does not recompose 4x/s (H4).
     LaunchedEffect(isPlaying, sharedPlayer) {
         try { sharedPlayer?.playWhenReady = isPlaying } catch (_: Exception) {}
     }
@@ -761,8 +697,6 @@ fun ReelFullScreenItem(
             run {
                 val posterUri = reel.thumbnailUri.ifBlank { associatedProduct?.logoUri ?: "" }
                 if (posterUri.isNotBlank()) {
-                    // Full-screen portrait poster: request near screen width
-                    // (capped 1080x1920) instead of a square 480 upscale.
                     val config = androidx.compose.ui.platform.LocalConfiguration.current
                     val posterW = (config.screenWidthDp * config.densityDpi / 160).coerceIn(480, 1080)
                     AsyncImage(
@@ -965,9 +899,6 @@ fun ReelFullScreenItem(
                     }
                 }
             }
-            // Fabricated "original audio" row removed: reels carry no audio
-            // attribution metadata, so it misleadingly credited every
-            // merchant as the song's owner.
         }
         Column(
             modifier = Modifier
@@ -1102,9 +1033,6 @@ private fun ReelActionButton(
         ) {
             Icon(
                 imageVector = icon,
-                // The content description used to be the COUNT, so a screen
-                // reader announced "1.2K" for the like button. The action is
-                // announced instead and the count stays a separate label.
                 contentDescription = actionLabel,
                 tint = tint,
                 modifier = Modifier.size(26.dp)
@@ -1152,8 +1080,6 @@ fun ReelCommentsSheet(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(reelId) { viewModel.syncCommentsFromServer(reelId) }
-    // No auto-scroll yank: only follow new comments when already near the
-    // bottom (or on first load, when the list is still empty).
     LaunchedEffect(comments.size) {
         if (comments.isNotEmpty()) {
             val info = listState.layoutInfo
@@ -1281,8 +1207,6 @@ fun ReelCommentsSheet(
                                     )
                                     val isMine = comment.merchantId == sessionUser?.id
                                     if (isMine) {
-                                        // 48dp touch target (was a bare 14dp icon:
-                                        // routinely mis-tapped next to the text).
                                         Box(
                                             modifier = Modifier
                                                 .size(48.dp)
@@ -1323,22 +1247,14 @@ fun ReelCommentsSheet(
                                     )
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                // Real relative time from the entity timestamp.
-                                // (Was a hardcoded "قبل لحظات" on every comment,
-                                // plus dead إعجاب/رد affordances with no backend.)
                                 Text(
                                     text = formatCommentTime(comment.timestamp),
                                     fontSize = 11.sp,
                                     color = LocalAppColors.current.onSurfaceDim
                                 )
                             }
-                            // Non-functional comment-like heart removed
-                            // (no backend for it — it was a dead affordance).
                         }
                     }
-                    // Optimistic pending bubbles (ShopVM.pendingComments):
-                    // shown dimmed until the real row lands; filtered out
-                    // once a matching server comment exists.
                     val pendingForReel = pendingComments.filter { p ->
                         p.reelId == reelId && comments.none {
                             it.commentText == p.commentText && it.merchantId == p.merchantId
@@ -1489,9 +1405,6 @@ fun ReelCommentsSheet(
                                         val text = commentText.trim()
                                         val img = attachedImageUri
                                         focusManager.clearFocus()
-                                        // Clear BEFORE sending: clearing only in
-                                        // onComplete let a fast second tap/IME-send
-                                        // duplicate the same comment.
                                         commentText = ""
                                         attachedImageUri = null
                                         viewModel.addCommentToReel(reelId, text, img)
@@ -1537,7 +1450,6 @@ fun ReelCommentsSheet(
             }
             }
         }
-        // Delete confirmation (was: immediate delete on tap).
         commentToDelete?.let { target ->
             AlertDialog(
                 onDismissRequest = { commentToDelete = null },
@@ -1558,9 +1470,6 @@ fun ReelCommentsSheet(
 }
 @Composable
 private fun ReelSkeletonLoader() {
-    // Shared shimmer host: boxes use Modifier.shimmerEffect() (draw-phase
-    // read) instead of reading an animated alpha in composition, which
-    // recomposed the whole skeleton every frame.
     com.example.ui.components.ShimmerEffectHost {
         Box(
             modifier = Modifier

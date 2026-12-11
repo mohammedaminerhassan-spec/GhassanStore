@@ -1,10 +1,3 @@
--- =============================================================================
--- 14_fts_backfill.sql
---
--- Backfills full-text search vector for existing products and creates trigram
--- GIN indexes for fuzzy search on title and description.
--- =============================================================================
-
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 UPDATE products

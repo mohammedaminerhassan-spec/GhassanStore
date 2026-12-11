@@ -22,21 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
-/**
- * One shared shimmer clock per screen. Without this every shimmer box
- * created its own [rememberInfiniteTransition] (a Home loading state was
- * ~55 infinite animations). Wrap skeleton content in [ShimmerEffectHost];
- * outside a host each box falls back to its own transition (legacy calls).
- */
 val LocalShimmerTransition = compositionLocalOf<InfiniteTransition?> { null }
-
-/**
- * MANDATORY host: wrap every skeleton screen in [ShimmerEffectHost] so all
- * shimmer boxes share ONE infinite-transition clock. Without a host each
- * [shimmerEffect] call spins up its own transition (the old Home loading
- * state ran ~55 of them). The per-box fallback exists only so a stray
- * box outside a host still animates — new code must always host.
- */
 @Composable
 fun ShimmerEffectHost(content: @Composable () -> Unit) {
     val transition = rememberInfiniteTransition(label = "shimmer_host")
@@ -62,8 +48,6 @@ fun Modifier.shimmerEffect(): Modifier = composed {
     val colors = remember(appColors.surface, appColors.surfaceHigh) {
         listOf(appColors.surface, appColors.surfaceHigh, appColors.surface)
     }
-    // Read the animated value inside the draw phase: reading it in
-    // composition made every shimmer box recompose at 60 fps.
     drawBehind {
         drawRect(
             Brush.linearGradient(

@@ -18,8 +18,6 @@ struct ProbeOutcome {
 struct ReadinessProbe {
     ProbeOutcome outcome;
     std::chrono::steady_clock::time_point at{};
-    // True while one caller is running the real probe. Other callers wait for
-    // it instead of being handed the previous (expired) body.
     bool refreshing = false;
 };
 std::mutex g_probeMtx;
@@ -43,8 +41,6 @@ ProbeOutcome runProbe() {
     }
     const char* status = !dbUp ? "not_ready" : (!redisUp ? "degraded" : "ready");
     ::utils::JsonBuilder out;
-    // Public body: no version/uptime fingerprinting (process age + release
-    // string aid attacker reconnaissance and serve no health-check purpose).
     out.beginObj().strField("status", status).strField("db", dbUp ? "up" : "down").boolField("redis", redisUp)
        .boolField("redis_required", false).endObj();
     return ProbeOutcome{out.take(), !dbUp};
@@ -57,14 +53,6 @@ ProbeOutcome notReadyOutcome() {
 }
 drogon::HttpResponsePtr probeResponse() {
     ProbeOutcome out;
-    // The timestamp is now published only together with the body it describes.
-    // Previously an expired probe faked a fresh timestamp under the mutex, so a
-    // concurrent caller could copy the stale body during the ~1 ms window
-    // before the real probe finished. Only one caller refreshes at a time; the
-    // others wait for the published result and re-check its freshness.
-    // Waiters are bounded: after ~2s they serve the stale outcome (if any) or
-    // a synthetic not_ready instead of parking a healthPool thread forever
-    // behind a hung DB ping.
     int waits = 0;
     for (;;) {
         bool refresh = false;
@@ -82,7 +70,7 @@ drogon::HttpResponsePtr probeResponse() {
                 const bool hasStale = computed;
                 g_probeCv.wait_for(lk, std::chrono::milliseconds(500),
                                    [] { return !g_probe.refreshing; });
-                if (!g_probe.refreshing) continue;  // re-evaluate freshness
+                if (!g_probe.refreshing) continue;
                 if (hasStale) { out = stale; break; }
                 if (++waits >= 4) { out = notReadyOutcome(); break; }
                 continue;
@@ -95,7 +83,6 @@ drogon::HttpResponsePtr probeResponse() {
             try {
                 probed = runProbe();
             } catch (...) {
-                // Never leave waiters blocked and never publish a half probe.
                 probed = notReadyOutcome();
             }
             {
@@ -177,7 +164,6 @@ void HealthController::assetLinks(const drogon::HttpRequestPtr&, std::function<v
     std::vector<std::string> validFingerprints;
     const char* fpEnv = std::getenv("ANDROID_SHA256_FINGERPRINT");
     auto validFingerprint = [](const std::string& s) {
-        // Canonical Android form: 32 hex byte pairs joined by ':' (95 chars).
         if (s.size() != 95) return false;
         for (size_t i = 0; i < s.size(); ++i) {
             const char c = s[i];
@@ -198,8 +184,6 @@ void HealthController::assetLinks(const drogon::HttpRequestPtr&, std::function<v
         else LOG_WARN << "Ignoring malformed ANDROID_PACKAGE_NAME";
     }
     if (fpEnv && *fpEnv) {
-        // Comma-separated list: debug and release certificates can both be
-        // listed (the array is part of the App Links verification format).
         std::string list(fpEnv);
         std::size_t start = 0;
         while (start <= list.size()) {

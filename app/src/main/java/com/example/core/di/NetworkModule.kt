@@ -31,10 +31,6 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Named
 import javax.inject.Singleton
 internal object TokenRefreshLock {
-    // Shared monitor single-flight for the BLOCKING refresh path, used by
-    // both the OkHttp Authenticator and AuthStore.tryRefreshTokenSilently
-    // (via NetworkModule.refreshBlocking) so the two can never rotate the
-    // same refresh token concurrently (reuse would look like replay).
     val syncLock = Any()
 }
 
@@ -52,14 +48,7 @@ internal object RefreshFailFast {
         state.set(null)
     }
 }
-internal /**
- * Qualifies the OkHttp client that talks to the object store.
- *
- * It is a separate client because a direct upload is a long running PUT of
- * a whole video to a host that is not the API host: the API client would
- * apply the API timeouts to it, and it would attach the bearer token to a
- * third party host.
- */
+internal
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class StorageClient
@@ -71,10 +60,6 @@ object CertPinning {
     fun build(): CertificatePinner? {
         if (configuredPins.isEmpty()) return null
         val host = runCatching { java.net.URI(BuildConfig.BASE_URL).host?.lowercase() }.getOrNull()
-        // F-24: pins present but unusable must fail closed in release — a
-        // silently disabled pinner is worse than no pinning story at all
-        // because it looks configured. Empty pins (dev/tunnel builds) keep
-        // the warn-only path enforced by the build-time guard.
         if (host.isNullOrBlank()) {
             if (!BuildConfig.DEBUG) {
                 throw IllegalStateException("CERT_PINS set but BASE_URL host is unparseable; refusing to run unpinned")
@@ -94,18 +79,6 @@ object CertPinning {
         }
     }
 }
-
-/**
- * The ngrok free tier answers a request with an HTML "browser warning"
- * interstitial unless the request carries `ngrok-skip-browser-warning`.
- * A native app receives that page too, and the JSON parser then chokes on it.
- *
- * The header used to be sent only in debug builds, so a RELEASE build
- * pointed at the ngrok domain (the domain the API is actually served from
- * while the tunnel is up) got the interstitial instead of the payload.
- * It is now sent for every request that goes to a tunnel host, in every
- * build type.
- */
 internal object TunnelHeaders {
     private val TUNNEL_SUFFIXES = listOf(
         "ngrok.io",
@@ -138,18 +111,12 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideMoshi(): Moshi = Moshi.Builder()
-        // All DTOs carry @JsonClass(generateAdapter = true) so Moshi uses the
-        // generated adapter directly. KotlinJsonAdapterFactory (reflection) is
-        // intentionally omitted: it would prevent R8 from stripping reflection
-        // call sites, inflate the APK, and slow down the first parse.
         .build()
     @Provides
     @Singleton
     @Named("refresh_client")
     fun provideRefreshClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        // 15s read timeout aborted refreshes while Neon woke from suspend
-        // (observed 7-15s upstream); 30s matches the server-side budget.
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .apply { CertPinning.build()?.let { certificatePinner(it) } }
@@ -160,13 +127,6 @@ object NetworkModule {
         secureStorage: SecureStorage,
         @Named("refresh_client") refreshClient: OkHttpClient
     ): Authenticator {
-        // Plain monitor single-flight (H2): the Authenticator callback is
-        // synchronous on an OkHttp thread. The previous runBlocking +
-        // coroutine Mutex held a Mutex across the whole refresh network call
-        // while every other 401 blocked its OkHttp thread inside runBlocking,
-        // starving the dispatcher (24/host). The single-flight now lives in
-        // refreshBlocking (shared with AuthStore.tryRefreshTokenSilently so
-        // both paths serialize on the same monitor).
         return Authenticator { _: Route?, response: Response ->
             if (responseCount(response) >= 2) return@Authenticator null
             val original = response.request
@@ -182,15 +142,6 @@ object NetworkModule {
             }
         }
     }
-    /**
-     * Single-flight blocking refresh shared by the OkHttp Authenticator and
-     * AuthStore.tryRefreshTokenSilently. Serialized on
-     * TokenRefreshLock.syncLock so the two paths can never spend the same
-     * refresh token concurrently (server-side reuse detection would revoke
-     * the whole token family). [sentToken] is the access token the caller
-     * just failed with; if storage already holds a different one (another
-     * caller rotated first), it is returned as-is.
-     */
     fun refreshBlocking(refreshClient: OkHttpClient, secureStorage: SecureStorage, sentToken: String?): String? =
         synchronized(TokenRefreshLock.syncLock) {
             val attempt: () -> String? = attempt@{
@@ -204,24 +155,14 @@ object NetworkModule {
                 if (RefreshFailFast.isBlocked(refreshToken)) return@attempt null
                 val (newToken, nextRefresh) = performRefresh(refreshClient, refreshToken)
                     ?: return@attempt null
-                // F-17: memory FIRST, unconditionally. The server has already
-                // rotated the refresh token; discarding newToken because a
-                // disk put failed would strand the stored credential dead.
                 com.example.core.security.TokenStore.cacheToken(newToken)
                 val latest = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 if (!latest.isNullOrBlank() && latest != sentToken && latest != newToken) {
-                    // Another writer (login) stored a newer access token.
-                    // Still persist the rotated refresh token so the stored
-                    // credential survives the server-side rotation.
                     if (!nextRefresh.isNullOrBlank()) {
                         com.example.core.security.TokenStore.persistRefreshToken(nextRefresh)
                     }
                     return@attempt latest
                 }
-                // F-18: single-writer persistence via TokenStore (serialized
-                // on this same syncLock). Even if both puts fail, newToken
-                // stays in the memory cache and is returned for this request;
-                // persistence is retried on the next rotation/login write.
                 com.example.core.security.TokenStore.setTokenPair(newToken, nextRefresh)
                 RefreshFailFast.reset()
                 newToken
@@ -249,9 +190,6 @@ object NetworkModule {
         return try {
             client.newCall(request).execute().use { refreshResp ->
                 if (!refreshResp.isSuccessful) {
-                    // F-33: fail-fast only for a definitively rejected refresh
-                    // token (401/403). 5xx/transient failures must not block
-                    // retries for 30s — the next 401 may succeed.
                     if (refreshResp.code == 401 || refreshResp.code == 403) {
                         RefreshFailFast.mark(refreshToken)
                     }
@@ -275,8 +213,6 @@ object NetworkModule {
                 access to nextRefresh.ifBlank { null }
             }
         } catch (_: Exception) {
-            // F-33: network failures do not mark fail-fast; the authenticator's
-            // response-count limit (provideAuthenticator) bounds retry loops.
             null
         }
     }
@@ -306,48 +242,15 @@ object NetworkModule {
         "/api/v1/health/ready"
     )
     private fun isPublicPath(path: String): Boolean {
-        // F-35: case-sensitive — paths are case-sensitive server-side, and
-        // lowercasing could misclassify a lookalike path as public.
         val normalized = path.trim().trimEnd('/')
         if (normalized in PUBLIC_PATHS) return true
         if (normalized.startsWith("/api/v1/health/")) return true
         return false
     }
-
-    /**
-     * The product and reel FEEDS are viewer independent as long as the caller
-     * does not ask for a specific merchant.
-     *
-     * The backend answers a feed request without a merchant scope with exactly
-     * the same payload for every caller, and it marks that response
-     * `Cache-Control: public`. The reverse proxy (and any CDN in front of it)
-     * can only reuse such a response when the request itself carries no
-     * `Authorization` header - nginx's `proxy_cache_bypass $http_authorization`
-     * skips the cache for every authenticated request. The Android client used
-     * to attach the bearer token to *every* call, so the shared feed cache was
-     * effectively dead and every feed request reached the backend.
-     *
-     * When a merchant scope IS requested the header is kept, because that
-     * variant can contain products that are still pending moderation and must
-     * only be visible to their owner.
-     */
     private fun isViewerIndependentFeed(method: String, url: okhttp3.HttpUrl): Boolean {
-        // ONLY a read of the unscoped feed is viewer independent.
-        //
-        // POST /api/v1/products and POST /api/v1/reels share the same PATH,
-        // but they are writes: they need the bearer token, otherwise the
-        // backend answers 401 and the publish silently fails ("server
-        // rejected reel upload", product kept only on the phone).
-        // The OkHttp Authenticator could not recover either, because it only
-        // retries when a token was actually sent.
         if (!method.equals("GET", ignoreCase = true)) return false
         val path = url.encodedPath.trimEnd('/')
         if (path != "/api/v1/products" && path != "/api/v1/reels") return false
-        // Backend-verified scoping params (ProductController.cc:152-153,
-        // ReelController.cc:128-130): merchant_id/merchantId (+ user_id on
-        // reels). owner_id/scope are not accepted by the backend today but
-        // are kept as scoping signals so a future backend param can never
-        // silently downgrade an owner-scoped request to the public variant.
         if (url.queryParameter("merchant_id") != null) return false
         if (url.queryParameter("merchantId") != null) return false
         if (url.queryParameter("user_id") != null) return false
@@ -378,9 +281,6 @@ object NetworkModule {
                 maxRequestsPerHost = 24
             })
             .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
-            // HTTP logging in debug builds only (HEADERS, Authorization
-            // redacted). BuildConfig.DEBUG is a compile-time constant, so
-            // release builds dead-strip this branch.
             .apply {
                 if (BuildConfig.DEBUG) {
                     addInterceptor(HttpLoggingInterceptor().apply {
@@ -397,8 +297,6 @@ object NetworkModule {
                 val method = original.method.uppercase()
                 val isPublic = isPublicPath(path)
                 val token = if (firstParty && !isPublic && !isViewerIndependentFeed(method, original.url)) {
-                    // Memory cache first (H6): survives a flaky Keystore put
-                    // during rotation instead of re-sending the stale token.
                     com.example.core.security.TokenStore.getToken()
                         ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 } else null
@@ -411,8 +309,6 @@ object NetworkModule {
                 if (!token.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer $token")
                 }
-                // F-34: exact segment match — contains("/reels") also matched
-                // POST like/comment sub-paths, giving them 180s timeouts.
                 val isUpload = firstParty && method == "POST" &&
                     (path == "/api/v1/products" || path == "/api/v1/reels" ||
                         path.endsWith("/media/upload"))
@@ -429,14 +325,6 @@ object NetworkModule {
             .apply { CertPinning.build()?.let { certificatePinner(it) } }
             .build()
     }
-    /**
-     * The client used for the direct upload to the object store.
-     *
-     * No auth interceptor: the presigned URL carries its own signature and
-     * the bearer token must never leave the API host. The timeouts are
-     * generous because a reel can be tens of megabytes on a slow
-     * connection.
-     */
     @Provides
     @Singleton
     @StorageClient
@@ -445,8 +333,6 @@ object NetworkModule {
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(300, TimeUnit.SECONDS)
             .writeTimeout(300, TimeUnit.SECONDS)
-            // F-27: bounded overall call time — a hung upload must not hold
-            // a dispatcher slot (maxRequestsPerHost=6) forever.
             .callTimeout(10, TimeUnit.MINUTES)
             .retryOnConnectionFailure(true)
             .dispatcher(Dispatcher().apply {
@@ -456,9 +342,6 @@ object NetworkModule {
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .build()
     }
-    // F-26: exact configured-host match only in release. The previous
-    // "*.ghassanstore.ma" wildcard sent the bearer to every subdomain.
-    // Parsed once (lazy) instead of per-request.
     private val configuredBaseHost: String? by lazy {
         runCatching { java.net.URI(BuildConfig.BASE_URL).host?.lowercase() }.getOrNull()
     }
@@ -466,8 +349,6 @@ object NetworkModule {
         if (configuredBaseHost != null && host == configuredBaseHost) return true
         if (BuildConfig.DEBUG) {
             if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
-            // Match real private IPv4 literals only: the old prefix checks
-            // accepted host names like 192.168.evil.com and leaked the bearer.
             val octets = host.split('.')
             if (octets.size == 4) {
                 val nums = octets.map { it.toIntOrNull() }
@@ -488,10 +369,6 @@ object NetworkModule {
     @Named("ws_client")
     fun provideWsOkHttpClient(): OkHttpClient {
         return OkHttpClient.Builder()
-            // WebSocket upgrade requires HTTP/1.1: with HTTP/2 preferred the
-            // handshake went out as extended CONNECT, which the ngrok edge
-            // never upgraded (chat stayed in "reconnecting" forever and no
-            // attempt ever reached nginx). Verified live: HTTP/1.1 -> 101.
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)

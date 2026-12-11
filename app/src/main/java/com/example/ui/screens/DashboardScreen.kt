@@ -59,17 +59,6 @@ import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.saveable.rememberSaveable
 import coil3.request.crossfade
-// Colours are read straight from MaterialTheme / LocalAppColors so the
-// dashboard follows light/dark mode like every other screen.
-
-/**
- * The metrics the performance chart can show.
- *
- * The previous chart normalised four unrelated metrics (views, clicks,
- * favourites, revenue) independently and drew them on ONE shared, unlabelled
- * axis, which made any comparison between them meaningless. The chart now
- * plots a single metric at a time against a real, labelled y-axis.
- */
 enum class ChartMetric(val labelAr: String, val unitAr: String) {
     VIEWS("المشاهدات", "مشاهدة"),
     CLICKS("النقرات", "نقرة"),
@@ -82,8 +71,6 @@ enum class TimePeriod(val labelAr: String, val days: Int, val apiPath: String) {
     MONTHLY("الشهر", 30, "month"),
     YEARLY("السنة", 365, "year")
 }
-
-/** One consistent section header for every dashboard card group. */
 @Composable
 private fun DashboardSectionTitle(title: String, icon: ImageVector? = null) {
     Row(
@@ -126,12 +113,6 @@ fun DashboardScreen(
     }
     val dashboardState by dashboardViewModel.state.collectAsStateWithLifecycle()
     val dashboardOverview = dashboardState.overview
-    // No top-reels field exists in DashboardOverview or
-    // DashboardAnalyticsDto (verified: only topProducts) — BLOCKED on a
-    // backend overview field. Until then the reels cache collect lives
-    // inside TopReelsSection only (composed when that lazy item shows),
-    // not at this root. Product/live flows likewise aren't collected here:
-    // counts come from overview/user server totals.
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val merchantProductsCount = dashboardOverview?.totals?.products
         ?: currentUser?.productsCount
@@ -164,9 +145,6 @@ fun DashboardScreen(
                 }
             }
         } else if (dashboardState.error != null && dashboardOverview == null) {
-            // The failed fetch used to leave the dashboard permanently empty: the
-            // error was never rendered and there was no retry. Now error is a
-            // branch of its own — content (chart/KPIs) is not stacked under it.
             ErrorState(
                 message = dashboardState.error ?: "",
                 onRetry = { dashboardViewModel.refresh() },
@@ -194,9 +172,6 @@ fun DashboardScreen(
             item {
                 LiveStatusLine(liveAnalyticsViewModel)
             }
-            // Every section is its own lazy item now. They used to be nested
-            // inside ONE item, so the chart and both carousels were composed
-            // eagerly even when they were far off screen.
             item {
                 TimePeriodSelector(selectedPeriod = selectedPeriod, onPeriodChange = {
                     selectedPeriod = it
@@ -242,8 +217,6 @@ data class DashboardChartData(
         ChartMetric.FAVORITES -> favorites
         ChartMetric.REVENUE -> revenue
     }
-
-    /** Rounds the maximum up to a readable axis bound (1, 2, 5 x 10^n). */
     fun axisMax(metric: ChartMetric): Double {
         val max = valuesFor(metric).maxOrNull() ?: 0.0
         if (max <= 0.0) return 1.0
@@ -351,7 +324,6 @@ private fun MiniStatCard(
 }
 @Composable
 private fun LiveStatusLine(liveAnalyticsViewModel: LiveAnalyticsViewModel = hiltViewModel()) {
-    // Scoped collect: live ticks recompose only this line, not the dashboard.
     val liveViews by liveAnalyticsViewModel.liveViews.collectAsStateWithLifecycle()
     val liveLikes by liveAnalyticsViewModel.liveLikes.collectAsStateWithLifecycle()
     val isConnected by liveAnalyticsViewModel.isConnected.collectAsStateWithLifecycle()
@@ -376,8 +348,6 @@ private fun LiveStatusLine(liveAnalyticsViewModel: LiveAnalyticsViewModel = hilt
         )
     }
 }
-
-/** The only KPI cards on the dashboard: period totals with deltas. */
 @Composable
 private fun KpiRow(overview: DashboardOverview?) {
     val totals = overview?.totals
@@ -433,8 +403,6 @@ private fun SingleChartWithRatio(
 ) {
     var metric by remember { mutableStateOf(ChartMetric.VIEWS) }
     val values = data.valuesFor(metric)
-    // Bucket long series (e.g. YEARLY=365) to ≤60 drawn points: drawing two
-    // circles per point per animation frame janked low-end devices.
     val displayValues = remember(values) { bucketizeForChart(values, 60) }
     val displayLabels = remember(data.labels, displayValues.size) {
         if (data.labels.size == displayValues.size) {
@@ -454,9 +422,6 @@ private fun SingleChartWithRatio(
         animProgress.snapTo(0f)
         animProgress.animateTo(1f, tween(700))
     }
-    // The selected point is the "scrubber": the user can drag across the
-    // chart to read the exact value of a bucket. It is the interaction that
-    // makes the chart an analysis tool rather than a decoration.
     var selectedIndex by remember(data, metric, displayValues.size) { mutableStateOf(-1) }
     val textMeasurer = rememberTextMeasurer()
     val axisColor = LocalAppColors.current.onSurfaceMuted
@@ -467,8 +432,6 @@ private fun SingleChartWithRatio(
         ChartMetric.FAVORITES -> MaterialTheme.colorScheme.error
         ChartMetric.REVENUE -> LocalAppColors.current.success
     }
-    // Cache text layouts: measuring inside Canvas.draw re-ran on every
-    // frame of the 700ms entrance animation.
     val density = androidx.compose.ui.platform.LocalDensity.current
     val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current ==
         androidx.compose.ui.unit.LayoutDirection.Rtl
@@ -515,8 +478,6 @@ private fun SingleChartWithRatio(
         Spacer(Modifier.height(12.dp))
 
         if (values.isEmpty() || values.all { it == 0.0 }) {
-            // Zero-data is an empty state, not a flatline chart: never draw a
-            // fake axis/grid for a merchant with no activity yet.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -581,10 +542,6 @@ private fun SingleChartWithRatio(
                         .fillMaxWidth()
                         .height(180.dp)
                         .pointerInput(displayValues.size, metric, isRtl) {
-                            // Same geometry as the draw block: 42dp y-axis
-                            // reserve + RTL mirroring. The old mapping used
-                            // the full canvas width, so taps drifted from the
-                            // drawn points toward the far edge.
                             fun indexForX(x: Float): Int {
                                 val count = displayValues.size
                                 if (count == 0) return -1
@@ -608,15 +565,10 @@ private fun SingleChartWithRatio(
                     val h = size.height
                     val labelWidth = 42.dp.toPx()
                     val plotWidth = (w - labelWidth).coerceAtLeast(1f)
-                    // RTL: time axis mirrored, y-axis labels reserved on the left.
                     val plotLeft = if (isRtl) labelWidth else 0f
                     fun baseX(x: Float): Float = if (isRtl) plotLeft + (plotWidth - x) else x
-                    // Reserve bottom room for x labels so they render INSIDE
-                    // the canvas instead of clipping at its edge.
                     val plotHeight = (h - 20.dp.toPx()).coerceAtLeast(1f)
                     val stepX = if (displayValues.size > 1) plotWidth / (displayValues.size - 1) else 0f
-
-                    // Horizontal grid lines + a labelled y-axis.
                     val gridSteps = 4
                     for (i in 0..gridSteps) {
                         val y = plotHeight - (i * (plotHeight / gridSteps))
@@ -635,8 +587,6 @@ private fun SingleChartWithRatio(
                             )
                         )
                     }
-
-                    // X labels, drawn INSIDE the canvas bounds.
                     val labelEvery = (displayValues.size / 4).coerceAtLeast(1)
                     displayLabels.forEachIndexed { i, _ ->
                         if (i % labelEvery == 0 || i == displayLabels.lastIndex) {
@@ -659,8 +609,6 @@ private fun SingleChartWithRatio(
                             y = plotHeight - (ratio * plotHeight * animProgress.value).toFloat()
                         )
                     }
-
-                    // Filled area under the line for depth.
                     if (points.size > 1) {
                         val areaPath = Path().apply {
                             moveTo(points.first().x, plotHeight)
@@ -696,8 +644,6 @@ private fun SingleChartWithRatio(
                         drawCircle(color = metricColor, radius = 3.dp.toPx(), center = p)
                         drawCircle(color = metricColor.copy(alpha = 0.25f), radius = 6.dp.toPx(), center = p)
                     }
-
-                    // The scrubber marker.
                     if (selectedIndex in points.indices) {
                         val p = points[selectedIndex]
                         drawLine(
@@ -759,10 +705,6 @@ private fun TopProductsSection(products: List<DashboardTopProduct>, onProductCli
         DashboardSectionTitle("أفضل المنتجات", Icons.Rounded.Inventory2)
         Spacer(Modifier.height(10.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Compose throws "Key ... was already used" when two items share
-            // a key, which kills the app. The server can send the same
-            // product twice (or an empty product_id when a row cannot be
-            // converted), so the list is de-duplicated before it is keyed.
             items(
                 products.distinctBy { it.productId }.filter { it.productId.isNotBlank() },
                 key = { it.productId }
@@ -808,13 +750,6 @@ private fun TopProductsSection(products: List<DashboardTopProduct>, onProductCli
         }
     }
 }
-/**
- * Formats a count for the analytics surfaces.
- *
- * The thresholds were wrong (>= 10_000 produced "k", so 999_999 was
- * rendered as "1000.0k") and the same value was formatted with different
- * suffixes on different screens. This helper is now the single source.
- */
 private fun formatAnalyticsCount(value: Long): String = when {
     value >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", value / 1_000_000.0)
     value >= 1_000 -> String.format(java.util.Locale.US, "%.1fk", value / 1_000.0)
@@ -826,7 +761,6 @@ private fun TopReelsSection(
     merchantId: String?,
     onOpenReel: (String) -> Unit
 ) {
-    // Scoped collect: only this section subscribes to the reels cache.
     val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
     val topReels = remember(allReelsState, merchantId) {
         allReelsState

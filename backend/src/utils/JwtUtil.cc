@@ -13,9 +13,6 @@
 #include <iomanip>
 namespace utils {
 namespace {
-// Token lifetimes are configuration, not constants: Config reads
-// JWT_ACCESS_TTL_MIN / JWT_REFRESH_TTL_DAYS, so the signer must use the same
-// values instead of silently ignoring them.
 long long envClamped(const char* name, long long fallback, long long lo, long long hi) {
     if (const char* e = std::getenv(name)) {
         try {
@@ -33,8 +30,6 @@ std::chrono::hours refreshTtl() {
     static const auto ttl = std::chrono::hours(24 * envClamped("JWT_REFRESH_TTL_DAYS", 7, 1, 365));
     return ttl;
 }
-// Minimal JWT payload writer: {"k":v,...} with jsoncpp-compatible escaping
-// and number spelling, but no value tree per token.
 void appendJwtString(std::string& out, bool& first, const char* key, const std::string& value) {
     if (!first) out.push_back(',');
     first = false;
@@ -59,7 +54,7 @@ void openJwtObject(std::string& out, bool& first) {
 void closeJwtObject(std::string& out) {
     out.push_back('}');
 }
-} // namespace
+}
 const std::string JwtUtil::kIssuer = "ghassanstore";
 const std::string JwtUtil::kAudience = "ghassanstore-api";
 JwtUtil::JwtUtil(std::string secret, std::string issuer, std::string audience)
@@ -106,8 +101,6 @@ std::string JwtUtil::verifyRefreshToken(const std::string& token) const {
     return payload->get("sub", "").asString();
 }
 long long JwtUtil::tokenExp(const std::string& token) const {
-    // Unverified payload read for session bounding ONLY (see JwtUtil.h):
-    // callers must have verified this exact token string first.
     try {
         if (token.empty() || token.size() > 8192) return 0;
         const size_t p1 = token.find('.');
@@ -165,8 +158,6 @@ std::string JwtUtil::hmacSha256(const std::string& key, const std::string& data)
          reinterpret_cast<const unsigned char*>(key.data()), static_cast<int>(key.size()),
          reinterpret_cast<const unsigned char*>(data.data()), data.size(),
          result, &len);
-    // Fail closed: on HMAC()` failure len may stay 0 and the empty string
-    // would otherwise compare equal to an empty signature in verify paths.
     if (!ok || len != 32) {
         OPENSSL_cleanse(result, sizeof(result));
         return {};
@@ -176,7 +167,6 @@ std::string JwtUtil::hmacSha256(const std::string& key, const std::string& data)
     return out;
 }
 std::string JwtUtil::generateAccessToken(const std::string& userId, const std::string& email) {
-    // Static header never changes — pre-encode once (same bytes jsoncpp wrote).
     static const std::string kEncHeader = base64UrlEncode("{\"alg\":\"HS256\",\"typ\":\"JWT\"}");
     const auto now = std::chrono::system_clock::now();
     const auto exp = now + accessTtl();
@@ -235,9 +225,6 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
 JwtUtil::AccessVerification JwtUtil::verifyAccessTokenWithExp(std::string_view token) const {
     AccessVerification fail;
     if (token.empty() || token.size() > 8192) return fail;
-
-    // Hash the token for the cache key: never store raw tokens, and use a
-    // cryptographic digest so a collision cannot return another user's uid.
     unsigned char digest[SHA256_DIGEST_LENGTH];
     SHA256(reinterpret_cast<const unsigned char*>(token.data()), token.size(), digest);
     static const char* kHex = "0123456789abcdef";
@@ -270,7 +257,6 @@ JwtUtil::AccessVerification JwtUtil::verifyAccessTokenWithExp(std::string_view t
             shard.lru.erase(it->second.lruIt);
             shard.map.erase(it);
         }
-        // M-2 negative cache: skip repeat HMAC+parse for forged tokens.
         auto nit = shard.neg.find(cacheKey);
         if (nit != shard.neg.end()) {
             if (std::chrono::steady_clock::now() - nit->second < std::chrono::seconds(kNegCacheTtlSec))
@@ -311,7 +297,6 @@ JwtUtil::AccessVerification JwtUtil::verifyAccessTokenWithExp(std::string_view t
     long iat = payload->get("iat", 0).asInt64();
     if (iat > now + 60) return failNeg();
     if (payload->get("type","").asString() != "access") return failNeg();
-    // iss and aud are mandatory - reject tokens missing them (security hardening)
     const std::string iss = payload->get("iss","").asString();
     const std::string aud = payload->get("aud","").asString();
     if (iss.empty() || iss != issuer_) return failNeg();
@@ -321,9 +306,6 @@ JwtUtil::AccessVerification JwtUtil::verifyAccessTokenWithExp(std::string_view t
     {
         std::lock_guard<std::mutex> lk(shard.mtx);
         shard.neg.erase(cacheKey);
-        // Concurrent verifies of the same token must not push a second LRU
-        // node: map.emplace() would keep the old iterator while the new node
-        // leaked into the list, diverging lru/map and growing unbounded.
         auto existing = shard.map.find(cacheKey);
         if (existing != shard.map.end()) {
             existing->second.uid = sub;
@@ -336,8 +318,6 @@ JwtUtil::AccessVerification JwtUtil::verifyAccessTokenWithExp(std::string_view t
                 shard.map.erase(oldest);
                 shard.lru.pop_back();
             }
-            // Lookups use the hashed cacheKey; storing under the raw token made
-            // every lookup miss and re-do HMAC + JSON parsing on each request.
             shard.lru.push_front(cacheKey);
             VerifyCacheEntry entry;
             entry.uid = sub;

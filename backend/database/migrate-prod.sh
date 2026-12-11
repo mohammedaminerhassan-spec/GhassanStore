@@ -1,23 +1,5 @@
 #!/bin/sh
 set -e
-# Production migration runner.
-#
-# Local-looking database URLs are refused by default so the production chain
-# can never be pointed at a developer database by accident.
-#
-# The single-VM Oracle Cloud Always Free deployment is the one legitimate
-# exception: there, Postgres runs in the same Compose project and
-# DATABASE_URL looks like postgresql://ghassan:***@db:5432/ghassanstore.
-# Pass --allow-local for that case only, from the production VM. The simplest
-# way to reach a loopback-published database without installing psql on the
-# host is:
-#   docker run --rm --network host --env-file .env \
-#     -v "$PWD/database:/migrations" postgres:15.7-alpine \
-#     sh /migrations/migrate-prod.sh --allow-local
-# with DATABASE_URL pointing at 127.0.0.1:5432 (the db service publishes it
-# on loopback only).
-#
-# Migration backups can contain production PII; make new files owner-only.
 umask 077
 DO_BACKUP=1
 ALLOW_LOCAL=0
@@ -27,10 +9,6 @@ for arg in "$@"; do
     --no-backup) DO_BACKUP=0 ;;
     --allow-local) ALLOW_LOCAL=1 ;;
     --baseline)
-      # Marks every file as already applied WITHOUT running it. Only for a
-      # database that is already at the end of the chain (e.g. right after
-      # upgrading to this ledger-aware runner): running it on a fresh or
-      # half-migrated database would skip real migrations.
       BASELINE=1 ;;
     -h|--help)
       echo "Usage: DATABASE_URL=postgresql://... $0 [--no-backup] [--allow-local] [--baseline]"
@@ -42,10 +20,6 @@ if [ -z "$DATABASE_URL" ]; then
   echo "[migrate] FATAL: DATABASE_URL is not set â€” refusing to run." >&2
   exit 1
 fi
-# F-21: never run migrations (CREATE INDEX CONCURRENTLY, pg_dump backup) through
-# a transaction pooler â€” concurrent builds and dumps need a direct/session
-# connection. Neon pooler hosts contain "-pooler."; refuse and point at the
-# direct endpoint (same host without "-pooler").
 case "$DATABASE_URL" in
   *-pooler.*|*"pgbouncer"*)
     echo "[migrate] FATAL: DATABASE_URL looks like a Neon TRANSACTION POOLER endpoint (-pooler.)." >&2
@@ -67,20 +41,9 @@ fi
 command -v psql >/dev/null 2>&1 || { echo "[migrate] FATAL: psql not found on PATH." >&2; exit 1; }
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-# Backups default OUTSIDE the repo tree (E-17): a dump in the working tree
-# is one `git add` away from committing full production PII. Override with
-# BACKUP_DIR=/some/where/else.
 BACKUP_DIR="${BACKUP_DIR:-/var/backups/ghassanstore}"
 mkdir -p "$BACKUP_DIR" || { echo "[migrate] FATAL: cannot create BACKUP_DIR $BACKUP_DIR" >&2; exit 1; }
-# Total apply() steps below: schema.sql + 02..61 (60 files) + 62..64 = 64.
-# Keep in sync when registering a migration (F-27: labels are generated from
-# STEP/TOTAL_FILES in apply(), never hardcoded per-file denominators).
 TOTAL_FILES=64
-# E-05: single-runner lock. Two concurrent runners both pass is_applied and
-# interleave DDL. Prefer flock(1) on a lockfile in BACKUP_DIR; where flock is
-# unavailable (minimal images), fall back to a DB lock row taken over only
-# after 2h (a crashed runner must not wedge deploys forever; clear the row
-# manually in migration_run_lock if a takeover is ever needed sooner).
 MIGRATE_LOCK_HELD_DB=0
 release_migrate_lock() {
   if [ "$MIGRATE_LOCK_HELD_DB" = "1" ]; then
@@ -113,22 +76,7 @@ else
   MIGRATE_LOCK_HELD_DB=1
   echo "[migrate] migration lock acquired (DB lock row)"
 fi
-# E-05: bound DDL lock waits. A migration DDL queued for ACCESS EXCLUSIVE
-# otherwise blocks behind long app transactions AND (lock-queue fairness)
-# blocks new reads behind itself. 5s fail-fast + rerun (every file is
-# idempotent) beats an indefinite stall. The apply() step below also sets
-# this explicitly; exporting here covers the short ledger psql calls too.
 export PGOPTIONS="${PGOPTIONS:-} -c lock_timeout=5000"
-# Filename-based ledger: every file is applied once, no matter how many times
-# the runner is invoked. Before this, each run re-executed the whole chain
-# (schema.sql to 46), rebuilding indexes that later migrations drop and
-# repeating full-table backfills on a live database.
-#
-# Two safety checks keep the ledger from suppressing real migrations:
-#   * --baseline is refused unless the database is demonstrably at the end of
-#     the chain (end-of-chain markers below).
-#   * an already-migrated database without a usable ledger is refused instead
-#     of silently replaying every migration (or, worse, being baselined).
 at_end_of_chain=$(psql -X "$DATABASE_URL" -tAX -c \
   "SELECT CASE WHEN to_regclass('public.merchants') IS NOT NULL
                AND to_regclass('public.reels') IS NOT NULL
@@ -176,14 +124,6 @@ if [ "$BASELINE" = "1" ] && [ "$at_end_of_chain" != "t" ]; then
   echo "[migrate] (missing end-of-chain markers: views_last_batch_seq / claim cols / store-info cols / sync triggers). Run without --baseline." >&2
   exit 1
 fi
-# F-03: migration_ledger (filename) is the SINGLE authoritative ledger for all
-# runner decisions (is_applied/record_applied below). The integer table
-# schema_migrations, written by SQL files, is legacy input ONLY: before the
-# ledger_usable check, backfill migration_ledger from it for every version
-# actually recorded there. Versions never recorded by their files (historical
-# gaps: 02,03,04,05,07,10,13,16,21,38) simply re-run — every migration is
-# idempotent. SQL files keep writing schema_migrations (harmless); nothing in
-# this runner reads it after this backfill.
 psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
   "CREATE TABLE IF NOT EXISTS migration_ledger (filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT NOW())"
 if [ "$(psql -X "$DATABASE_URL" -tAX -c "SELECT to_regclass('public.schema_migrations') IS NOT NULL")" = "t" ]; then
@@ -217,10 +157,6 @@ if [ "$(psql -X "$DATABASE_URL" -tAX -c "SELECT to_regclass('public.schema_migra
      ) AS m(filename, version)
      JOIN schema_migrations s ON s.version = m.version
      ON CONFLICT (filename) DO NOTHING"
-  # E-03 protection, reverse direction: 43's once-only backfill guard reads
-  # ONLY the legacy integer ledger. Mirror every filename-ledger version
-  # back into schema_migrations so a manual `psql -f 43_...` rerun can never
-  # take the unguarded branch and overwrite moderation_publish_intent.
   psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
     "INSERT INTO schema_migrations(version) SELECT CAST(substring(filename FROM '^([0-9]+)') AS integer) FROM migration_ledger WHERE substring(filename FROM '^([0-9]+)') IS NOT NULL ON CONFLICT (version) DO NOTHING"
   echo "[migrate] migration_ledger backfilled from legacy schema_migrations (authoritative ledger = migration_ledger)"
@@ -236,13 +172,10 @@ if [ "$at_end_of_chain" = "t" ] && [ "$ledger_usable" = "0" ] && [ "$BASELINE" !
   echo "[migrate] without that, this run would replay every migration (backfills included)." >&2
   exit 1
 fi
-# Backup runs only after the refusal guards above pass, so a doomed run
-# never dumps the whole database first (F-05).
 if [ "$DO_BACKUP" = "1" ]; then
   command -v pg_dump >/dev/null 2>&1 || { echo "[migrate] FATAL: pg_dump not found (needed for pre-migration backup)." >&2; exit 1; }
   BACKUP_FILE="$BACKUP_DIR/backup-pre-migrate-$STAMP.sql"
   echo "[migrate] 0/$TOTAL_FILES backup → $BACKUP_FILE"
-  # A large dump must not be cancelled by the server's 30s statement timeout.
   PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=0" pg_dump "$DATABASE_URL" -F p -f "$BACKUP_FILE"
   echo "[migrate] backup OK ($(wc -c < "$BACKUP_FILE" 2>/dev/null || echo ?) bytes)"
 else
@@ -257,20 +190,10 @@ record_applied() {
   psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
     "INSERT INTO migration_ledger(filename) VALUES ('$1') ON CONFLICT DO NOTHING"
 }
-# F-04: valid-index count SQL. pg_indexes also lists INVALID indexes left by an
-# interrupted CREATE INDEX CONCURRENTLY, and an invalid index is silently never
-# used by the planner â€” every index verify must require indisvalid. For
-# "index must be gone" verifies the same query with expected "0" means
-# "no VALID index with that name remains".
 idx_valid() {
   printf "SELECT count(*) FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = '%s' AND i.indisvalid" "$1"
 }
 STEP=0
-# NOTE (P1-11 residual): files containing CREATE INDEX CONCURRENTLY cannot
-# run inside a transaction, so those still apply in autocommit and the
-# ledger row lands after the file + verify. Every file now has a verify
-# query, and a kill mid-file leaves a re-runnable state (all migrations are
-# idempotent); fully atomic ledger+DDL needs per-file transaction splits.
 apply() {
   STEP=$((STEP + 1)); label="$STEP/$TOTAL_FILES"; file="$2"; verify_sql="$3"; expected="$4"
   if is_applied "$file"; then
@@ -283,10 +206,6 @@ apply() {
     return
   fi
   echo "[migrate] $label $file"
-  # lock_timeout=5000 (E-05): if a DDL statement times out waiting for a
-  # lock, this psql exits non-zero and the runner stops BEFORE recording
-  # the file. Rerun the runner once the blocking transaction clears --
-  # every migration file is idempotent, so rerun is the recovery path.
   PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=0 -c idle_in_transaction_session_timeout=0 -c lock_timeout=5000" \
     psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SCRIPT_DIR/$file"
   if [ -n "$verify_sql" ]; then
@@ -300,9 +219,6 @@ apply() {
   record_applied "$file"
 }
 apply "schema" "schema.sql" "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name IN ('merchants','schema_migrations')" "2"
-# F-02: 02 defers ux_conversations_pair when reversed duplicate pairs exist
-# (02_hardening.sql catches unique_violation); step 06 dedupes them. Accept
-# either the valid index OR still-present duplicate pairs â€” never halt here.
 apply "02" "02_hardening.sql" "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'ux_conversations_pair' AND i.indisvalid) THEN 1 WHEN EXISTS (SELECT 1 FROM conversations a JOIN conversations b ON a.id < b.id AND LEAST(a.user1_id, a.user2_id) = LEAST(b.user1_id, b.user2_id) AND GREATEST(a.user1_id, a.user2_id) = GREATEST(b.user1_id, b.user2_id)) THEN 1 ELSE 0 END" "1"
 apply "03" "03_audit_hardening.sql" "SELECT count(*) FROM information_schema.tables WHERE table_name='refresh_tokens'" "1"
 apply "04" "04_repair.sql"         "$(idx_valid ux_one_active_subscription_per_user)" "1"

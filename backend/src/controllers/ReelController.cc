@@ -48,13 +48,6 @@ const char* const kReelDetailCols =
     "COALESCE(is_visible,true) AS is_visible,"
     "COALESCE(moderation_status,'approved') AS moderation_status,"
     "date_added,created_at FROM reels ";
-// Detail objects are written by appendReelJson below (RowJson streaming,
-// same fields/order as the old tree builder).
-// Direct row -> JSON writer for the reel feed. The detail endpoint keeps
-// using the jsoncpp tree (it serves a single object), but a feed page used to
-// build a tree of thousands of nodes and then serialise it a second time.
-// Writing straight from the row removes the tree and most of the CPU cost of
-// a reel page.
 void appendReelJson(std::string& out, const drogon::orm::Row& r) {
     ::utils::RowJson j(out);
     j.beginObject();
@@ -88,9 +81,6 @@ void appendReelJson(std::string& out, const drogon::orm::Row& r) {
 bool mediaUrlOk(const std::string& u, bool allowEmpty) {
     if (u.empty()) return allowEmpty;
     if (u.rfind("data:", 0) == 0) return false;
-    // Use the same allowlist and path canonicalization as product and comment
-    // media. This includes the configured Presigner public base and endpoint,
-    // which the old Reel-only host list accidentally rejected.
     return ::utils::MediaCleanup::isAllowedPublicMediaUrl(u, false);
 }
 int readBoundedInt(const ::utils::JsonIn& j, const char* key, int lo, int hi, int def) {
@@ -105,10 +95,6 @@ int readBoundedInt(const ::utils::JsonIn& j, const char* key, int lo, int hi, in
     if (asInt < lo || asInt > hi) return -1;
     return static_cast<int>(asInt);
 }
-
-// ---------------------------------------------------------------------------
-// Reel feed query parsing / caching
-// ---------------------------------------------------------------------------
 struct ReelListQuery {
     int limit = 20;
     std::string merchantId;
@@ -116,7 +102,7 @@ struct ReelListQuery {
     bool hasCursor = false;
     long long cursorDate = 0;
     std::string cursorId;
-    const char* errorCode = nullptr;  // set when the request is malformed
+    const char* errorCode = nullptr;
 };
 
 bool parseReelListQuery(const drogon::HttpRequestPtr& req, ReelListQuery& q) {
@@ -199,16 +185,12 @@ HttpResponsePtr reelListResponseFromCache(const std::string& cached, const char*
     if (!totalOut.empty()) r->addHeader("X-Total-Count", std::string(totalOut));
     return r;
 }
-
-// Event-loop fast path: answer from the in-process L1 map without occupying a
-// worker thread.
 std::optional<HttpResponsePtr> fastReelListResponse(const drogon::HttpRequestPtr& req) {
     ReelListQuery q;
     if (!parseReelListQuery(req, q)) return std::nullopt;
     const std::string cacheKey = reelListCacheKey(q);
     auto cached = ::utils::LruCache::instance().getShared(cacheKey);
     if (!cached) {
-        // Stale-while-revalidate (see ProductController::fastListResponse).
         if (auto stale = ::utils::LruCache::instance().getSharedAllowExpired(cacheKey, 30)) {
             return reelListResponseFromCache(*stale, "STALE");
         }
@@ -216,9 +198,6 @@ std::optional<HttpResponsePtr> fastReelListResponse(const drogon::HttpRequestPtr
     }
     return reelListResponseFromCache(*cached, "HIT");
 }
-
-// All moderation runs on the bounded moderation pool, after the write is committed.
-// The public row remains hidden unless text policy and three sampled frames are safe.
 void scheduleReelModeration(const std::string& id,
                             const std::string& expectedTitle,
                             const std::string& expectedCategory,
@@ -293,22 +272,10 @@ void scheduleReelModeration(const std::string& id,
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 const auto moderator = g_ai;
-                // Permissive publication is keyed on PROVIDER AVAILABILITY
-                // (no Gemini key configured, or no moderator service at all),
-                // not merely on g_ai==nullptr: AiService is always
-                // constructed, so a missing key otherwise left reels pending
-                // forever even with MODERATION_PERMISSIVE_WITHOUT_KEY=1,
-                // while a breaker-open outage (key present) must still retry.
                 const auto permissiveWithoutProvider = [&]() {
                     return ::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY") &&
                            (!moderator || !geminiKeyPresent());
                 };
-                // Fenced permissive publish (mirrors ProductController): take
-                // the claim lease first (or reuse ours), then publish only
-                // while claim_token still matches AND the frame set is the
-                // one captured at claim time — a concurrent recovery worker
-                // that took over the lease can never be overridden by this
-                // permissive path, and content edits mid-flight block it.
                 const auto approveWithoutProvider = [&](const drogon::orm::DbClientPtr& pdb) -> bool {
                     try {
                         std::string frameJsonLocal;
@@ -368,15 +335,10 @@ void scheduleReelModeration(const std::string& id,
                     "RETURNING moderation_frame_urls::text AS frame_json, moderation_claim_token::text AS claim_token, "
                     "video_uri, COALESCE(media_type,'') AS media_type",
                     id, expectedTitle, expectedCategory, expectedDescription);
-                if (rows.empty()) return; // already claimed, changed, deleted, or manually moderated
+                if (rows.empty()) return;
                 claimed = true;
                 claimToken = rows[0]["claim_token"].as<std::string>();
                 const std::string frameJson = rows[0]["frame_json"].as<std::string>();
-                // A reel without extracted frames is legitimate (short videos,
-                // clients that cannot sample frames). Requiring EXACTLY three
-                // permanently rejected every such reel. Accept 0..3 frames and
-                // fall back to text-only moderation when there are none.
-                // Parsed with simdjson directly (no tree conversion).
                 std::vector<std::string> frames;
                 {
                     bool framesMalformed = false;
@@ -425,18 +387,12 @@ const auto frameDoc = ::utils::JsonIn::parse(frameJson);
                 bool safe = false;
                 std::string reason;
                 if (isVideo && !videoUri.empty()) {
-                    // ONE provider request for video: the prompt already carries
-                    // title/category/description, so the separate text call is
-                    // skipped to save quota.
                     const auto videoResult = moderator->moderateVideo(
                         videoUri, expectedTitle, expectedCategory, expectedDescription, "ar", 60L);
                     if (!videoResult.providerFailed) {
                         safe = videoResult.isSafe;
                         reason = videoResult.reason;
                     } else {
-                        // No video-capable provider configured (or it is down):
-                        // fall back to text + sampled frames so the reel is not
-                        // stuck pending forever.
                         LOG_WARN << "reel-moderation: video provider failed; falling back to text+frames id="
                                  << id << " attempt=" << (attempt + 1);
                         const auto textResult = moderator->moderate(expectedTitle, expectedCategory,
@@ -475,9 +431,6 @@ const auto frameDoc = ::utils::JsonIn::parse(frameJson);
                     reason = textResult.reason;
                     if (safe && mediaType != "audio") {
                         std::vector<std::string> imageUrls;
-                        // moderateImages only accepts public https URLs; a
-                        // relative /uploads path would be a permanent provider
-                        // failure. Frames are always uploaded CDN URLs.
                         if (videoUri.rfind("https://", 0) == 0) imageUrls.push_back(videoUri);
                         for (const auto& frame : frames) {
                             if (imageUrls.size() >= 3) break;
@@ -500,9 +453,6 @@ const auto frameDoc = ::utils::JsonIn::parse(frameJson);
                 drogon::orm::Result changed{nullptr};
                 if (safe) {
                     changed = db->execSqlSync(
-                        // Honour the owner's current intent: a hide issued while
-                        // moderation was running sets moderation_publish_intent
-                        // to false and must not be overridden by this approval.
                         "UPDATE reels SET is_visible=($5::boolean AND moderation_publish_intent),moderation_status='approved', "
                         "moderation_claimed_at=NULL, moderation_claim_token=NULL "
                         "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
@@ -519,7 +469,7 @@ const auto frameDoc = ::utils::JsonIn::parse(frameJson);
                         "AND moderation_frame_urls=$5::jsonb AND moderation_claim_token=$6::uuid RETURNING id",
                         id, expectedTitle, expectedCategory, expectedDescription, frameJson, claimToken);
                 }
-                if (changed.empty()) return; // content changed while the moderator was processing
+                if (changed.empty()) return;
                 ::utils::LruCache::instance().del("reel:" + id);
                 ::utils::RedisCache::instance().del("reel:" + id);
                 ::utils::LruCache::incrementReelVersion();
@@ -549,9 +499,6 @@ const auto frameDoc = ::utils::JsonIn::parse(frameJson);
     }
 }
 }
-
-// Recover a bounded batch of interrupted moderation jobs after process startup.
-// Recovered reels stay hidden until text + frame moderation completes.
 void ReelController::recoverPendingModeration() {
     auto bulkTicket = std::make_shared<::utils::Governor::Ticket>(::utils::Governor::Class::Bulk);
     if (!bulkTicket->admitted()) {
@@ -590,8 +537,6 @@ void ReelController::recoverPendingModeration() {
 }
 
 void ReelController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // Fast path: a feed page that is already in the in-process L1 map is
-    // answered straight from the I/O thread.
     ::utils::serveFastOrOffload(
         [req]() -> std::optional<HttpResponsePtr> { return fastReelListResponse(req); },
         [this, req](std::function<void(const HttpResponsePtr&)>&& inner) {
@@ -622,19 +567,16 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
     }
     std::string rv;
     if (::utils::RedisCache::instance().get(cacheKey, rv)) {
-        // Build the response first, then move the value into the L1 map.
         auto resp = reelListResponseFromCache(rv, "HIT-REDIS");
         ::utils::LruCache::instance().put(cacheKey, std::move(rv), 10);
         cb(resp);
         return;
     }
-    // Coalesce identical concurrent work: one query serves every request
-    // that asked for the same reel page while it was running.
     auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
     auto isLeader = std::make_shared<std::atomic<bool>>(false);
     auto sink = [cbHolder, isLeader](const std::string& payload, bool ok) {
         if (isLeader->load(std::memory_order_acquire))
-            return;  // the leader answers by itself
+            return;
         HttpResponsePtr resp;
         if (ok && !payload.empty()) {
             resp = reelListResponseFromCache(payload, "HIT-COALESCED");
@@ -646,8 +588,6 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
     };
     const auto joined = ::utils::Coalescer::join(cacheKey, sink);
     if (joined.role == ::utils::Coalescer::Role::Ready) {
-        // A failed leader publishes an empty payload. Serving that as a 200
-        // (with public cache headers) hid the failure from clients and caches.
         if (!joined.ok || joined.payload.empty()) {
             (*cbHolder)(::utils::makeError("internal", k500InternalServerError));
             return;
@@ -663,7 +603,7 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
         return;
     }
     if (joined.role == ::utils::Coalescer::Role::Follower) {
-        return;  // the leader publishes the result through the sink
+        return;
     }
     isLeader->store(true, std::memory_order_release);
     ::utils::FlightGuard flight(cacheKey, true);
@@ -699,8 +639,6 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
             }
         }
         const bool hasMore = res.size() > static_cast<std::size_t>(limit);
-        // The page is written straight into the output buffer: no jsoncpp
-        // tree, no second serialisation pass.
         const std::size_t rowCount = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
         std::string body;
         body.reserve(rowCount * 700 + 64);
@@ -739,8 +677,6 @@ void ReelController::listBlocking(const HttpRequestPtr& req, std::function<void(
             resp->addHeader("Link", link);
         }
         resp->addHeader("X-Total-Count", std::to_string(emitted));
-        // Wake up the followers that parked on this flight with the very
-        // same payload.
         flight.publish(cacheVal);
         ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
         ::utils::LruCache::instance().put(cacheKey, std::move(cacheVal), 10);
@@ -762,12 +698,8 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
-    // Per-user creation budget: each create schedules text+video moderation
-    // provider calls, so unbounded loops burn provider quota.
     {
         long long hits = 0;
-        // Fail closed on a Redis outage (local fallback counter; see
-        // ProductController) â€” each create schedules paid moderation calls.
         const bool counted = ::utils::RedisCache::instance().incrWithTtl("reel:create:" + uid, 3600, hits)
                           || ::utils::RedisCache::instance().incrLocalWithTtl("reel:create:" + uid, 3600, hits);
         if (!counted || hits > 20) {
@@ -776,16 +708,12 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
     }
     auto j = ::utils::JsonIn::parseBody(req);
     if (!j) { auto r = ::utils::jsonError("invalid json"); r->setStatusCode(k400BadRequest); cb(r); return; }
-    // Declared outside the try so the catch can roll it back: Drogon COMMITS a
-    // transaction whose destructor runs without an explicit commit/rollback.
     std::shared_ptr<drogon::orm::Transaction> trx;
     auto commitResponded = std::make_shared<std::atomic<bool>>(false);
     try {
         std::string id = (*j).get("id","").asString();
         if (id.empty()) id = drogon::utils::getUuid();
         if (id.size() > 128) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
-        // Id charset parity with Product create: ids flow into cache keys,
-        // cursors and URLs, so separators/control chars must never be stored.
         for (char c : id) {
             const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
             if (!ok) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
@@ -872,8 +800,6 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         merchant_name = merchant[0]["name"].as<std::string>();
         if (merchant_name.size() > 200) merchant_name = ::utils::truncateUtf8(merchant_name, 200);
         const std::string merchant_avatar = merchant[0]["avatar_uri"].as<std::string>();
-        // Idempotency: Android retries an outbox item after network loss, so
-        // the same owner may POST the same ID after the original insert committed.
         auto respondExisting = [&]() -> bool {
             auto dup = db->execSqlSync(
                 "SELECT merchant_id,COALESCE(product_id::text,'') AS product_id,"
@@ -890,7 +816,6 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             const std::string existingStatus = dup[0]["moderation_status"].as<std::string>();
             bool dbVisible = false;
             { bool k=false; const bool v=::utils::parsePgBool(dup[0]["is_visible"],k); dbVisible = k && v; }
-            // Public feeds require both approved moderation and visibility.
             const bool existingVisible = dbVisible && existingStatus == "approved";
             ::utils::JsonBuilder out;
             out.beginObj().strField("id", id).strField("message", "already_exists")
@@ -907,8 +832,6 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             return true;
         };
         if (respondExisting()) return;
-        // Sampled frame URLs must refer to unclaimed media assets uploaded by this
-        // same owner. A public URL alone is not sufficient authorization.
         if (moderationFrameUrls.size() == 3) {
             for (const auto& frameUrl : moderationFrameUrls) {
                 const std::string localFramePath = ::utils::MediaCleanup::localRelativePath(frameUrl);
@@ -980,7 +903,6 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
         }
         const std::string kindRef = "reels";
         {
-            // One batched statement pair instead of two per media URL.
             std::vector<std::string> mediaUrls;
             mediaUrls.reserve(3 + moderationFrameUrls.size());
             if (!video_uri.empty()) mediaUrls.push_back(video_uri);
@@ -989,8 +911,6 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
             for (const auto& frameUrl : moderationFrameUrls) mediaUrls.push_back(frameUrl);
             ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Reel, uid, kindRef, id, mediaUrls);
         }
-        // Defer the response until PostgreSQL confirms the commit (same
-        // exactly-once guard pattern as product create).
         trx->setCommitCallback([id, title, cat, finalDesc, cb, commitResponded, publishMessage, publishStatus,
                                 moderationStatus, isVisible, video_uri, thumb, audio, product_id, merchant_id,
                                 merchant_name, merchant_avatar, fileSize, mimeType, mediaType, duration,
@@ -1002,10 +922,7 @@ void ReelController::createBlocking(const HttpRequestPtr& req, std::function<voi
                 }
                 return;
             }
-            // Queue moderation only after PostgreSQL confirms that the row committed.
             scheduleReelModeration(id, title, cat, finalDesc, true);
-            // No version bump on create: reel stays hidden until moderation
-            // approval bumps the version.
             ::utils::JsonBuilder out;
             out.beginObj().strField("id", id).strField("message", publishMessage)
                .strField("status", publishStatus).strField("moderation_status", moderationStatus)
@@ -1057,9 +974,6 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
         };
         if (auto c = ::utils::LruCache::instance().getShared(cacheKey)) {
             if (*c == "__404__") {
-                // Authenticated callers may be the owner previewing a pending
-                // reel: fall through to the DB owner check below instead of
-                // serving a stranger's cached 404.
                 if (viewerUid.empty()) { serve404(); return; }
             } else {
                 serveDetail(*c, "HIT");
@@ -1079,9 +993,6 @@ void ReelController::getOneBlocking(const HttpRequestPtr& req, std::function<voi
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         if (!viewerUid.empty()) {
-            // Owner preview: pending/rejected own reels are visible to their
-            // owner (mirrors product detail). Served uncached so a pending
-            // body can never leak into the public "reel:<id>" cache key.
             auto ores = db->execSqlSync(
                 std::string(kReelDetailCols) + "WHERE id=$1 AND is_deleted=false", id);
             if (!ores.empty() && !ores[0]["merchant_id"].isNull() &&
@@ -1146,8 +1057,6 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
         if (chk[0]["merchant_id"].as<std::string>() != uid) {
             auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return;
         }
-        // Row + media bookkeeping succeed or fail together (mirrors product
-        // delete): two auto-commit statements could desync on failure.
         auto trx = db->newTransaction();
         if (!trx) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         try {
@@ -1157,9 +1066,6 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
             try { trx->rollback(); } catch (...) {}
             throw;
         }
-        // Defer the response/caches until the commit is confirmed (create
-        // pattern): reset() commits asynchronously, so answering here
-        // reported "deleted" even when PostgreSQL rejected the commit.
         trx->setCommitCallback([id, cb, commitResponded](bool ok) mutable {
             if (!commitResponded->exchange(true)) {
                 if (!ok) {
@@ -1175,7 +1081,7 @@ void ReelController::removeBlocking(const HttpRequestPtr& req, std::function<voi
                 cb(::utils::jsonResponse(std::move(out)));
             }
         });
-        trx.reset();  // commit
+        trx.reset();
     } catch (...) {
         auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError);
         if (!commitResponded->exchange(true)) cb(r);
@@ -1198,8 +1104,6 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         auto r = ::utils::jsonError("invalid_id"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     {
-        // Content-changing updates re-schedule paid moderation (same
-        // rationale as the create budget; 60/h is far above legit edits).
         long long hits = 0;
         const bool counted = ::utils::RedisCache::instance().incrWithTtl("reel:update:" + uid, 3600, hits)
                           || ::utils::RedisCache::instance().incrLocalWithTtl("reel:update:" + uid, 3600, hits);
@@ -1211,9 +1115,6 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
     if (!j) {
         auto r = ::utils::jsonError("invalid json"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    // Media fields are immutable via PATCH (replacing video/frames requires
-    // a fresh create + moderation cycle). Reject loudly instead of silently
-    // ignoring them while answering "updated".
     for (const char* field : {"video_uri", "videoUri", "video_url", "thumbnail_uri", "thumbnailUri",
                               "audio_uri", "audioUri", "product_id", "productId",
                               "moderation_frame_urls", "duration_seconds", "width", "height",
@@ -1294,9 +1195,6 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
             nextCategory = c;
             pushSet("category", c);
         }
-        // Any public-content change must pass moderation again. Previously an
-        // owner could edit the title, category or caption of an approved reel
-        // and retain its approved/visible flags without re-running moderation.
         const bool contentChanged = nextTitle != oldTitle ||
                                     nextCategory != oldCategory ||
                                     nextDescription != oldDescription;
@@ -1304,8 +1202,6 @@ void ReelController::updateBlocking(const HttpRequestPtr& req, std::function<voi
         bool responseVisible = oldIsVisible;
         std::string responseModerationStatus = oldModerationStatus;
         if (contentChanged) {
-            // Persist text edits immediately but never leave changed public content
-            // visible while the text+frame verdict is still running asynchronously.
             pushSet("is_visible", "false", "::boolean");
             pushSet("moderation_status", "pending");
             sets.push_back("moderation_claimed_at=NULL");
@@ -1425,10 +1321,6 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             return;
         }
         if (recordResult == ::utils::ReelViewRecordResult::Indeterminate) {
-            // The Redis Lua script may have committed before its reply was lost.
-            // Never fall back to a direct SQL increment here: that could count
-            // the same view twice. A retry is safe because the dedupe marker and
-            // pending increment are created atomically by that script.
             ::utils::JsonBuilder eb;
             eb.beginObj().strField("error", "view_recording_uncertain").boolField("retryable", true).endObj();
             auto r = ::utils::jsonResponse(std::move(eb));
@@ -1436,16 +1328,6 @@ void ReelController::addViewBlocking(const HttpRequestPtr& req, std::function<vo
             cb(r);
             return;
         }
-
-        // CapacityReached: Redis atomically claimed the per-(user,reel)
-        // debounce marker but the durable pending queue is full (20k ids),
-        // so this view was NOT queued. The previous direct-SQL increment
-        // bypassed the durable batch/sequence path and could count a view
-        // that a retry also queues (double-count). Instead: release the
-        // claim and answer the same retryable 503 as the Indeterminate
-        // path — the client retry re-runs the Lua dedupe, and either queues
-        // durably (counted exactly once via the batch flush) or dedupes.
-        // Per-(user,reel)/day semantics stay owned by the Redis marker.
         if (recordResult == ::utils::ReelViewRecordResult::CapacityReached) {
             ::utils::RedisCache::instance().del(debounceKey);
             ::utils::JsonBuilder eb;

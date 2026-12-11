@@ -1,58 +1,5 @@
--- 63_perf_counters_corrective.sql
---
--- Corrective follow-up to 62_db_integrity_corrective.sql (assumed applied
--- before this file; every step below is additionally guarded by
--- existence/indisvalid checks so a partially-applied 62 fails loudly here
--- instead of silently building on a wrong base).
---
---   E-08  Drop idx_reels_public_cursor (33; predicate lacks moderation_status,
---         superseded by idx_reels_public_feed_cursor from 40) and
---         idx_reels_merchant_visible (near-duplicate of
---         idx_reels_merchant_cursor from 21). Products: replace the plain
---         idx_products_merchant (50) + partial idx_products_merchant_owner_cursor
---         (37) with ONE non-partial (merchant_id, date_added DESC, id DESC)
---         index that serves both the owner list and FK-cascade scans over
---         deleted rows. Rebuild idx_products_public_cursor without the dead
---         likes/rating INCLUDE columns (57 dropped the likes indexes; the
---         columns stay until a product-likes/ratings feature decision).
---   E-09  Add idx_notifications_user_created_id, idx_comments_reel_ts_id
---         (replacing idx_comments_reel_ts), idx_merchants_created_id
---         (replacing idx_merchants_created) -- all with id tiebreakers.
---   E-11  reconcile_denormalized_counters gains a likes_count arm (count of
---         reel_likes); comments/followers sync functions get explicit
---         TG_OP='DELETE' branches; products images sync fires on
---         images_uris_json too and the backfill now repairs stale-nonempty
---         rows (re-derived vs stored), not only '[]' rows.
---   E-12  Moderation lease indexes rebuilt CONCURRENTLY (was plain CREATE
---         INDEX in 44/51, write-locking the hot tables during migration).
---         Definition/order unchanged: (moderation_claimed_at, created_at, id)
---         partial on pending+hidden rows. Recovery sweeps ORDER BY created_at
---         and sort <=200 rows, so the claimed_at-first key order is fine.
---   E-20  Constraint VALIDATEs are existence- and convalidated-guarded.
---   E-22  payments(paypal_order_id) single-column partial unique arbiter
---         ensured with an indnatts=1 guard (47's ANY(attnum) test also
---         matched composite uniques). Duplicate paypal_order_id rows are
---         62's job to remove; if any remain this file raises BEFORE the
---         build so the failure is explanatory, not a bare index error.
---   E-24  conversations_last_seq_after_delete no longer lowers last_seq
---         (46 lowered it, allowing seq reissue); GREATEST(old, max remaining).
---
--- No transaction block at the top: DROP/CREATE INDEX CONCURRENTLY and the
--- \gexec builds must autocommit (47 pattern). The transactional section
--- (functions, triggers, backfills, validates, verification, ledger) is one
--- BEGIN...COMMIT at the end (61 pattern).
-
--- ---------------------------------------------------------------------------
--- E-08: plain drops (autocommit).
--- ---------------------------------------------------------------------------
 DROP INDEX CONCURRENTLY IF EXISTS idx_reels_public_cursor;
 DROP INDEX CONCURRENTLY IF EXISTS idx_reels_merchant_visible;
-
--- ---------------------------------------------------------------------------
--- E-08: products owner cursor -- ONE non-partial index.
--- Build _v2 concurrently first (53 swap pattern): the old index keeps
--- serving until the swap, so there is no window without an arbiter/index.
--- ---------------------------------------------------------------------------
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_products_merchant_owner_cursor_v2
     ON products(merchant_id, date_added DESC, id DESC);
 
@@ -88,10 +35,6 @@ BEGIN
         RAISE NOTICE '63: products owner cursor already non-partial, duplicate _v2 dropped';
     END IF;
 END $$;
-
--- ---------------------------------------------------------------------------
--- E-08: rebuild idx_products_public_cursor INCLUDE without likes/rating.
--- ---------------------------------------------------------------------------
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_products_public_cursor_v2
     ON products(date_added DESC, id DESC)
     INCLUDE (title, category, quantity, price, currency, logo_uri, merchant_id, merchant_name)
@@ -122,10 +65,6 @@ BEGIN
         RAISE NOTICE '63: idx_products_public_cursor already rebuilt, duplicate _v2 dropped';
     END IF;
 END $$;
-
--- ---------------------------------------------------------------------------
--- E-09: tiebreaker indexes (autocommit, concurrent).
--- ---------------------------------------------------------------------------
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_notifications_user_created_id
     ON notifications(user_id, created_at DESC, id DESC);
 
@@ -134,16 +73,8 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_comments_reel_ts_id
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_merchants_created_id
     ON merchants(created_at DESC, id DESC);
-
--- Superseded prefix-only predecessors (new indexes serve the same ORDER BYs).
 DROP INDEX CONCURRENTLY IF EXISTS idx_comments_reel_ts;
 DROP INDEX CONCURRENTLY IF EXISTS idx_merchants_created;
-
--- ---------------------------------------------------------------------------
--- E-12: moderation lease indexes rebuilt CONCURRENTLY via _v2 swap.
--- Unconditional-if-valid swap (53 pattern): duplicates exist only during
--- the concurrent build; the old index serves until the rename.
--- ---------------------------------------------------------------------------
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_reels_pending_moderation_lease_v2
     ON reels (moderation_claimed_at, created_at, id)
     WHERE is_deleted = false AND is_visible = false AND moderation_status = 'pending';
@@ -180,19 +111,6 @@ BEGIN
         RENAME TO idx_products_pending_moderation_lease;
     RAISE NOTICE '63: products pending moderation lease index rebuilt concurrently';
 END $$;
-
--- ---------------------------------------------------------------------------
--- E-01: one-active-subscription-per-user arbiter, done safely.
--- 36 dropped the triple unique and created ux_one_active_subscription_per_user
--- non-concurrently with NO dedupe -- on a DB with duplicate active rows that
--- wedged the whole chain. 62 (verified by re-read) does not dedupe actives,
--- so this file does: keep the newest active row per user (ctid order, same
--- convention as 53's pending dedupe), expire the rest, then ensure the
--- partial unique arbiter exists (47 \gexec pattern; concurrent build).
--- If a previous interrupted build left the index INVALID, drop it
--- concurrently by hand and rerun -- the verification DO below fails loudly
--- naming it instead of silently continuing.
--- ---------------------------------------------------------------------------
 WITH ranked AS (
     SELECT ctid, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY ctid DESC) AS rn
       FROM subscriptions WHERE status = 'active'
@@ -204,14 +122,6 @@ UPDATE subscriptions s SET status = 'expired' FROM dupes d WHERE s.ctid = d.ctid
 SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_one_active_subscription_per_user ON subscriptions(user_id) WHERE status = ''active'''
 WHERE NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_one_active_subscription_per_user')
 \gexec
-
--- ---------------------------------------------------------------------------
--- E-22: payments(paypal_order_id) single-column partial unique arbiter.
--- Pre-check with a clear message (dupes are 62's responsibility to remove);
--- build via \gexec only when no single-column unique arbiter exists yet
--- (indnatts = 1 guard -- a composite unique does NOT arbitrate
--- ON CONFLICT (paypal_order_id)).
--- ---------------------------------------------------------------------------
 DO $$
 DECLARE
     v_dup_groups bigint := 0;
@@ -242,18 +152,7 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_paypal_o
                     AND i.indnatts = 1 AND a.attname = 'paypal_order_id')
   AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'payments_paypal_order_id_ux')
 \gexec
-
--- ===========================================================================
--- Transactional section: functions, triggers, backfill, validates, ledger.
--- ===========================================================================
 BEGIN;
-
--- ---------------------------------------------------------------------------
--- E-11a: explicit TG_OP branches for comments/followers counters.
--- 35's versions used a bare ELSE (= delete) which is only correct because
--- the triggers (16) fire on INSERT/DELETE; make the DELETE branch explicit
--- so widening the trigger events later cannot silently miscount.
--- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION sync_reel_comments_count() RETURNS trigger AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
@@ -285,13 +184,6 @@ DROP TRIGGER IF EXISTS trg_sync_merchant_followers_count ON followers;
 CREATE TRIGGER trg_sync_merchant_followers_count
     AFTER INSERT OR DELETE ON followers
     FOR EACH ROW EXECUTE FUNCTION sync_merchant_followers_count();
-
--- ---------------------------------------------------------------------------
--- E-11b: reconcile gains a likes_count arm (reel_likes is the source of
--- truth; the app maintains likes_count in the same CTE statement, but
--- cascade deletes of reel_likes rows -- e.g. merchant deletion -- bypass
--- it, and views_count stays intentionally approximate/batched).
--- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION reconcile_denormalized_counters(p_batch_size INTEGER DEFAULT 500)
 RETURNS bigint AS $$
 DECLARE
@@ -375,12 +267,6 @@ BEGIN
     v_fixed := reconcile_denormalized_counters(500);
     RAISE NOTICE '63_perf_counters_corrective: reconcile (incl. likes_count) fixed=%', v_fixed;
 END $$;
-
--- ---------------------------------------------------------------------------
--- E-11c: images sync both directions + stale-nonempty backfill.
--- CSV->JSON when images_uris changes (46 rule, kept); JSON->CSV when only
--- images_uris_json changes, so JSON-only writers cannot drift the pair.
--- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION sync_product_images_json() RETURNS trigger AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
@@ -416,9 +302,6 @@ DROP TRIGGER IF EXISTS trg_products_images_json_sync ON products;
 CREATE TRIGGER trg_products_images_json_sync
     BEFORE INSERT OR UPDATE OF images_uris, images_uris_json ON products
     FOR EACH ROW EXECUTE FUNCTION sync_product_images_json();
-
--- Backfill every row whose stored JSON differs from the CSV-derived value
--- (46 only repaired json='[]' rows; stale-nonempty JSON is now covered).
 UPDATE products p
    SET images_uris_json = COALESCE((
         SELECT jsonb_agg(btrim(t.u) ORDER BY t.ord)
@@ -431,13 +314,6 @@ UPDATE products p
           FROM unnest(string_to_array(p.images_uris, ',')) WITH ORDINALITY AS t(u, ord)
          WHERE btrim(t.u) <> ''
    ), '[]'::jsonb);
-
--- ---------------------------------------------------------------------------
--- E-24: last_seq never moves backward on message delete.
--- 46's recalc lowered last_seq to max(remaining), letting the allocator
--- reissue a deleted seq. GREATEST keeps the high-water mark; only an
--- explicit admin repair may lower it.
--- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION conversations_last_seq_after_delete() RETURNS trigger AS $$
 BEGIN
     UPDATE conversations c
@@ -453,13 +329,6 @@ DROP TRIGGER IF EXISTS trg_messages_seq_recalc_after_delete ON messages;
 CREATE TRIGGER trg_messages_seq_recalc_after_delete
     AFTER DELETE ON messages
     FOR EACH ROW EXECUTE FUNCTION conversations_last_seq_after_delete();
-
--- ---------------------------------------------------------------------------
--- E-20: existence-guarded VALIDATEs (61 validated unconditionally).
--- Only constraints that exist AND are still NOT VALID are validated;
--- a validation failure propagates and rolls back this transaction with
--- the constraint name in the error.
--- ---------------------------------------------------------------------------
 DO $$
 DECLARE
     r record;
@@ -486,20 +355,12 @@ BEGIN
         END IF;
     END LOOP;
 END $$;
-
--- ---------------------------------------------------------------------------
--- Ledger (61 pattern).
--- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 INSERT INTO schema_migrations (version) VALUES (63)
 ON CONFLICT (version) DO NOTHING;
-
--- ---------------------------------------------------------------------------
--- Verification (61 pattern): fail loudly if any targeted end-state is off.
--- ---------------------------------------------------------------------------
 DO $$
 DECLARE
     v_bad text := '';

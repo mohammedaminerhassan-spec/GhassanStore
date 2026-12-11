@@ -23,9 +23,6 @@ public:
         using Clock = std::chrono::steady_clock;
         const auto now = Clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
-        // Sweeping 20k entries on every call once the map grows is O(N)
-        // work on the hot path. Sweep periodically; the hard map cap below
-        // still bounds memory when the caller population is highly diverse.
         if (calls_.size() > 20000 && (++sweepTicks_ % 64U == 0U)) {
             for (auto it = calls_.begin(); it != calls_.end();) {
                 auto& v = it->second;
@@ -34,15 +31,8 @@ public:
                 else ++it;
             }
         }
-        // Bound attacker-controlled cardinality as well as per-caller rate.
-        // A large burst of distinct authenticated IDs can otherwise grow this
-        // map indefinitely while every entry is still within the 60-second window.
         constexpr std::size_t kMaxTrackedCallers = 25000;
         if (calls_.find(caller) == calls_.end() && calls_.size() >= kMaxTrackedCallers) {
-            // At cap: sweep expired entries, then evict the single stalest
-            // caller instead of rejecting new callers outright (which let an
-            // attacker with many authenticated IDs lock out every legit new
-            // caller until restart).
             for (auto it = calls_.begin(); it != calls_.end();) {
                 auto& v = it->second;
                 v.erase(std::remove_if(v.begin(), v.end(), [&](const auto& t) { return now - t > std::chrono::seconds(60); }), v.end());
@@ -71,8 +61,6 @@ private:
     std::unordered_map<std::string, std::vector<std::chrono::steady_clock::time_point>> calls_;
 } callInitiateLimiter;
 static std::atomic<int> s_activeRingingCalls{0};
-// Clamped decrement: load-then-subtract races could drive the counter
-// negative (self-healed by the periodic recount, but keep it exact).
 void decActiveRinging() {
     int current = s_activeRingingCalls.load(std::memory_order_relaxed);
     while (current > 0) {
@@ -85,10 +73,6 @@ void CallController::expireStaleRingingCalls() noexcept {
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) return;
-        // Batch-capped: a single unbounded UPDATE over a large stale backlog
-        // holds row locks on every expired call at once. Expire in bounded
-        // batches (200/batch, ≤10 batches per sweep; the 30 s cadence in
-        // main drains any remainder promptly).
         std::size_t expiredTotal = 0;
         for (int batch = 0; batch < 10; ++batch) {
             auto part = db->execSqlSync(
@@ -123,7 +107,6 @@ void CallController::expireStaleRingingCalls() noexcept {
                         std::memory_order_relaxed, std::memory_order_relaxed)) break;
             }
         }
-        // Periodic reconciliation: rebuild counter from DB to correct any drift
         try {
             auto active = db->execSqlSync(
                 "SELECT COUNT(*) AS active_count FROM calls WHERE status='ringing' "
@@ -160,11 +143,6 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     if (!::utils::callerActive(callerId)) { cb(::utils::accountSuspendedResponse()); return; }
-    // NOTE: the stale-call sweep is NOT run here. It is an UPDATE ...
-    // RETURNING over the whole `calls` table and it is already scheduled
-    // every 30 seconds (see main.cc). Running it on every call-initiate
-    // request doubled the write load on `calls` and added a full UPDATE
-    // round-trip to the critical path of every single call.
     if (!callInitiateLimiter.allow(callerId)) {
         auto r = ::utils::jsonError("too_many_calls"); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
@@ -177,10 +155,6 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        // One round-trip for callee existence (not banned) + caller display
-        // name/avatar. Caller ban/existence already established by
-        // callerActive() above; the empty-result fallback below preserves
-        // the original 404-vs-403 distinction on races.
         auto parties = db->execSqlSync(
             "SELECT c.id AS callee_id, COALESCE(p.name,'Caller') AS caller_name, COALESCE(p.avatar_uri,'') AS caller_avatar "
             "FROM merchants c, merchants p "
@@ -190,10 +164,6 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
             if (calleeOnly.empty()) { auto r = ::utils::jsonError("callee not found"); r->setStatusCode(k404NotFound); cb(r); return; }
             auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return;
         }
-        // Callee-busy gate (mirrors the Agora-token participant predicates:
-        // status IN ('ringing','accepted')): a callee already ringing
-        // (unexpired) or in an accepted call — in either participant role —
-        // rejects new initiations instead of stacking ringing calls.
         {
             auto busy = db->execSqlSync(
                 "SELECT 1 FROM calls WHERE (caller_id=$1 OR callee_id=$1) "
@@ -231,10 +201,6 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
             for (const auto& tok : tokens) {
                 const auto sendTask = [tok, cid, ch, ct, cn, av, crid] {
                     bool sent = false;
-                    // A single attempt: the push is a best-effort notification
-                    // and the callee is also reached over the WebSocket. The
-                    // previous 3-attempt loop slept up to 450 ms per token
-                    // (4.5 s for ten tokens) inside a worker thread.
                     try {
                         sent = g_fcm->sendCallIncoming(tok, cid, ch, ct, crid, cn, av);
                     } catch (...) {}
@@ -243,10 +209,6 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
                     }
                 };
                 if (!::utils::WorkerPools::notificationPool().enqueue(sendTask)) {
-                    // Never fall back to the critical pool: that pool serves
-                    // order creation, payments and product writes, and
-                    // starving it because the notification pool is saturated
-                    // turns a push backlog into a transaction outage.
                     LOG_WARN << "call_push: notificationPool full, dropping push notification for callId=" << cid;
                 }
             }
@@ -297,8 +259,6 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
             auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return;
         }
         std::string status = (action=="accept" ? "accepted" : "declined");
-        // ring_expires_at is authoritative even if the 30 s sweep has not
-        // run yet: an expired ringing call can no longer be accepted.
         auto changed = action == "accept"
             ? db->execSqlSync("UPDATE calls SET status='accepted', accepted_at=COALESCE(accepted_at,NOW()) WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' AND (ring_expires_at IS NULL OR ring_expires_at > NOW()) RETURNING id", std::to_string(callId), userId)
             : db->execSqlSync("UPDATE calls SET status='declined' WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' AND (ring_expires_at IS NULL OR ring_expires_at > NOW()) RETURNING id", std::to_string(callId), userId);
@@ -356,10 +316,6 @@ void CallController::endBlocking(const HttpRequestPtr& req, std::function<void(c
     }
 }
 void CallController::history(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // FIX #5: history is a read-only UNION ALL query â€” run it on readPool(),
-    // NOT callPool(). callPool has only 1 thread reserved for real-time
-    // call signaling (initiate / respond / end). Blocking it on a DB read
-    // caused call-setup latency for every concurrent history request.
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {
             this->historyBlocking(req, std::move(workerCb));

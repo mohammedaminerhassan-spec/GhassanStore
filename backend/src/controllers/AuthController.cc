@@ -25,9 +25,6 @@
 #include "../utils/JsonWrite.h"
 using namespace drogon;
 namespace {
-// Commits via Drogon's async commit and blocks the (worker) thread until
-// PostgreSQL confirms, so clients are never told "done" before the
-// transaction is durable (same pattern as OrderController). Bounded wait.
 bool commitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
     auto done = std::make_shared<std::promise<bool>>();
     trx->setCommitCallback([done](bool ok) {
@@ -42,9 +39,6 @@ bool commitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
         return false;
     }
 }
-// All social-login failures used to become 401. A suspended account, a DB
-// outage or a conflicting identity then looked like bad credentials to the
-// client, which cleared the local session and logged the user out.
 static HttpResponsePtr socialLoginErrorResponse(std::string error, const char* fallback) {
     if (error.empty()) error = fallback;
     if (error == "Account suspended" || error == "account_suspended") {
@@ -67,10 +61,6 @@ static HttpResponsePtr socialLoginErrorResponse(std::string error, const char* f
     r->setStatusCode(k401Unauthorized);
     return r;
 }
-// Streaming user object (same fields/semantics as the old
-// builders in me/professional-mode/profile): optional text fields are
-// omitted when the column read throws; booleans default false;
-// account_type falls back when null/unreadable.
 static void appendUserJson(::utils::JsonBuilder& u, const drogon::orm::Row& row, const char* acctFallback) {
     u.beginObj().strField("id", row["id"].as<std::string>());
     try { u.strField("email", row["email"].as<std::string>()); } catch (...) {}
@@ -95,7 +85,6 @@ static void appendUserJson(::utils::JsonBuilder& u, const drogon::orm::Row& row,
     u.strField("auth_provider", isGoogle ? "google" : "local");
     u.endObj();
 }
-// Shared login/register success payload (streaming; user object embedded raw).
 static HttpResponsePtr sessionOkResponse(const services::AuthResult& res) {
     ::utils::JsonBuilder b;
     b.beginObj().strField("token", res.accessToken).strField("access_token", res.accessToken)
@@ -108,21 +97,13 @@ public:
         : ns_(ns), maxAttempts_(maxAttempts), window_(std::chrono::seconds(windowSec)) {}
     bool allow(const std::string& key) {
         if (key.empty()) return false;
-        // Sanitise rather than trust the input shape: a key containing whitespace
-        // used to silently skip the shared Redis bucket and fall through to the
-        // per-process map, which let a caller ("victim @gmail.com") bypass the
-        // distributed limit on login / password-reset entirely.
         std::string clean;
         clean.reserve(key.size());
         for (unsigned char ch : key) {
-            if (ch <= 0x20 || ch == 0x7F) continue;  // drop spaces + control chars
+            if (ch <= 0x20 || ch == 0x7F) continue;
             clean.push_back(static_cast<char>(ch));
         }
         if (clean.empty()) clean = "_";
-        // Keys over 256 bytes (e.g. "target:" + a max-length email) used to
-        // be rejected outright, permanently rate-limiting those accounts.
-        // Hash long keys to a bounded, collision-resistant bucket name
-        // instead — the limit still applies, keyed by the full identity.
         if (clean.size() > 256) {
             unsigned char digest[SHA256_DIGEST_LENGTH];
             SHA256(reinterpret_cast<const unsigned char*>(clean.data()), clean.size(), digest);
@@ -146,9 +127,6 @@ public:
         }
         return allowLocal(k);
     }
-    // Entries expire at the actual window TTL (not ttl*3): counts reset
-    // lazily on access in allowLocal (mirrors Cache incrLocalWithTtl), and
-    // this sweep only reclaims the map slots themselves.
     void cleanup() {
         const auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
@@ -161,8 +139,6 @@ private:
     bool allowLocal(const std::string& ip) {
         const auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
-        // Redis outage fallback: sweep a large key map periodically, not
-        // on every login/reset request, and reject new keys at a hard cap.
         if (buckets_.size() > 20000 && (++sweepTicks_ % 64U == 0U)) {
             for (auto it = buckets_.begin(); it != buckets_.end();) {
                 if (now - it->second.first > window_) {
@@ -193,13 +169,6 @@ AuthRateLimiter loginLimiter("rl:login", 10, 300);
 AuthRateLimiter providerLimiter("rl:provider", 12, 300);
 AuthRateLimiter refreshLimiter("rl:refresh", 30, 300);
 AuthRateLimiter checkEmailLimiter("rl:checkemail", 20, 300);
-// Account-enumeration hardening for /auth/check-email.
-//
-// The per-IP limit alone does not bound a botnet: 1000 source addresses
-// multiplied by 20 probes per 5 minutes is 66 lookups per second. Two extra
-// buckets bound the aggregate throughput and the per-address throughput, so a
-// leaked address list cannot be harvested quickly even from a distributed
-// scan. The budgets stay comfortably above a realistic sign-up rate.
 AuthRateLimiter checkEmailGlobalLimiter("rl:checkemail:all", 3000, 60);
 AuthRateLimiter checkEmailTargetLimiter("rl:checkemail:target", 5, 300);
 AuthRateLimiter verifyEmailLimiter("rl:verifyemail", 12, 300);
@@ -227,10 +196,6 @@ HttpResponsePtr tooManyRequests() {
     r->addHeader("Retry-After", ::utils::retryAfterFor(::utils::Governor::Class::Normal));
     return r;
 }
-// Pre-admission: acquire the Governor ticket at handler entry, BEFORE any
-// body parse or token verification on the I/O thread, and move it into the
-// offload call so the slot is held across queue + execution. A flood is
-// shed here in microseconds instead of burning HMAC/parse CPU first.
 bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor::Ticket& ticket) {
     if (ticket.admitted()) return true;
     auto r = ::utils::jsonError("overloaded");
@@ -320,9 +285,6 @@ void queueVerificationEmail(const std::string& userId, const std::string& email)
             const std::string code = randomSixDigitCode();
             const std::string hash = codeHash(code);
             if (code.empty() || hash.empty()) return;
-            // Insert the new code BEFORE sending, and retire the old one only
-            // after the provider accepted the mail: a failed send must not
-            // invalidate the code the user already has.
             auto ins = db->execSqlSync(
                 "INSERT INTO email_verification_tokens(user_id,email,code_hash,expires_at) "
                 "VALUES($1,$2,$3,NOW()+INTERVAL '15 minutes') RETURNING id",
@@ -360,10 +322,6 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
         if (identifier.empty()) identifier = (*json).get("phone", "").asStringSafe();
     }
     std::string password = json ? (*json)["password"].asStringSafe() : "";
-    // Oversize passwords are rejected INSIDE the worker, after the rate
-    // limiters have charged this attempt: rejecting on the I/O thread
-    // first let an attacker flood oversize login bodies forever without
-    // ever consuming login/identifier budget.
     const bool passwordOversize = password.size() > 256;
     ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, identifier, passwordOversize, password = std::move(password)]() mutable {
         if (rateLimitedIp(ip, loginLimiter)) { OPENSSL_cleanse(password.data(), password.size()); return tooManyRequests(); }
@@ -378,9 +336,6 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
         if (res.ok) {
             return sessionOkResponse(res);
         }
-        // Do not report a suspended account or an outage as bad credentials:
-        // the client used to log the user out on every 401, so a DB hiccup
-        // looked like "login sometimes does not work".
         if (res.error == "Account suspended") {
             auto response = ::utils::jsonError("account_suspended");
             response->setStatusCode(k403Forbidden);
@@ -404,9 +359,6 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
     const std::string email = json ? (*json)["email"].asStringSafe() : "";
     const std::string name = json ? (*json)["name"].asStringSafe() : "";
     const std::string rawPhone = json ? (*json)["phone"].asStringSafe() : "";
-    // Phone is normalize-or-reject: a non-empty phone that cannot be
-    // canonicalized is rejected here instead of being stored raw (which
-    // fragmented identity across format variants and defeated lookups).
     std::string phone;
     if (!rawPhone.empty()) {
         phone = normalizePhone(rawPhone);
@@ -428,9 +380,6 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
             }
             return response;
         }
-        // Allowlist-map service errors to stable client tokens: raw service
-        // strings ("Invalid credentials", exception-flavoured messages)
-        // must never reach the wire, and outages must not look like 400s.
         LOG_WARN << "register failed: " << res.error;
         if (res.error == "email_already_exists") {
             auto response = ::utils::jsonError("email_in_use");
@@ -529,10 +478,6 @@ void AuthController::logout(const HttpRequestPtr& req, std::function<void(const 
         else if ((*json).isMember("token") && (*json)["token"].isString()) pushToken = (*json)["token"].asStringSafe();
         else if ((*json).isMember("fcm_token") && (*json)["fcm_token"].isString()) pushToken = (*json)["fcm_token"].asStringSafe();
     }
-    // The caller identity comes from the access token, never from the body.
-    // push_tokens.token is UNIQUE across all users, so deleting by token
-    // alone let an unauthenticated request remove another user's device
-    // registration and silently stop their notifications (including calls).
     std::string callerId = ::utils::bearerUid(req);
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [refresh, pushToken, callerId]() {
         if (!refresh.empty() && g_authService) {
@@ -573,9 +518,6 @@ void AuthController::refresh(const HttpRequestPtr& req, std::function<void(const
             ::utils::JsonBuilder out;
             out.beginObj().strField("token", res.accessToken).strField("access_token", res.accessToken).strField("refresh_token", res.refreshToken);
             try {
-                // uid comes straight from the refresh result â€” no need to
-                // re-verify the token we just minted. Throttle the write:
-                // push-token liveness only needs day-level freshness.
                 if (!res.userId.empty()) {
                     auto db = ::utils::resolveDb();
                     if (db) {
@@ -620,7 +562,7 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
             auto row = res[0];
             bool meKnown = false;
             const bool meParsed = ::utils::parsePgBool(row["is_banned"], meKnown);
-            const bool meBanned = !meKnown || meParsed;  // unknown fails closed
+            const bool meBanned = !meKnown || meParsed;
             if (meBanned) {
                 ::utils::JsonBuilder out;
                 out.beginObj().strField("error", "account_suspended").key("user");
@@ -631,12 +573,6 @@ void AuthController::me(const HttpRequestPtr& req, std::function<void(const Http
                 return r;
             }
             ::utils::JsonBuilder out;
-            // The bearer token is deliberately NOT echoed back. The client
-            // already holds it and only consumes `user` from this response;
-            // returning the token would push a live credential into access
-            // logs, APM traces and any telemetry that records bodies.
-            // Do NOT return refresh_token from /me either â€” the client should
-            // use /auth/refresh instead.
             out.beginObj().key("user");
             appendUserJson(out, row, "personal");
             out.endObj();
@@ -662,18 +598,12 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
         providedRefresh = (*j).get("refresh_token", (*j).get("refreshToken", "")).asStringSafe();
     }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId, ip, providedPassword, providedRefresh]() mutable {
-        // Blocking Redis round-trip - must stay off the Drogon I/O thread.
         if (rateLimitedIp(ip, accountLimiter)) { OPENSSL_cleanse(providedPassword.data(), providedPassword.size()); return tooManyRequests(); }
         if (rateLimitedIp("user:" + userId, accountLimiter)) { OPENSSL_cleanse(providedPassword.data(), providedPassword.size()); return tooManyRequests(); }
         auto db = ::utils::resolveDb();
         if (!db) {
             auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
-        // Step-up authentication: a leaked 15-minute bearer token alone
-        // must not irreversibly delete the account. Password accounts prove
-        // the password; social-only accounts (no password_hash) must prove
-        // possession of a live refresh token issued to this user instead —
-        // previously they skipped step-up entirely.
         try {
             auto pw = db->execSqlSync("SELECT COALESCE(password_hash,'') AS password_hash FROM merchants WHERE id=$1", userId);
             if (pw.empty()) {
@@ -690,10 +620,6 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
                     auto r = ::utils::jsonError("invalid_password"); r->setStatusCode(k401Unauthorized); return r;
                 }
             } else {
-                // Social-only step-up: require a refresh token that (a)
-                // verifies to this user and (b) is still stored (unexpired)
-                // for this user. Signature-only would also accept a rotated
-                // or revoked token; the row check binds it to a live family.
                 if (providedRefresh.empty() || !g_jwt ||
                     g_jwt->verifyRefreshToken(providedRefresh) != userId) {
                     auto r = ::utils::jsonError("refresh_token_required"); r->setStatusCode(k403Forbidden); return r;
@@ -735,8 +661,6 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
             }
             ::utils::LruCache::incrementProductVersion();
             ::utils::LruCache::incrementReelVersion();
-            // Invalidate the ban cache under the shared key so that both the
-            // HTTP guard and the WebSocket guard observe the deletion.
             ::utils::invalidateBanCache(userId);
             ::utils::JsonBuilder outB;
             outB.beginObj().strField("message", "deleted").endObj();
@@ -757,8 +681,6 @@ void AuthController::checkEmail(const HttpRequestPtr& req, std::function<void(co
     }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [ip, email]() {
         if (rateLimitedIp(ip, checkEmailLimiter)) return tooManyRequests();
-        // Bound the aggregate and the per-address probing rate as well: the
-        // per-IP bucket alone can be multiplied away by a botnet.
         if (rateLimitedIp("__global__", checkEmailGlobalLimiter)) return tooManyRequests();
         if (rateLimitedIp("target:" + email, checkEmailTargetLimiter)) return tooManyRequests();
         bool exists = false;
@@ -793,8 +715,6 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
         const bool accepted = ::utils::WorkerPools::notificationPool().enqueue([ip, email]() {
             try {
                 if (rateLimitedIp(ip, verifyEmailLimiter)) return;
-                // Per-address bucket: the per-IP limit alone lets a botnet mail
-                // a victim repeatedly and invalidate their outstanding code.
                 if (rateLimitedIp("target:" + email, verifyEmailTargetLimiter)) return;
                 auto db = ::utils::resolveDb();
                 if (!db) return;
@@ -818,10 +738,6 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
         auto db = ::utils::resolveDb();
         if (!db || !g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r; }
         const std::string hash = codeHash(code);
-        // Declared outside the try: Drogon COMMITS a transaction destroyed
-        // during stack unwinding, which used to burn the verification code
-        // (used_at set, uncommitted on paper) when the merchant UPDATE below
-        // threw â€” the account stayed unverified with a consumed code.
         std::shared_ptr<drogon::orm::Transaction> trx;
         try {
             trx = db->newTransaction();
@@ -835,12 +751,6 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
                 ") RETURNING user_id",
                 email, hash);
             if (rows.empty()) {
-                // The counter must be clamped. The column has a
-                // CHECK (attempts >= 0 AND attempts <= 5) constraint, so an
-                // unbounded `attempts = attempts + 1` raises a constraint
-                // violation once the counter is already at 5. The statement
-                // then failed inside a swallowed catch block, the counter
-                // never advanced and the OTP could be guessed indefinitely.
                 try {
                     trx->execSqlSync(
                         "UPDATE email_verification_tokens SET attempts=LEAST(attempts+1,5) "
@@ -897,10 +807,6 @@ void AuthController::requestPasswordReset(const HttpRequestPtr& req, std::functi
                 const std::string code = randomSixDigitCode();
                 const std::string hash = codeHash(code);
                 if (!code.empty() && !hash.empty() && !userEmail.empty()) {
-                    // Insert the new code BEFORE sending and retire the old
-                    // ones only after the provider accepted the mail (same
-                    // pattern as queueVerificationEmail): deleting first left
-                    // the user with NO valid code when the send failed.
                     auto ins = db->execSqlSync(
                         "INSERT INTO password_reset_tokens(user_id,email,code_hash,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes') RETURNING id",
                         userId, userEmail, hash);
@@ -1083,9 +989,6 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
         return direct.empty() ? (*json).get("fcm_token", "").asStringSafe() : direct;
     }();
     const std::string userId = ::utils::bearerUid(req);
-    // Unauthenticated must be 401 (not 400) so the Android OkHttp
-    // authenticator refreshes the token and retries; 400 is only for a
-    // missing/oversized push token from an authenticated caller.
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
@@ -1096,9 +999,6 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
     if (platform.size() > 32) platform = "android";
     ::utils::offloadResponse(::utils::WorkerPools::notificationPool(), [userId, token, platform, ip]() {
         if (!::utils::callerActive(userId)) return ::utils::accountSuspendedResponse();
-        // Rate limiting hits Redis, which is a blocking network round-trip.
-        // It must never run on a Drogon I/O thread, so it lives here and not
-        // before offloadResponse.
         if (rateLimitedIp(ip, pushLimiter)) return tooManyRequests();
         auto db = ::utils::resolveDb();
         if (!db) {
@@ -1107,10 +1007,6 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
             return rr;
         }
         try {
-            // Never steal another account's token: the UPDATE only applies
-            // when the existing row already belongs to THIS user. A token
-            // registered to someone else conflicts (0 rows) → 409 instead
-            // of silently reassigning their push endpoint.
             auto inserted = db->execSqlSync(
                 "INSERT INTO push_tokens (user_id,token,platform,last_seen_at) VALUES ($1,$2,$3,NOW()) "
                 "ON CONFLICT (token) DO UPDATE SET platform=EXCLUDED.platform, last_seen_at=NOW() "
@@ -1146,12 +1042,6 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
     if (channel.empty()) channel = req->getParameter("channel_name");
     if (channel.empty()) channel = req->getParameter("channelName");
     if (channel.empty() || channel.size() > 64) { auto r = ::utils::jsonError("invalid_channel"); r->setStatusCode(k400BadRequest); cb(r); return; }
-    // The RTC uid is derived server-side from the authenticated user: a
-    // client-chosen uid let a participant mint tokens as the peer (or any
-    // third uid) in the channel. Deterministic per user also keeps re-joins
-    // (voice<->video handoff) on the same RTC identity. The client already
-    // joins with the uid returned in this response, so ignoring the
-    // request's uid field is contract-compatible.
     int uid = 0;
     {
         const std::string digest = g_jwt ? g_jwt->hmacWithSecretSuffix("|agora-uid", uidStr) : std::string{};
@@ -1168,9 +1058,6 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
         long long agoraHits = 0;
         const bool agoraCounted = ::utils::RedisCache::instance().incrWithTtl("agora:tok:" + uidStr, 60, agoraHits) ||
                                   ::utils::RedisCache::instance().incrLocalWithTtl("agora:tok:" + uidStr, 60, agoraHits);
-        // Fail closed: when neither counter could be incremented (Redis AND
-        // local store unavailable/saturated) the old `agoraCounted && …`
-        // check silently allowed unlimited token minting.
         if (!agoraCounted || agoraHits > 10) {
             auto r = ::utils::jsonError("too_many_agora_tokens"); r->setStatusCode(k429TooManyRequests); return r;
         }
@@ -1199,8 +1086,6 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    // Rate limiting does a synchronous Redis round-trip: it must run on the
-    // worker pool (below), never on this I/O thread.
     const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
     if (!json || !json->isObject()) {
@@ -1246,7 +1131,7 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
             }
             bool banKnown = false;
             const bool banParsed = ::utils::parsePgBool(chk[0]["is_banned"], banKnown);
-            const bool banned = !banKnown || banParsed;  // unknown fails closed
+            const bool banned = !banKnown || banParsed;
             if (banned) {
                 try { trx->rollback(); } catch (...) {}
                 auto r = ::utils::jsonError("account_suspended"); r->setStatusCode(k403Forbidden); done(r); return;
@@ -1273,9 +1158,6 @@ void AuthController::activateProfessionalMode(const HttpRequestPtr& req, std::fu
                 try { trx->rollback(); } catch (...) {}
                 auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); done(r); return;
             }
-            // Rename fan-out in the SAME transaction (previously an
-            // autocommitted merchant UPDATE plus a swallowed fan-out could
-            // leave stale merchant_name values while answering 200).
             trx->execSqlSync("UPDATE products SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", storeName, userId);
             trx->execSqlSync("UPDATE reels SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", storeName, userId);
             const auto& row = res[0];
@@ -1309,9 +1191,6 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
     if (userId.empty()) {
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
-    // Profile renames fan out to product/reel merchant_name UPDATEs;
-    // without a budget a script can loop this into a write storm. The
-    // Redis-backed check itself runs on the worker pool below, not here.
     const std::string ip = requestIp(req);
     auto json = ::utils::JsonIn::parseBody(req);
     if (!json || !json->isObject()) {
@@ -1337,8 +1216,6 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
         return std::string{};
     };
     const std::string name = getStr("name", nullptr);
-    // Normalize-or-reject (register parity): a non-empty phone that cannot
-    // be canonicalized is refused instead of stored raw.
     std::string phone = getStr("phone", nullptr);
     if (hasPhone && !phone.empty()) {
         std::string normalizedPhone = normalizePhone(phone);
@@ -1388,7 +1265,7 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
             }
             bool banKnown = false;
             const bool banParsed = ::utils::parsePgBool(chk[0]["is_banned"], banKnown);
-            const bool banned = !banKnown || banParsed;  // unknown fails closed
+            const bool banned = !banKnown || banParsed;
             if (banned) {
                 try { trx->rollback(); } catch (...) {}
                 auto r = ::utils::jsonError("account_suspended"); r->setStatusCode(k403Forbidden); done(r); return;
@@ -1419,9 +1296,6 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
                 try { trx->rollback(); } catch (...) {}
                 auto r = ::utils::jsonError("not_found"); r->setStatusCode(k404NotFound); done(r); return;
             }
-            // Rename fan-out inside the same transaction (previously an
-            // autocommitted UPDATE plus a swallowed fan-out silently left
-            // stale merchant_name values on failure).
             const bool fanoutDone = hasName && newName != curName;
             if (fanoutDone) {
                 trx->execSqlSync("UPDATE products SET merchant_name=$1 WHERE merchant_id=$2 AND is_deleted=false", newName, userId);

@@ -39,7 +39,6 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
                         .build()
                 )
                 .build()
-            // G-25: single unique flush work, KEEP (never restart a live flush).
             WorkManager.getInstance(context)
                 .enqueueUniqueWork(SyncManager.UNIQUE_SYNC_FLUSH, ExistingWorkPolicy.KEEP, workRequest)
         } catch (e: Exception) {
@@ -71,8 +70,6 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
             }
             val callback = networkCallback ?: return
             try { cm.registerNetworkCallback(request, callback) } catch (e: Exception) {
-                // Do not keep a callback that was never registered: it could
-                // never be unregistered and would block every retry.
                 networkCallback = null
                 Log.e("SyncNetworkCallback", "Failed to register callback", e)
             }

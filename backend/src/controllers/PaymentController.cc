@@ -31,18 +31,10 @@ std::string env(const char* k, const std::string& fallback = {}) {
     const char* v = std::getenv(k);
     return (v && *v) ? std::string(v) : fallback;
 }
-// Dev/test only: simulates PayPal create+capture with no charge so the
-// subscription/AI unlock flow can be exercised end-to-end. Every fake call
-// is logged at WARN. NEVER set this in a real production deployment.
 bool paypalFakeMode() {
     const std::string v = env("PAYPAL_FAKE_MODE", "");
     const bool fake = v == "1" || v == "true" || v == "TRUE";
     if (!fake) return false;
-    // Defense in depth (main.cc also refuses to boot with this in prod):
-    // fake captures are only ever allowed in dev/staging — an unset or
-    // production ENV, a live PayPal mode, a live API host, or a managed
-    // cloud deployment all refuse, so a stray env file can never turn
-    // real checkouts into free upgrades.
     const std::string envName = env("ENV", "prod");
     if (envName != "dev" && envName != "staging") return false;
     if (env("PAYPAL_MODE", "") == "live") return false;
@@ -54,9 +46,6 @@ drogon::orm::DbClientPtr dbClient() {
     if (g_db) return g_db;
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
 }
-// Commits via Drogon's async commit and blocks the (worker) thread until
-// PostgreSQL confirms, so clients/PayPal are never told "done" before the
-// transaction is durable. Bounded wait; false on failure/timeout.
 bool commitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
     auto done = std::make_shared<std::promise<bool>>();
     trx->setCommitCallback([done](bool ok) {
@@ -89,9 +78,6 @@ std::string paypalBase() {
     const bool ok = v == "https://api-m.paypal.com" || v == "https://api-m.sandbox.paypal.com" ||
                     v == "https://api.paypal.com" || v == "https://api.sandbox.paypal.com";
     if (!ok) {
-        // A non-PayPal base (e.g. the app's own webhook URL copied in by
-        // mistake) turns every token/order call into a self-request 404.
-        // Ignore it and fall back to the mode default instead.
         static std::atomic<bool> warned{false};
         if (!warned.exchange(true)) {
             LOG_ERROR << "PAYPAL_BASE_URL is not a PayPal API host; ignoring it and using " << def;
@@ -425,8 +411,6 @@ void PaymentController::createOrder(const drogon::HttpRequestPtr& req, std::func
                     "INSERT INTO subscriptions (id,user_id,plan_id,paypal_order_id,status,started_at) "
                     "VALUES ($1,$2,$3,$4,'pending',NOW())",
                     drogon::utils::getUuid(), uid, plan, createdOrderId);
-                // Persist the quoted amount now: capture/webhook must compare
-                // against what the buyer approved, not a later env change.
                 trx->execSqlSync(
                     "INSERT INTO payments (id,user_id,amount,currency,provider,status,paypal_order_id) "
                     "VALUES ($1,$2,$3,$4,'paypal','pending',$5) ON CONFLICT DO NOTHING",
@@ -485,9 +469,6 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                 return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             }
         }
-        // Retry idempotency: a client retry after a successful capture must
-        // not call PayPal again (a second capture fails at PayPal and would
-        // surface as paypal_capture_failed instead of already_completed).
         try {
             auto done = db->execSqlSync(
                 "SELECT 1 FROM payments WHERE paypal_order_id=$1 AND user_id=$2 AND status='completed' LIMIT 1",
@@ -498,18 +479,8 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                 return ::utils::jsonResponse(std::move(out));
             }
         } catch (...) {
-            // Do not fall through to a second PayPal capture on DB error:
-            // the order may already be completed, and PayPal would answer
-            // with a misleading capture failure instead of already_completed.
             return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         }
-        // Newer-subscription guard BEFORE calling PayPal: if the buyer
-        // already completed a NEWER order (an active subscription created
-        // after this order's pending row), capturing this stale order
-        // would charge them a second time for access they will not use —
-        // the activation transaction below would record the payment but
-        // leave the newer plan in force. Refuse the capture instead; the
-        // PayPal authorization simply expires uncharged.
         {
             try {
                 auto orderSub = db->execSqlSync(
@@ -548,9 +519,6 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
         std::string capturedCurrency;
         bool shapeOk = false;
         if (fakeMode) {
-            // Dev/test only: no PayPal call, no charge. Amounts come from
-            // the plan quote, so the verification comparison below still
-            // runs end-to-end against the persisted quote.
             LOG_WARN << "PAYPAL_FAKE_MODE: simulated capture (no charge)";
             status = "COMPLETED";
             capturedCents = parseCents(planAmount(planId));
@@ -576,24 +544,11 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             return ::utils::jsonResponse(std::move(b));
         };
         if (status != "COMPLETED") {
-            // Must not be a 200 for the same reason as the verification failure
-            // below: a client that only inspects the status code would treat an
-            // uncaptured order as a successful purchase.
             auto r = makeCaptureOut(false, "paypal_order_not_completed", false);
             r->setStatusCode(k402PaymentRequired);
             return r;
         }
         if (!fakeMode) try {
-            // Recorded PayPal capture shape:
-            //   { status, purchase_units: [ { reference_id/custom_id, amount,
-            //     payments: { captures: [ { status, amount:{value,currency_code} } ] } } ] }
-            // The CAPTURED amount lives on captures[0].amount — pu.amount is
-            // the order total the buyer approved, which differs from what was
-            // actually captured when PayPal captured a partial/different sum.
-            // Prefer the capture amount, fall back to pu.amount only when the
-            // capture object is absent, and require the capture itself to be
-            // COMPLETED (a top-level order COMPLETED with a PENDING/DENIED
-            // capture must never activate a subscription).
             const auto units = (*captureDoc)["purchase_units"];
             if (units.isArray() && !units.empty()) {
                 const auto pu = units[0];
@@ -617,9 +572,6 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                 const std::string ref = pu.get("reference_id", "").asStringSafe();
                 shapeOk = (ref == uid);
                 if (pu["custom_id"].isString() && pu["custom_id"].asStringSafe() == uid) shapeOk = true;
-                // When a capture object exists its status is authoritative;
-                // without one the top-level order status (checked above) is
-                // the only signal available.
                 if (pu.isMember("payments") && pu["payments"].isObject() &&
                     pu["payments"].isMember("captures") && pu["payments"]["captures"].isArray() &&
                     !pu["payments"]["captures"].empty()) {
@@ -651,8 +603,6 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                           << " currency=" << capturedCurrency << " ref_ok=" << (shapeOk ? 1 : 0);
             } catch (...) {}
             {
-                // A rejected capture must not be a 200: clients that only inspect
-                // the status code would otherwise treat it as a successful purchase.
                 auto r = makeCaptureOut(false, "capture_verification_failed", false);
                 r->setStatusCode(k402PaymentRequired);
                 return r;
@@ -664,8 +614,6 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try {
                 trx->execSqlSync("SET LOCAL statement_timeout='30s'");
-                // Serialize capture and webhook transitions for one PayPal order.
-                // Both paths use the same transaction-scoped lock key.
                 trx->execSqlSync(
                     "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
                     orderId);
@@ -694,11 +642,6 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
                     trx.reset();
                     return errorResponse(drogon::k409Conflict, "payment_conflict");
                 }
-                // Mirror the webhook's newer-subscription guard: supersede only
-                // subscriptions not newer than this order, and never create a
-                // second active row when a newer plan is already in force (a
-                // late capture for an older order must not wipe the plan the
-                // user bought afterwards, nor violate the one-active ux index).
                 long long orderSubCreatedMs = 0;
                 {
                     auto subRow = trx->execSqlSync(
@@ -841,7 +784,6 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
         cb(errorResponse(drogon::k400BadRequest, "stale_webhook"));
         return;
     }
-    // Rate limiting (mutex + sweep) runs on the webhook worker, not the I/O thread.
     ::utils::offloadResponse(::utils::WorkerPools::webhookPool(), [payload, transmissionId, certUrl, transmissionSig, transmissionTime, webhookId, req]() {
         if (!webhookRateLimit(req)) return errorResponse(drogon::k429TooManyRequests, "webhook_rate_limited");
         ::utils::HttpClient http;
@@ -857,8 +799,6 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             .strField("transmission_sig", transmissionSig)
             .strField("transmission_time", transmissionTime)
             .strField("webhook_id", webhookId)
-            // payload was just validated as a JSON object above; embed it
-            // verbatim instead of a sorted-key tree re-serialization.
             .rawField("webhook_event", payload)
             .endObj();
         auto vr = http.postJson(paypalBase() + "/v1/notifications/verify-webhook-signature",
@@ -891,8 +831,6 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             if (!trx) return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
             try { trx->execSqlSync("SET LOCAL statement_timeout='30s'"); } catch (...) {}
             if (!orderId.empty()) {
-                // Use the same transaction lock as the capture endpoint so
-                // late/out-of-order events cannot race the payment state transition.
                 trx->execSqlSync(
                     "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
                     orderId);
@@ -912,20 +850,12 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                     orderSubCreatedMs = pending[0]["created_ms"].as<long long>();
                 }
             }
-            // A later capture deletes older subscription rows. The payments row
-            // still records the buyer, so a refund/chargeback for an older order
-            // must still be recorded instead of being silently acknowledged.
             if (userId.empty() && !orderId.empty()) {
                 auto pay = trx->execSqlSync(
                     "SELECT user_id FROM payments WHERE paypal_order_id=$1 AND user_id IS NOT NULL "
                     "ORDER BY created_at DESC LIMIT 1", orderId);
                 if (!pay.empty()) userId = pay[0]["user_id"].as<std::string>();
             }
-            // Dead-letter sink for signed events we cannot act on: the event
-            // is durably recorded (table created lazily in this shard until a
-            // migration owns it) instead of being silently acknowledged and
-            // lost. Returns false only when the dead-letter commit itself
-            // fails, in which case the caller answers 500 so PayPal retries.
             auto deadLetter = [&](const std::string& reason) -> bool {
                 try {
                     trx->execSqlSync(
@@ -951,8 +881,6 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                     return errorResponse(drogon::k500InternalServerError, "webhook_processing_failed");
                 return drogon::HttpResponse::newHttpResponse();
             }
-            // Webhook deliveries may arrive out of order. A late denial/cancel
-            // must not revoke access once this same order has a completed capture.
             if (eventType == "PAYMENT.CAPTURE.DENIED" || eventType == "CHECKOUT.ORDER.CANCELLED") {
                 const auto captured = trx->execSqlSync(
                     "SELECT id FROM payments WHERE paypal_order_id=$1 AND status='completed' LIMIT 1 FOR UPDATE",
@@ -964,17 +892,10 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             }
             if (eventType == "PAYMENT.CAPTURE.REFUNDED" || eventType == "PAYMENT.CAPTURE.REVERSED" ||
                 eventType == "PAYMENT.CAPTURE.DENIED" || eventType == "CHECKOUT.ORDER.CANCELLED") {
-                // Revoke ONLY the subscription this order granted. Deleting by
-                // user_id removed a newer, still-valid subscription whenever a
-                // late or replayed event for an older order arrived: an old
-                // order's refund wiped the subscription the user had just
-                // bought with a second order.
                 trx->execSqlSync(
                     "DELETE FROM subscriptions WHERE user_id=$1 AND paypal_order_id=$2 "
                     "AND status IN ('active','pending')",
                     userId, orderId);
-                // has_subscription may only go false when nothing else still
-                // grants the user access.
                 auto stillActive = trx->execSqlSync(
                     "SELECT 1 FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending') LIMIT 1",
                     userId);
@@ -982,14 +903,10 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                     trx->execSqlSync(
                         "UPDATE merchants SET has_subscription=false, updated_at=EXTRACT(EPOCH FROM NOW())*1000 WHERE id=$1", userId);
                 }
-                // A denied capture and a cancelled order are not refunds.
                 const std::string payStatus =
                     (eventType == "PAYMENT.CAPTURE.REFUNDED" || eventType == "PAYMENT.CAPTURE.REVERSED")
                         ? "refunded"
                         : (eventType == "PAYMENT.CAPTURE.DENIED") ? "failed" : "cancelled";
-                // ux_payments_order allows one row per order, so update the
-                // existing row instead of inserting a second one (ON CONFLICT
-                // DO NOTHING would have silently discarded the refund record).
                 auto updatedPay = trx->execSqlSync(
                     "UPDATE payments SET status=$1, paypal_event_id=COALESCE(paypal_event_id,$3) "
                     "WHERE paypal_order_id=$2 AND status<>'refunded' RETURNING id",
@@ -1010,12 +927,6 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 return drogon::HttpResponse::newHttpResponse();
             }
             if (planId.empty()) {
-                // The subscription row that carried plan_id was deleted by a
-                // later capture. Recover the plan from history only when the
-                // persisted quote matches exactly ONE plan amount; otherwise
-                // refuse activation (never guess a plan to grant access) and
-                // dead-letter the event for reconciliation instead of acking
-                // it into oblivion as an amount mismatch.
                 std::string recoveredPlan;
                 try {
                     auto quote = trx->execSqlSync(
@@ -1102,17 +1013,10 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                 try { LOG_WARN << "PayPal webhook: payment conflict, refusing subscription activation for order=" << orderId; } catch (...) {}
                 return drogon::HttpResponse::newHttpResponse();
             }
-            // Supersede only the subscriptions that are not newer than this
-            // order. ux_one_active_subscription_per_user allows a single active
-            // row per user, so something has to give way - but a late
-            // COMPLETED event for an older order must not cancel the plan the
-            // user already bought with a newer order.
             trx->execSqlSync(
                 "DELETE FROM subscriptions WHERE user_id=$1 AND status IN ('active','pending') "
                 "AND created_at <= to_timestamp($2/1000.0)",
                 userId, orderSubCreatedMs);
-            // If a newer subscription survived, it stays in force and this
-            // order must not create a second active row (partial unique index).
             auto newerActive = trx->execSqlSync(
                 "SELECT 1 FROM subscriptions WHERE user_id=$1 AND status='active' LIMIT 1", userId);
             if (newerActive.empty()) {

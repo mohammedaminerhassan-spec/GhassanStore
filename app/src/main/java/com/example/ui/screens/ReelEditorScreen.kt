@@ -79,17 +79,10 @@ fun ReelEditorScreen(
     var reelDescription by rememberSaveable { mutableStateOf("") }
     var reelHashtags by rememberSaveable { mutableStateOf("") }
     var processingStep by remember { mutableIntStateOf(0) }
-    // The publish-moderation verdict is tracked separately from the progress
-    // state. The AI "generate a description" action also writes
-    // `processingStep`, and it used to be able to turn a REJECTED reel back
-    // into "approved" (step 3), which silently bypassed the safety gate.
     var moderationRejected by remember { mutableStateOf(false) }
     var isGeneratingDescription by remember { mutableStateOf(false) }
     var processingMessage by remember { mutableStateOf("") }
     var isPublishing by remember { mutableStateOf(false) }
-    // No back-trap: publishing now hands off to the WorkManager outbox
-    // (insertReel enqueues ReelUploadWorker), so leaving mid-upload is
-    // safe and progress is followed on the tracking screen.
     var aiRejectionReason by remember { mutableStateOf("") }
     var showRejectionDialog by remember { mutableStateOf(false) }
     var compressProgress by remember { mutableFloatStateOf(0f) }
@@ -100,8 +93,6 @@ fun ReelEditorScreen(
     var thumbnailUri by remember { mutableStateOf<String?>(null) }
     var selectedThumbnailIndex by remember { mutableIntStateOf(0) }
     var coverFrames by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
-    // Saveable URI strings: rotation/process death previously dropped the
-    // chosen cover/audio while restoring the video and text.
     var customThumbnailUri by rememberSaveable { mutableStateOf<String?>(null) }
     var customAudioUri by rememberSaveable { mutableStateOf<String?>(null) }
     var linkedProductId by rememberSaveable { mutableStateOf("") }
@@ -116,9 +107,6 @@ fun ReelEditorScreen(
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? -> uri?.let { customAudioUri = it.toString() } }
-    // All pickers here are SAF (ActivityResultContracts.GetContent): they
-    // grant per-file access and need no broad media permission, so picker
-    // launches call the launchers directly.
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
 
     fun runPublishInspection(onAccepted: (() -> Unit)? = null) {
@@ -129,8 +117,6 @@ fun ReelEditorScreen(
         ) { decision ->
             when (decision) {
                 is ShopViewModel.PublishModerationDecision.Accepted -> {
-                    // Fill only blank fields: the async verdict used to
-                    // clobber whatever the merchant typed while it ran.
                     if (decision.generatedDescription.isNotBlank() && reelDescription.isBlank()) {
                         reelDescription = decision.generatedDescription
                     }
@@ -160,9 +146,6 @@ fun ReelEditorScreen(
             }
         }
     }
-
-    // Editing title/description after a verdict was issued invalidates it:
-    // the publish gate re-inspects before publishing.
     fun invalidateModerationVerdict() {
         if (processingStep == 3 || processingStep == 4) {
             processingStep = 0
@@ -280,16 +263,6 @@ fun ReelEditorScreen(
                     merchantAvatar = user?.avatarUri ?: "",
                     isVisible = false
                 )
-                // Hand off to the WorkManager outbox: insertReel created the
-                // ReelOutboxEntity row and enqueued ReelUploadWorker (CDN
-                // upload + moderation frames + server create, with retries
-                // and a foreground notification). The old inline upload here
-                // cancelled the moment the user left the screen, leaving an
-                // inserted-but-never-uploaded invisible reel. Progress is
-                // followed on ReelTrackingScreen via the upload tracker/outbox.
-                // Cross-note (H): the worker currently generates its own
-                // thumbnail at 1s and drops the custom cover/audio chosen
-                // here — outbox/worker need thumb+audio fields to honor them.
                 viewModel.repository.insertReel(newReel)
                 com.example.data.sync.SyncManager(context).enqueueReelUpload(reelId, replace = true)
                 viewModel.updateReelUploadProgress(reelId, 0.55f)
@@ -308,17 +281,10 @@ fun ReelEditorScreen(
                 ).show()
                 onPublishSuccess(reelId)
             } catch (e: kotlinx.coroutines.CancellationException) {
-                // Leaving mid-compression cancels the scope: mark the tracker
-                // failed (not stuck at spinning progress) and rethrow so
-                // cancellation stays cancellation. The draft video URI is
-                // still saved, so re-entering the editor can retry the tap.
                 try { viewModel.failReelUpload() } catch (_: Exception) {}
                 isPublishing = false
                 throw e
             } catch (e: Throwable) {
-                // Throwable, not Exception: an OutOfMemoryError during
-                // frame extraction/compression must surface as a publish
-                // failure toast, never kill the process at 100%.
                 Log.e("ReelEditorScreen", "Reel publish failed", e)
                 viewModel.failReelUpload()
                 isPublishing = false
@@ -361,8 +327,6 @@ fun ReelEditorScreen(
                 } else {
                     it.toString()
                 }
-                // Cover strip: sample frames across the reel so the merchant
-                // can pick the cover instead of the fixed 1s frame.
                 val durationSec = probedInfo?.durationMs?.let { ms -> ms / 1000f } ?: 0f
                 if (durationSec > 0.5f) {
                     val strip = mutableListOf<java.io.File>()
@@ -394,9 +358,6 @@ fun ReelEditorScreen(
         topBar = {
             ReelEditorTopBar(
                 onBack = {
-                    // Safe to leave at any time now: before publish the
-                    // draft video persists; after insertReel the WorkManager
-                    // outbox owns the upload. No back-trap.
                     onCancel()
                 },
                 filledSteps = reelFilledSteps,
@@ -406,9 +367,6 @@ fun ReelEditorScreen(
         bottomBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (isPublishing) {
-                    // Local compression progress, inside the Scaffold's
-                    // bottom bar where users look (the old strip was
-                    // composed outside the Scaffold and landed at TopStart).
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -453,13 +411,10 @@ fun ReelEditorScreen(
                     }
                     if (isPublishing) return@ReelPublishBar
                     if (processingStep in 1..2) {
-                        // Never publish while the verdict is still in flight.
                         Toast.makeText(context, "الفحص لا يزال جارياً — انتظر انتهاءه", Toast.LENGTH_SHORT).show()
                         return@ReelPublishBar
                     }
                     if (processingStep == 0) {
-                        // Never inspected (or edited after inspection): inspect
-                        // first, then publish automatically on acceptance.
                         processingStep = 2
                         processingMessage = "جارٍ فحص المحتوى..."
                         runPublishInspection(onAccepted = { launchReelPublish() })
@@ -474,9 +429,6 @@ fun ReelEditorScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                // No imePadding/navigationBarsPadding here: ReelPublishBar
-                // (bottomBar slot) already applies both and `padding`
-                // includes its keyboard-raised height (see AddProductScreen).
                 .padding(padding)
                 .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp),
@@ -608,18 +560,10 @@ fun ReelEditorScreen(
                                             ) { isSafe, reason, description ->
                                                 if (isSafe && description.isNotBlank()) {
                                                     reelDescription = description
-                                                    // AI-written text is new un-inspected
-                                                    // content: invalidate any prior verdict
-                                                    // so publish re-inspects it (step 0 path).
                                                     invalidateModerationVerdict()
                                                 } else if (!isSafe) {
                                                     Toast.makeText(context, "تعذر التوليد: $reason", Toast.LENGTH_SHORT).show()
                                                 }
-                                                // This callback is a text
-                                                // generator, not the publish
-                                                // moderation. It must never
-                                                // change the moderation
-                                                // verdict.
                                                 isGeneratingDescription = false
                                             }
                                         }
@@ -817,9 +761,6 @@ fun ReelEditorScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showRejectionDialog = false
-                    // The user is editing the content, so the previous
-                    // verdict no longer applies and the reel has to be
-                    // re-checked.
                     moderationRejected = false
                     processingStep = 1
                     processingMessage = ""
@@ -1108,8 +1049,6 @@ private fun VideoPreviewCard(
     onChangeVideo: () -> Unit,
     coverFrames: List<java.io.File> = emptyList()
 ) {
-    // Pause the muted preview loop when it scrolls off-screen or the app
-    // backgrounds — previously it decoded forever while editing below.
     var previewView by remember { mutableStateOf<android.widget.VideoView?>(null) }
     var previewVisible by remember { mutableStateOf(true) }
     val previewLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -1147,7 +1086,6 @@ private fun VideoPreviewCard(
                     .height(280.dp)
                     .clip(RoundedCornerShape(topStart = AppRadius.xl, topEnd = AppRadius.xl))
                     .onGloballyPositioned { coordinates ->
-                        // Visible while any part intersects the window bounds.
                         val rect = coordinates.boundsInWindow()
                         previewVisible = rect.bottom > 0f &&
                             rect.top < windowInfo.containerSize.height.toFloat()
@@ -1159,10 +1097,6 @@ private fun VideoPreviewCard(
                             previewView = this
                             setVideoURI(videoUri)
                             setOnPreparedListener { mp ->
-                                // No manual scale stretch: the old scaleX/scaleY
-                                // math center-cropped 9:16 reels into the wide
-                                // box, cutting off the subject. VideoView's
-                                // default FIT_CENTER keeps the full frame.
                                 mp.isLooping = true
                                 mp.setVolume(0f, 0f)
                                 if (previewVisible) start()
@@ -1225,8 +1159,6 @@ private fun VideoPreviewCard(
                             )
                         }
                         if (processingStep == 1 && !isCompressing) {
-                            // Probe/analysis phase: indeterminate — a coerced
-                            // determinate % here was fake progress.
                             LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()

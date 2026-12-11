@@ -46,10 +46,6 @@ object GeoUtils {
         val maxDistance = 0.30
         return commercialZones
             .map { zone ->
-                // F-56: scale longitude degrees by cos(latitude) — a degree
-                // of lng is far shorter than a degree of lat at Moroccan
-                // latitudes' northern edge and the raw Euclidean distance
-                // systematically skewed zone matching east/west.
                 val dLat = zone.lat - lat
                 val dLng = (zone.lng - lng) * kotlin.math.cos(Math.toRadians((zone.lat + lat) / 2.0))
                 val dist = Math.sqrt(dLat * dLat + dLng * dLng)
@@ -65,12 +61,6 @@ object GeoUtils {
             .readTimeout(8, TimeUnit.SECONDS)
             .build()
     }
-    // ~0.001° (≈100m) grid cache: location shares/picks repeat the same
-    // coordinates across screens; uncached, each was a Nominatim HTTP call
-    // (also their 1 req/s usage policy). Nulls are cached too (sentinel
-    // key presence distinguishes "looked up, failed" from "not looked up").
-    // F-56: entries expire after CACHE_TTL_MS instead of flush-all at 256,
-    // which caused a thundering herd of repeat lookups after every clear.
     private data class GeocodeCacheEntry(val value: String?, val createdAtMs: Long)
     private val geocodeCache = java.util.concurrent.ConcurrentHashMap<String, GeocodeCacheEntry>()
     private const val GEOCACHE_TTL_MS = 24L * 60L * 60L * 1000L
@@ -94,13 +84,8 @@ object GeoUtils {
         }
         try {
             val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lng&accept-language=ar,fr&zoom=18"
-            // F-56: identifiable UA with contact (Nominatim usage policy
-            // requires a valid identifier, not a bare app/version string).
             val request = Request.Builder().url(url).header("User-Agent", "GhassanStoreApp/1.0 (support@ghassanstore.ma)").build()
             val call = httpClient.newCall(request)
-            // Cancellation wiring: abandoning the coroutine cancels the HTTP
-            // call instead of letting it run (and resume into a dead
-            // continuation, which throws) up to the 8s timeout.
             cont.invokeOnCancellation { try { call.cancel() } catch (_: Exception) {} }
             call.enqueue(object : okhttp3.Callback {
                 override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
@@ -150,9 +135,6 @@ object GeoUtils {
     }
     suspend fun getCurrentLocation(context: Context): Location? {
         if (!hasLocationPermission(context)) return null
-        // F-56: lastLocation alone is null/stale on fresh devices and cold
-        // starts. Fall back to a fresh balanced-power fix, bounded by a
-        // timeout so callers never hang on a silent provider.
         return withTimeoutOrNull(4_000L) {
             val client: FusedLocationProviderClient =
                 LocationServices.getFusedLocationProviderClient(context)
@@ -199,6 +181,5 @@ object GeoUtils {
         }
     }
     fun formatCoordinates(lat: Double, lng: Double): String =
-        // F-56: fixed locale so digits/separators are stable in share text.
         String.format(Locale.US, "%.5f, %.5f", lat, lng)
 }

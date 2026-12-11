@@ -17,8 +17,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.*
-// GradientBackground/SectionHeader deleted: grep-zero callers
-// (SettingsScreen has its own private SectionHeader).
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GsTopBar(
@@ -60,8 +58,6 @@ fun Modifier.gradientTopBarBackground(): Modifier = this.then(
         Brush.verticalGradient(listOf(LocalAppColors.current.surface, LocalAppColors.current.background))
     )
 )
-// GsBottomSheet (Layouts copy) deleted: duplicate of the MaterialComponents
-// one (also deleted); grep-zero callers for both.
 @Composable
 fun GsBadge(
     text: String,

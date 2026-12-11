@@ -1,18 +1,3 @@
--- =============================================================================
--- 39_public_feed_cursor.sql
---
--- Partial covering index for the public product feed cursor-based pagination.
---
--- The public feed query pattern:
---   SELECT ... FROM products
---    WHERE is_deleted=false AND is_visible=true AND moderation_status='approved'
---    ORDER BY date_added DESC, id DESC LIMIT :n
---
--- This index matches the predicate exactly so Postgres can use an index-only
--- scan with no extra sort step. Built CONCURRENTLY to avoid write-locking
--- Neon / production Postgres during the build.
--- =============================================================================
-
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_products_public_feed_cursor
     ON products (date_added DESC, id DESC)
     WHERE is_deleted=false AND is_visible=true AND moderation_status='approved';

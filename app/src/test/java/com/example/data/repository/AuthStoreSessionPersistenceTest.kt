@@ -64,9 +64,6 @@ class AuthStoreSessionPersistenceTest {
         whenever(session.awaitPendingLocalClear()).thenReturn(Unit)
 
         assertTrue(store.performGoogleLogin("id-token", "user@gmail.com", "User", ""))
-
-        // The old code returned early when user/id/email were all blank, so a
-        // SUCCESS was reported while nothing was stored.
         verify(secureStorage, org.mockito.kotlin.atLeastOnce())
             .putString(SecureStorage.KEY_AUTH_TOKEN, token)
         verify(secureStorage, org.mockito.kotlin.atLeastOnce())
@@ -89,10 +86,6 @@ class AuthStoreSessionPersistenceTest {
 
         verify(secureStorage, org.mockito.kotlin.atLeastOnce())
             .putString(SecureStorage.KEY_USER_ID, "merchant_77")
-        // applySession no longer writes blank profile fields (they would
-        // erase a stored profile on a partial user object); the email that
-        // lands here is persistUserSession's id fallback for the blank
-        // merchant email — proving later writes still ran after the throw.
         verify(secureStorage).putString(StorageKeys.LOGGED_IN_EMAIL, "merchant_77")
         verify(session).setCurrentUser(any())
     }

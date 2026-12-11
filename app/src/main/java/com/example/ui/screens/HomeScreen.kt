@@ -68,8 +68,6 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
-    // No 300-row catalogue collect here anymore: the grid is paging-driven
-    // and favorites mode resolves by id (favoriteProductsList).
     val favoriteProductIds by productViewModel.favoriteProductIds.collectAsStateWithLifecycle()
     val favoriteProducts by productViewModel.favoriteProductsList.collectAsStateWithLifecycle()
     val showOnlyFavorites by productViewModel.showOnlyFavorites.collectAsStateWithLifecycle()
@@ -78,9 +76,6 @@ fun HomeScreen(
     val orders by ordersViewModel.orders.collectAsStateWithLifecycle()
     val ordersCount = orders.size
     val isOffline by rememberIsOffline()
-    // Search text is screen-local (saveable); the VM-owned searchQuery
-    // StateFlow receives it debounced (300ms via snapshotFlow) and drives
-    // BOTH feed sources, so a keystroke no longer restarts paging.
     var searchText by rememberSaveable { mutableStateOf("") }
     val searchQuery by productViewModel.searchQuery.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
@@ -97,20 +92,13 @@ fun HomeScreen(
         )
     }
     val localOnlyPagedProducts = localProductsFlow.collectAsLazyPagingItems()
-    // Server paging source (cursor via headers handled in ProductStore):
-    // used whenever the debounced query is non-empty.
     val serverPagedProducts = productViewModel.pagedProducts.collectAsLazyPagingItems()
     val usePagedFeed = !showOnlyFavorites
     val useServerSearch = usePagedFeed && searchQuery.isNotBlank()
     val feedPagedProducts = if (useServerSearch) serverPagedProducts else localOnlyPagedProducts
     val serverPageRevision by productViewModel.serverPageRevision.collectAsStateWithLifecycle()
-    // When a server page contains no products in the selected category, allow
-    // a small auto-fill burst, then expose a manual continuation instead of
-    // silently stopping or draining the entire remote catalogue.
     var emptyCategoryPageBurst by remember(activeCategory) { mutableIntStateOf(0) }
     var lastCategoryItemCount by remember(activeCategory) { mutableIntStateOf(0) }
-    // Favorites mode only: category/search filter over the id-resolved
-    // favorites list (no catalogue collect).
     val filteredFavorites by remember(favoriteProducts, activeCategory, searchQuery) {
         derivedStateOf {
             favoriteProducts.filter { product ->
@@ -125,9 +113,6 @@ fun HomeScreen(
     val filteredProductPairs by remember(filteredFavorites) {
         derivedStateOf { filteredFavorites.chunked(2) }
     }
-    // Infinite scroll: the next page of the feed is requested ONLY when the
-    // user scrolls to the end of the list. The catalogue is never pulled in
-    // one go.
     val homeListState = rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
         androidx.compose.foundation.lazy.LazyListState()
     }
@@ -145,7 +130,6 @@ fun HomeScreen(
     LaunchedEffect(activeCategory, feedPagedProducts.itemCount) {
         if (feedPagedProducts.itemCount != lastCategoryItemCount) {
             lastCategoryItemCount = feedPagedProducts.itemCount
-            // Matching products arrived (or the selected feed was reset).
             emptyCategoryPageBurst = 0
         }
     }
@@ -188,8 +172,6 @@ fun HomeScreen(
         LazyColumn(
             state = homeListState,
             modifier = Modifier.fillMaxWidth(),
-            // Bottom inset comes from the NavHost/Scaffold padding only
-            // (was a hardcoded 96dp double-counted under the bottom bar).
             contentPadding = PaddingValues(bottom = 16.dp)
         ) {
             item {
@@ -295,8 +277,6 @@ fun HomeScreen(
             if ((isLoading && filteredFavorites.isEmpty()) ||
                 (usePagedFeed && feedPagedProducts.itemCount == 0 &&
                     feedPagedProducts.loadState.refresh is androidx.paging.LoadState.Loading)) {
-                // ONE skeleton (was row + grid = ~55 shimmer transitions),
-                // all boxes driven by a single shared transition clock.
                 item {
                     ShimmerEffectHost {
                         ProductGridShimmer(count = 6)
@@ -339,7 +319,6 @@ fun HomeScreen(
                     }
                 }
             } else {
-                // Featured row peeks the paging snapshot (no catalogue collect).
                 val featuredItems = if (usePagedFeed) feedPagedProducts.itemSnapshotList.items else emptyList()
                 if (usePagedFeed && featuredItems.size > 2 && activeCategory == "الكل" && searchQuery.isBlank()) {
                     item {
@@ -381,10 +360,6 @@ fun HomeScreen(
                 if (usePagedFeed) {
                     items(
                         (feedPagedProducts.itemCount + 1) / 2,
-                        // Stable key by row index. Keying on the peeked product id
-                        // changed as soon as a paging placeholder resolved, which
-                        // disposed and recreated every row (lost scroll state and
-                        // animations).
                         key = { rowIndex -> "paged_product_row_$rowIndex" }
                     ) { rowIndex ->
                         val firstIndex = rowIndex * 2
@@ -423,7 +398,6 @@ fun HomeScreen(
                     }
                     if (feedPagedProducts.loadState.append is androidx.paging.LoadState.Loading) {
                         item {
-                            // Skeleton append row instead of a spinner jump.
                             ShimmerEffectHost {
                                 ProductGridShimmer(count = 2)
                             }
@@ -501,10 +475,6 @@ data class BannerData(
 )
 @Composable
 fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
-    // Keyed on the colour scheme so switching light/dark refreshes the banner
-    // gradients instead of keeping stale colours from the first composition.
-    // The scheme is read here, in composable context: reading
-    // MaterialTheme.colorScheme inside remember{} is illegal.
     val scheme = MaterialTheme.colorScheme
     val banners = remember(scheme) {
         listOf(
@@ -543,8 +513,6 @@ fun HeroBannerCarousel(onBannerClick: (String) -> Unit = {}) {
         )
     }
     val pagerState = rememberPagerState(pageCount = { banners.size })
-    // No auto-advance: a static, swipeable hero avoids a 4-second recomposition
-    // loop on a weak device and respects the user's reading pace.
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -586,7 +554,6 @@ private fun BannerCard(banner: BannerData, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            // Whole banner is the CTA (was: only the small inner chip).
             .clickable { onClick() }
             .background(
                 Brush.linearGradient(colors = banner.gradient)
@@ -598,8 +565,6 @@ private fun BannerCard(banner: BannerData, onClick: () -> Unit) {
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )
-        // Brush gradients are physical: mirror the dark side in RTL so it
-        // stays behind the (start-aligned) text column.
         val isRtlBanner = androidx.compose.ui.platform.LocalLayoutDirection.current ==
             androidx.compose.ui.unit.LayoutDirection.Rtl
         Box(
@@ -789,10 +754,6 @@ fun CategoryRow(
 ) {
     val surfaceVariant = LocalAppColors.current.surfaceVariant
     val primary = MaterialTheme.colorScheme.primary
-    // Featured subset resolved from the shared CategoryConstants by name
-    // (single category source). "ملابس"/"المزيد" have no constant entry:
-    // ملابس is a legacy umbrella name (products store ملابس رجالية/نسائية…)
-    // and المزيد is a navigation action, so both stay local definitions.
     val categories = remember(surfaceVariant, primary) {
         fun featured(name: String, fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector) =
             com.example.ui.state.CategoryConstants.byName(name)?.let { c ->
@@ -865,7 +826,6 @@ data class CategoryData(
     val iconColor: Color,
     val bgColor: Color
 )
-// ProductSkeletonList/ProductItemSkeleton deleted: grep-zero callers (ProductGridShimmer is the live skeleton).
 @Composable
 fun EmptyProductsState(showOnlyFavorites: Boolean) {
     Box(

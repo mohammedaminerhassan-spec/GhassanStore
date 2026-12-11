@@ -33,8 +33,6 @@ std::string escapeLike(const std::string& s) {
     return o;
 }
 constexpr size_t kMaxProductImages = 12;
-// Maximum number of description bytes carried by a feed card. The product
-// detail endpoint returns the complete description.
 constexpr size_t kFeedDescriptionBytes = 320;
 std::string trimAscii(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r\n");
@@ -58,8 +56,6 @@ std::vector<std::string> readImageList(const ::utils::JsonIn& j, size_t cap, boo
         std::string v = raw;
         if (v.rfind("data:", 0) == 0) { invalid = true; return; }
         if (!urlCharsOk(v)) { invalid = true; return; }
-        // Product image fields are public. Apply the common media host,
-        // private-route and path-traversal checks used by other public assets.
         if (!::utils::MediaCleanup::isAllowedPublicMediaReference(v, false)) { invalid = true; return; }
         for (const auto& e : out) if (e == v) return;
         out.push_back(std::move(v));
@@ -113,28 +109,19 @@ bool singleMediaUrlOk(const std::string& u, bool allowEmpty) {
     if (u.rfind("data:", 0) == 0) return false;
     return ::utils::MediaCleanup::isAllowedPublicMediaReference(u, false);
 }
-
-// ---------------------------------------------------------------------------
-// Feed query parsing / caching
-//
-// The list endpoint is by far the hottest read path in the product. Its query
-// parameters are parsed in exactly one place so that the event-loop fast path
-// and the worker-pool slow path can never disagree about the cache key
-// (a disagreement would serve one viewer's page to another).
-// ---------------------------------------------------------------------------
 struct ListQuery {
     int limit = 20;
     std::string merchantId;
     std::string category;
-    std::string search;      // raw, untrimmed
-    std::string normSearch;  // trimmed + lowercased (cache key input)
+    std::string search;
+    std::string normSearch;
     std::string cursor;
     bool hasCursor = false;
     long long cursorDate = 0;
     std::string cursorId;
     std::string viewerUid;
     bool ownView = false;
-    const char* errorCode = nullptr;  // set when the request is malformed
+    const char* errorCode = nullptr;
 };
 
 std::string viewerUidOf(const HttpRequestPtr& req) {
@@ -174,11 +161,6 @@ bool parseListQuery(const HttpRequestPtr& req, ListQuery& q, bool verifyViewer =
             return false;
         }
     }
-
-    // Fast path passes verifyViewer=false only when no Authorization header
-    // is present (anonymous): ownView is then safely false without paying
-    // HMAC verification on the I/O thread. Any credential-bearing request
-    // skips the fast path entirely and is verified on a worker.
     q.viewerUid = verifyViewer ? viewerUidOf(req) : std::string{};
     q.ownView = !q.viewerUid.empty() && !q.merchantId.empty() && q.merchantId == q.viewerUid;
 
@@ -190,10 +172,6 @@ bool parseListQuery(const HttpRequestPtr& req, ListQuery& q, bool verifyViewer =
 }
 
 std::string listCacheKey(const ListQuery& q) {
-    // Length-prefixed fields: category/search are free text that may contain
-    // ':', so plain concatenation let distinct queries collide onto one
-    // cache entry (merchantId="a", category="b:c" vs merchantId="a:b",
-    // category="c"). Each field is framed as <len>:<bytes>.
     std::string rawKey;
     rawKey.reserve(q.merchantId.size() + q.category.size() + q.normSearch.size() + q.cursor.size() + 32);
     auto field = [&rawKey](const std::string& v) {
@@ -210,10 +188,6 @@ std::string listCacheKey(const ListQuery& q) {
     rawKey += (q.ownView ? ":own" : ":pub");
     return ::utils::LruCache::versionedKey("products", rawKey);
 }
-
-// The cached feed value packs the pagination metadata in front of the JSON
-// body so that a single cache entry can restore the full response including
-// the cursor headers.
 std::string packListCache(const std::string& nextCursor, bool hasMore, std::size_t count,
                            const std::string& body) {
     std::string out;
@@ -227,13 +201,9 @@ std::string packListCache(const std::string& nextCursor, bool hasMore, std::size
     out += body;
     return out;
 }
-
-// Pagination and cache headers shared by the cache-hit and cache-miss paths.
 void applyListHeaders(const HttpResponsePtr& resp, const std::string& cursorOut,
                       const std::string& hasMoreOut, const std::string& totalOut,
                       const char* hitVal, bool isPrivate) {
-    // The owner view can contain products that are not yet approved, so it
-    // must never be stored in a shared cache (nginx, CDN or the browser).
     resp->addHeader("Cache-Control", isPrivate ? "private, no-store" : "public, max-age=10, stale-while-revalidate=30");
     resp->addHeader("X-Cache", hitVal);
     resp->addHeader("X-Has-More", hasMoreOut);
@@ -269,18 +239,9 @@ HttpResponsePtr listResponseFromCache(const std::string& cached, const char* hit
     applyListHeaders(resp, std::string(cursorOut), std::string(hasMoreOut), std::string(totalOut), hitVal, isPrivate);
     return resp;
 }
-
-// Event-loop fast path: answer from the in-process L1 map without touching a
-// worker thread. Returns nullopt when the entry is not cached locally.
 std::optional<HttpResponsePtr> fastListResponse(const HttpRequestPtr& req) {
     ListQuery q;
     if (!parseListQuery(req, q, false)) return std::nullopt;
-    // Credential-bearing requests verify here (bearerUid; JwtUtil's verify
-    // cache makes repeats cheap). Owner-scoped views (merchant_id == uid,
-    // may include pending products) defer to the worker slow path; every
-    // other credentialed request gets the same public payload the worker
-    // would serve, and an invalid token degrades to anonymous-public,
-    // exactly as the slow path treats it.
     if (!req->getHeader("Authorization").empty()) {
         const std::string uid = ::utils::bearerUid(req);
         if (!uid.empty() && !q.merchantId.empty() && q.merchantId == uid) return std::nullopt;
@@ -288,9 +249,6 @@ std::optional<HttpResponsePtr> fastListResponse(const HttpRequestPtr& req) {
     const std::string cacheKey = listCacheKey(q);
     auto cached = ::utils::LruCache::instance().getShared(cacheKey);
     if (!cached) {
-        // Stale-while-revalidate: a just-expired entry is served instantly
-        // (bounded grace); the first request past grace takes the slow
-        // path and refreshes the entry for everyone.
         if (auto stale = ::utils::LruCache::instance().getSharedAllowExpired(cacheKey, 30)) {
             return listResponseFromCache(*stale, "STALE", q.ownView);
         }
@@ -298,15 +256,8 @@ std::optional<HttpResponsePtr> fastListResponse(const HttpRequestPtr& req) {
     }
     return listResponseFromCache(*cached, "HIT", q.ownView);
 }
-// Event-loop fast path for a single product: the public body of a product is
-// cached under "product:<id>". A cached "__404__" must NOT be served to an
-// authenticated caller, because the owner is allowed to see products that are
-// still pending moderation.
 std::optional<HttpResponsePtr> fastGetOneResponse(const HttpRequestPtr& req, const std::string& id) {
     if (id.empty() || id.size() > 128) return std::nullopt;
-    // Any credential defers to the worker path, which verifies the token and
-    // applies the owner-preview __404__ skip; anonymous fast path never
-    // pays HMAC verification on the I/O thread.
     if (!req->getHeader("Authorization").empty()) return std::nullopt;
     const bool hasAuth = false;
     auto cached = ::utils::LruCache::instance().getShared("product:" + id);
@@ -329,12 +280,6 @@ void invalidateProductModerationCaches(const std::string& id) {
     try { ::utils::RedisCache::instance().del("product:" + id); } catch (...) {}
     ::utils::LruCache::incrementProductVersion();
 }
-
-// Product text and image checks run asynchronously after the write. Public
-// media stays hidden until text and every stored image have passed moderation. This task
-// only carries media URLs and small text fields; image bytes never enter backend
-// memory. The snapshot/hash predicates prevent an older asynchronous result from
-// approving content that the merchant edited while the provider was processing.
 void scheduleProductVisualModeration(const std::string& id,
                                     const std::string& expectedTitle,
                                     const std::string& expectedDescription,
@@ -349,11 +294,6 @@ void scheduleProductVisualModeration(const std::string& id,
     loop->runAfter(delaySeconds, [id, expectedTitle, expectedDescription, expectedCategory, attempt, loop]() {
         const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
             [id, expectedTitle, expectedDescription, expectedCategory, attempt, loop]() {
-                // Claim lease with fencing token (mirrors reels/migration 44,
-                // products gained the token column in migration 53): only
-                // the claim holder may publish/reject, and only while its
-                // token still matches â€” a 10-minute lease expiry lets a
-                // recovery worker take over a stuck job safely.
                 bool claimed = false;
                 std::string claimToken;
                 const auto releaseClaim = [&]() {
@@ -379,15 +319,9 @@ void scheduleProductVisualModeration(const std::string& id,
                     auto db = g_db ? g_db : drogon::app().getDbClient();
                     const auto vision = g_ai;
                     if (!db || !vision) {
-                        // Strictly parsed once at startup by main.cc; parse again
-                        // here so a direct call can never enable the permissive
-                        // path with a malformed value such as a stray API key.
                         const bool permissive =
                             ::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY");
                         if (db && !vision && permissive) {
-                            // Same permissive policy chat already honours: publish
-                            // with an audit log instead of hiding every product
-                            // forever when the moderation provider is absent.
     try {
                                 const auto claimRows = db->execSqlSync(
                                     "UPDATE products SET moderation_claimed_at=NOW(), moderation_claim_token=gen_random_uuid() "
@@ -422,10 +356,6 @@ void scheduleProductVisualModeration(const std::string& id,
                         retryLater();
                         return;
                     }
-
-                    // Claim this job before spending provider quota: if the
-                    // claim fails, another attempt/worker owns it (or the
-                    // content changed) â€” never moderate the same product twice.
                     {
                         const auto claimRows = db->execSqlSync(
                             "UPDATE products SET moderation_claimed_at=NOW(), moderation_claim_token=gen_random_uuid() "
@@ -461,9 +391,6 @@ void scheduleProductVisualModeration(const std::string& id,
                         "AND COALESCE(p.description,'')=$3 AND COALESCE(p.category,'')=$4",
                         id, expectedTitle, expectedDescription, expectedCategory);
                     if (rows.empty()) { releaseClaim(); return; }
-
-                    // Text classification also runs off the request path. The specialized
-                    // safeguard model returns only a policy verdict; it does not rewrite copy.
                     const auto textResult = vision->moderate(
                         expectedTitle, expectedCategory, expectedDescription, "ar", 6L);
                     if (textResult.providerFailed) {
@@ -504,12 +431,6 @@ void scheduleProductVisualModeration(const std::string& id,
                             if (base.rfind("https://", 0) == 0 || base.rfind("http://", 0) == 0) {
                                 url = base + url;
                             } else {
-                                // No resolvable public base: a vision provider
-                                // cannot fetch a local /uploads path, so this
-                                // URL can never be inspected. Fail closed
-                                // (invalidUrl) instead of silently dropping it
-                                // and publishing uninspected images on a
-                                // text-only verdict.
                                 invalidUrl = true;
                                 return;
                             }
@@ -530,13 +451,8 @@ void scheduleProductVisualModeration(const std::string& id,
                             appendPublicUrl(rawUrl);
                         }
                     }
-                    // With no inspectable media (or none at all), a successful
-                    // text verdict is enough. A truly invalid URL still blocks.
                     if (invalidUrl || imageUrls.size() > 14 || imageDigest.empty()) {
                         if (attempt >= 3) {
-                            // Terminal: an invalid/oversized media set will never
-                            // pass by retrying; reject instead of being
-                            // re-queued by the recovery sweep forever.
                             try {
                                 const auto rejected = db->execSqlSync(
                                     "UPDATE products SET is_visible=false,moderation_status='rejected',moderation_claimed_at=NULL,moderation_claim_token=NULL "
@@ -573,16 +489,8 @@ void scheduleProductVisualModeration(const std::string& id,
                         allSafe = allSafe && result.isSafe;
                         if (!result.isSafe && unsafeReason.empty())
                             unsafeReason = result.reason.empty() ? "visual_content_policy_violation" : result.reason;
-                        // First unsafe batch decides the verdict: remaining
-                        // batches would only burn provider quota and latency.
                         if (!allSafe) break;
                     }
-
-                    // reels_uri is published media too and was previously
-                    // never inspected: moderate the actual video (local
-                    // paths and allowed https URLs are handled inside
-                    // AiService) before approval. Provider failure leaves
-                    // the product pending for the recovery sweep.
                     if (allSafe && !rows.empty() && !rows[0]["reels_uri"].isNull()) {
                         const std::string reelsUri = rows[0]["reels_uri"].as<std::string>();
                         if (!reelsUri.empty()) {
@@ -590,9 +498,6 @@ void scheduleProductVisualModeration(const std::string& id,
                                 reelsUri, expectedTitle, expectedCategory, expectedDescription, "ar", 60L);
                             if (videoResult.providerFailed) {
                                 if (videoResult.reason == "video_too_large_for_moderation") {
-                                    // Oversized video cannot be inspected
-                                    // inline: fail closed terminally rather
-                                    // than publishing uninspected media.
                                     allSafe = false;
                                     unsafeReason = videoResult.reason;
                                 } else {
@@ -622,8 +527,6 @@ void scheduleProductVisualModeration(const std::string& id,
                     const auto changed = db->execSqlSync(
                         updateSql, id, expectedTitle, expectedDescription, expectedCategory, imageDigest, claimToken);
                     if (changed.empty()) {
-                        // The content changed during moderation or an admin made
-                        // a decision. Do not overwrite the newer state.
                         return;
                     }
                     invalidateProductModerationCaches(id);
@@ -656,11 +559,6 @@ void scheduleProductVisualModeration(const std::string& id,
 }
 
 }
-// Recover a bounded batch of interrupted product moderation jobs. The
-// 2-minute age guard keeps the sweep from duplicating the initial in-memory
-// schedule (which finishes its retries within ~2 minutes); the scheduler
-// itself claims each job with a fencing token (migration 53), so recovery
-// only SELECTs candidates â€” the same shape as reel recovery.
 void ProductController::recoverPendingModeration() {
     if (!::utils::WorkerPools::analyticsPool().enqueue([] {
         try {
@@ -695,9 +593,6 @@ void ProductController::recoverPendingModeration() {
 }
 
 void ProductController::list(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // Fast path first: a feed page that is already in the in-process L1 map is
-    // answered straight from the I/O thread. Only a genuine cache miss pays
-    // for a worker-pool slot.
     ::utils::serveFastOrOffload(
         [req]() -> std::optional<HttpResponsePtr> { return fastListResponse(req); },
         [this, req](std::function<void(const HttpResponsePtr&)>&& inner) {
@@ -716,11 +611,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         r->setStatusCode(k400BadRequest); cb(r); return;
     }
     const int limit = q.limit;
-    // Banned-owner gate: ownView drops every public visibility condition
-    // (approved/visible/not-banned-merchant). A banned merchant must not
-    // keep the privileged view — degrade to the public conditions instead
-    // of serving pending/rejected rows. callerActive fail-closed also
-    // covers a deleted/unknown viewer row.
     if (q.ownView && !::utils::callerActive(q.viewerUid)) {
         q.ownView = false;
         q.viewerUid.clear();
@@ -735,32 +625,22 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     const std::string& cursorId = q.cursorId;
     const int fetchLimit = std::min(limit + 1, 101);
     const std::string cacheKey = listCacheKey(q);
-    // Re-check L1 inside the worker: another thread may have filled it while
-    // this request was queued.
     if (auto cached = ::utils::LruCache::instance().getShared(cacheKey)) {
         cb(listResponseFromCache(*cached, "HIT", ownView));
         return;
     }
     std::string redisVal;
     if (::utils::RedisCache::instance().get(cacheKey, redisVal)) {
-        // Build the response before moving the value into the L1 map: the
-        // value is tens of kilobytes and the const-ref overload of put()
-        // copies it.
         auto resp = listResponseFromCache(redisVal, "HIT-REDIS", ownView);
         ::utils::LruCache::instance().put(cacheKey, std::move(redisVal), 10);
         cb(resp);
         return;
     }
-    // Coalesce identical concurrent work. Two hundred users opening the app
-    // at the same time all ask for the same feed page; without this the
-    // backend runs two hundred identical queries and holds two hundred
-    // identical payloads in memory at the same time. With it, one query
-    // runs and the other 199 requests are answered from that single result.
     auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
     auto isLeader = std::make_shared<std::atomic<bool>>(false);
     auto sink = [cbHolder, ownView, isLeader](const std::string& payload, bool ok) {
         if (isLeader->load(std::memory_order_acquire))
-            return;  // the leader answers by itself
+            return;
         HttpResponsePtr resp;
         if (ok && !payload.empty()) {
             resp = listResponseFromCache(payload, "HIT-COALESCED", ownView);
@@ -776,8 +656,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
             (*cbHolder)(::utils::makeError("internal", k500InternalServerError));
             return;
         }
-        // The flight had already finished: serve its result instead of
-        // starting a second query.
         auto resp = listResponseFromCache(joined.payload, "HIT-COALESCED", ownView);
         (*cbHolder)(resp);
         return;
@@ -789,7 +667,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         return;
     }
     if (joined.role == ::utils::Coalescer::Role::Follower) {
-        // The leader publishes the result through the sink.
         return;
     }
     isLeader->store(true, std::memory_order_release);
@@ -824,8 +701,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         }
         const std::string cols = "SELECT id,title,description,category,quantity,price,currency,logo_uri,images_uris,COALESCE(images_uris_json,'[]'::jsonb) AS images_uris_json,reels_uri,merchant_id,merchant_name,merchant_phone,likes,rating,date_added,latitude,longitude,address,commercial_zone,facebook_link,instagram_link,whatsapp_number,barcode_value,barcode_image_uri,barcode_type,created_at,COALESCE(is_visible,true) AS is_visible,COALESCE(moderation_status,'approved') AS moderation_status ";
         const std::string boundary = hasCursor ? " AND (date_added < $1 OR (date_added = $1 AND id < $2))" : "";
-        // LIMIT is a bound parameter (stable SQL text); its placeholder index
-        // follows the condition args (argBase = 3 with cursor, else 1).
         const long long fetchLimitParam = static_cast<long long>(fetchLimit);
         auto execWithArgs = [&](const std::string& fullCond, const std::vector<std::string>& a) {
             const std::string tail = boundary + " ORDER BY date_added DESC,id DESC LIMIT $" +
@@ -849,26 +724,16 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 std::vector<std::string> likeArgs;
                 if (!merchantId.empty()) { likeCond += " AND merchant_id=$" + std::to_string(likeArgs.size() + argBase); likeArgs.push_back(merchantId); }
                 if (!category.empty()) { likeCond += " AND category=$" + std::to_string(likeArgs.size() + argBase); likeArgs.push_back(category); }
-                // Same normalized query as the cache key/FTS branch, otherwise
-                // " a" and "a" share a cache entry but return different rows.
                 const std::string pat = "%" + escapeLike(trimAscii(search)) + "%";
                 const std::string ph = std::to_string(likeArgs.size() + argBase);
                 likeCond += " AND (title ILIKE $" + ph + " ESCAPE '!' OR description ILIKE $" + ph + " ESCAPE '!')"; 
                 likeArgs.push_back(pat);
                 res = execWithArgs(likeCond, likeArgs);
             } catch (const std::exception& e) {
-                // Propagate: swallowing here turned a DB failure into a
-                // successful-looking empty page (and cached it).
                 LOG_ERROR << "Product list FTS fallback failed: " << e.what();
                 throw;
             }
         }
-        // The page is written straight into the output buffer. The old code
-        // copied every column of every row into a jsoncpp tree (about 4500
-        // nodes for a 50 item page, each with its own string copy) and then
-        // serialised that tree a second time with a tree writer. Writing
-        // from the row directly removes the tree and roughly an order of
-        // magnitude of CPU per feed page.
         const std::size_t rowCount = std::min<std::size_t>(res.size(), static_cast<std::size_t>(limit));
         std::string body;
         body.reserve(rowCount * 900 + 64);
@@ -884,9 +749,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 j.strField("id", row, "id");
                 j.strField("title", row, "title");
                 {
-                    // Write directly from the database-owned string view.
-                    // Avoid a per-row description copy plus a second substring
-                    // allocation when building the hot public feed response.
                     const bool descTruncated =
                         j.strFieldTruncated("description", row, "description", kFeedDescriptionBytes);
                     j.boolField("description_truncated", descTruncated);
@@ -897,8 +759,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 j.intField("quantity", row, "quantity", 0);
                 j.strField("logo_uri", row, "logo_uri");
                 j.strField("images_uris", row, "images_uris");
-                // The detail endpoint already exposes this array; the feed used
-                // to omit it, so JSON-based clients rendered items without images.
                 j.rawJsonField("images_uris_json", row, "images_uris_json", "[]");
                 j.strField("reels_uri", row, "reels_uri");
                 j.strField("merchant_id", row, "merchant_id");
@@ -918,9 +778,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 j.strField("barcode_type", row, "barcode_type");
                 j.optI64Field("date_added", row, "date_added");
                 j.optStrField("created_at", row, "created_at");
-                // The public query is already restricted to approved/visible
-                // products; emit the state for every response so Android can
-                // validate the local cache instead of assuming missing means approved.
                 j.strField("moderation_status", row, "moderation_status", "approved");
                 bool productVisible = true;
     try { productVisible = row["is_visible"].as<bool>(); } catch (...) {}
@@ -942,22 +799,13 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 nextCursor.clear();
             }
         }
-        // The response body is the page itself, so it is moved into the
-        // response instead of being copied out of the cache value. The cache
-        // value keeps its own copy for the shared tier and the in-process
-        // tier, so the body is copied exactly once here.
         std::string cacheVal = packListCache(nextCursor, hasMore, emitted, body);
         auto resp = HttpResponse::newHttpResponse();
         resp->setBody(std::move(body));
         ::utils::markJson(resp);
         applyListHeaders(resp, nextCursor, hasMore ? "true" : "false", std::to_string(emitted),
                           "MISS", ownView);
-        // Wake up the followers that parked on this flight with the very
-        // same payload.
         flight.publish(cacheVal);
-        // Publish to the shared tier first (it needs an intact copy), then move
-        // the payload into the in-process tier so the feed body - by far the
-        // largest object the process handles - is not copied a second time.
         ::utils::RedisCache::instance().set(cacheKey, cacheVal, 10);
         ::utils::LruCache::instance().put(cacheKey, std::move(cacheVal), 10);
         (*cbHolder)(resp);
@@ -968,8 +816,6 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     }
 }
 void ProductController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // H-2 order: Governor ticket at handler entry, then (in the worker)
-    // Content-Length pre-check, bearerUid, and only then body parse.
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
     if (!admission.admitted()) {
         auto r = ::utils::makeError("overloaded", k503ServiceUnavailable);
@@ -989,13 +835,8 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
-    // Per-user creation budget: each create schedules provider moderation
-    // (text + image calls), so unbounded loops burn provider quota.
     {
         long long hits = 0;
-        // Fail closed on a Redis outage: fall back to the bounded in-process
-        // counter instead of silently disabling the budget (each create
-        // schedules paid provider moderation).
         const bool counted = ::utils::RedisCache::instance().incrWithTtl("product:create:" + uid, 3600, hits)
                           || ::utils::RedisCache::instance().incrLocalWithTtl("product:create:" + uid, 3600, hits);
         if (!counted || hits > 20) {
@@ -1075,8 +916,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
     if ((*j).isMember("longitude") && (!std::isfinite(longitude) || longitude < -180.0 || longitude > 180.0)) { auto r = ::utils::jsonError("invalid longitude"); r->setStatusCode(k400BadRequest); cb(r); return; }
     if (!std::isfinite(latitude)) latitude = 0.0;
     if (!std::isfinite(longitude)) longitude = 0.0;
-    // Declared outside the try so the catch can roll back and so the commit
-    // callback (which now owns the response) shares one exactly-once guard.
     std::shared_ptr<drogon::orm::Transaction> trx;
     auto commitResponded = std::make_shared<std::atomic<bool>>(false);
     try {
@@ -1089,9 +928,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
         const std::string merchantPhone = chk[0]["phone"].isNull() ? "" : chk[0]["phone"].as<std::string>();
         const std::string dbMerchantName = chk[0]["name"].isNull() ? "" : chk[0]["name"].as<std::string>();
         if (!dbMerchantName.empty()) merchant_name = dbMerchantName;
-        // Moderation is queued after the row is committed. Never hold the create
-        // request open for a provider call; all public products stay hidden until
-        // async text (and, when present, image) checks have completed.
         const bool isVisible = false;
         const std::string moderationStatus = "pending";
         const bool scheduleVisionScan = true;
@@ -1105,7 +941,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
                         whatsapp_number, barcode_value, barcode_image_uri, barcode_type, visibleStr, moderationStatus);
         if (ins.empty()) { trx->rollback(); auto r = ::utils::jsonError("product_exists"); r->setStatusCode(k409Conflict); cb(r); return; }
         {
-            // One batched statement pair instead of two per media URL.
             std::vector<std::string> mediaUrls;
             mediaUrls.reserve(imageList.size() + 3);
             if (!logo_uri.empty()) mediaUrls.push_back(logo_uri);
@@ -1114,9 +949,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
             for (const auto& u : imageList) mediaUrls.push_back(u);
             ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Product, uid, "products", id, mediaUrls);
         }
-        // Defer the response until PostgreSQL confirms the commit: answering
-        // success before the async commit lands told clients a product was
-        // created even when the insert was lost.
         trx->setCommitCallback([id, cb, commitResponded, moderationStatus, isVisible, imageList, scheduleVisionScan, title, description, category](bool ok) mutable {
             if (!ok) {
                 LOG_ERROR << "product create commit FAILED, product " << id << " was NOT saved";
@@ -1127,8 +959,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
             }
             ::utils::LruCache::instance().del("product:" + id);
             ::utils::RedisCache::instance().del("product:" + id);
-            // No version bump on create: the product is invisible until
-            // moderation approval bumps the version (see approve path).
             ::utils::JsonBuilder out;
             out.beginObj().strField("id", id).strField("message", "created")
                .strField("moderation_status", moderationStatus).boolField("is_visible", isVisible)
@@ -1217,9 +1047,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
     try { rowStatus = row["moderation_status"].as<std::string>(); } catch (...) {}
         bool merchantBanned = false;
     try { merchantBanned = row["merchant_banned"].as<bool>(); } catch (...) { try { merchantBanned = row["merchant_banned"].as<std::string>()=="t"; } catch (...) {} }
-        // Owner preview is a privileged read (pending/rejected content):
-        // a banned owner loses it (public content stays readable, exactly
-        // like an anonymous caller). callerActive runs on this worker thread.
         const bool ownerView = hasAuth && !row["merchant_id"].isNull() && row["merchant_id"].as<std::string>() == viewerUid &&
                                ::utils::callerActive(viewerUid);
         if (!ownerView && !(rowVisible && rowStatus == "approved" && !merchantBanned)) {
@@ -1227,8 +1054,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
             ::utils::RedisCache::instance().set(publicKey, "__404__", 5);
             auto r = ::utils::jsonError("not found"); r->setStatusCode(k404NotFound); cb(r); return;
         }
-        // Streaming build (no value tree): same fields/order/semantics
-        // as the old p[...] assignments, written straight into the body.
         ::utils::JsonBuilder bp;
         bp.beginObj();
         bp.strField("id", row["id"].as<std::string>());
@@ -1246,7 +1071,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
                 if (!row["images_uris_json"].isNull()) {
                     const std::string raw = row["images_uris_json"].as<std::string>();
                     if (!raw.empty() && raw != "[]") {
-                        // JsonIn (simdjson) parse: same string elements.
                         if (const auto doc = ::utils::JsonIn::parse(raw); doc && doc->isArray()) {
                             for (const auto& el : *doc) {
                                 if (el.isString()) collected.emplace_back(el.asStringSafe());
@@ -1291,9 +1115,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
     try { if (!row["rating"].isNull()) bp.numField("rating", row["rating"].as<double>()); else bp.numField("rating", 0.0); } catch (...) { bp.numField("rating", 0.0); }
     try { if (!row["date_added"].isNull()) bp.intField("date_added", row["date_added"].as<long long>()); } catch (...) {}
     try { if (!row["created_at"].isNull()) bp.strField("created_at", row["created_at"].as<std::string>()); } catch (...) {}
-        // Hidden products have already been rejected above for non-owners.
-        // Returning explicit state prevents stale/default Android DTO values
-        // from being mistaken for an approval decision.
         bp.strField("moderation_status", rowStatus);
         bp.boolField("is_visible", rowVisible);
         bp.endObj();
@@ -1307,9 +1128,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
             ::utils::LruCache::instance().put(publicKey, body, 60);
             ::utils::RedisCache::instance().set(publicKey, body, 60);
         } else {
-            // The owner view exposes moderation_state and may contain a product
-            // that is not approved yet. It must never reach a shared cache
-            // (nginx proxy_cache, a CDN or the device HTTP cache).
             resp->addHeader("Cache-Control", "private, no-store");
             resp->addHeader("X-Cache-Private", "1");
         }
@@ -1319,8 +1137,6 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
     }
 }
 void ProductController::update(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
-    // H-2 order: Governor ticket at handler entry, then (in the worker)
-    // Content-Length pre-check, bearerUid, and only then body parse.
     ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
     if (!admission.admitted()) {
         auto r = ::utils::makeError("overloaded", k503ServiceUnavailable);
@@ -1342,8 +1158,6 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     {
-        // Content-changing updates re-schedule paid vision moderation;
-        // cap them like creates (60/h is far above legitimate editing).
         long long hits = 0;
         const bool counted = ::utils::RedisCache::instance().incrWithTtl("product:update:" + uid, 3600, hits)
                           || ::utils::RedisCache::instance().incrLocalWithTtl("product:update:" + uid, 3600, hits);
@@ -1357,11 +1171,6 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        // One transaction for the whole update: the merged-content snapshot
-        // below is read inside it, so a concurrent edit cannot slip between
-        // the snapshot and the UPDATE (which made moderation judge stale
-        // content and burn a claim cycle). Validation-only early returns
-        // before any write commit an empty transaction -- harmless.
         trx = db->newTransaction();
         if (!trx) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto commitResponded = std::make_shared<std::atomic<bool>>(false);
@@ -1407,9 +1216,6 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 if (reelsV.empty()) reelsV = trimAscii((*j).get("reelsUri","").asString());
                 if (!singleMediaUrlOk(reelsV, true)) { auto r = ::utils::jsonError("invalid reels_uri"); r->setStatusCode(k400BadRequest); cb(r); return; }
             }
-            // Non-moderation metadata fields (create-parity validation).
-            // These deliberately do NOT set contentChanged: changing an
-            // address/social link must not hide the product for re-moderation.
             std::string currencyV;
             const bool hasCurrency = (*j).isMember("currency");
             if (hasCurrency) {
@@ -1509,26 +1315,15 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 for (const auto& u : imageList) mediaToAttach.push_back(u);
             }
             contentChanged = !title.empty() || hasDesc || !category.empty() || hasLogo || hasBarcodeImg || hasReels || hasImg;
-            // Moderation must judge the FINAL merged product, not the subset
-            // present in the request. A title-only edit used to be moderated
-            // with an empty description and category, and an image-only edit
-            // was checked with empty text - so the content that was approved
-            // was not the content that ended up stored.
             {
                 auto cur = trx->execSqlSync(
                     "SELECT title,COALESCE(description,'') AS description,COALESCE(category,'') AS category,"
                     "(NULLIF(logo_uri,'') IS NOT NULL AND logo_uri<>'default_logo') AS has_logo_media,"
                     "(CASE WHEN jsonb_typeof(images_uris_json)='array' THEN (jsonb_array_length(images_uris_json)>0 OR COALESCE(images_uris,'')<>'') ELSE COALESCE(images_uris,'')<>'' END) AS has_gallery_media,"
                     "COALESCE(is_visible,false) AS is_visible,COALESCE(moderation_status,'pending') AS moderation_status "
-                    // FOR UPDATE: the snapshot must actually lock the row —
-                    // a plain SELECT in READ COMMITTED lets a concurrent
-                    // edit commit between this read and the UPDATE below,
-                    // so moderation would judge (and approve) stale content.
                     "FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false FOR UPDATE",
                     id, uid);
                 if (cur.empty()) {
-                    // Uniform 404 for missing and other users' products (no
-                    // existence oracle; ids are unguessable but keep it uniform).
                     auto r = ::utils::jsonError("not found");
                     r->setStatusCode(k404NotFound);
                     cb(r);
@@ -1545,29 +1340,17 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                     : cur[0]["has_gallery_media"].as<bool>();
                 const bool visualContextChanged =
                     !title.empty() || hasDesc || !category.empty() || hasLogo || hasImg;
-                // Text/category edits change the context that vision moderation
-                // evaluates, so image-bearing products must be checked again.
                 visionReviewRequested = (finalHasLogo || finalHasGallery) &&
                     visualContextChanged;
             }
         }
-        // Save edits immediately, but keep the public listing hidden until the
-        // independent moderation job has checked the final merged content.
         const bool modPending = contentChanged || visionReviewRequested;
         const bool scheduleAsyncModeration = modPending;
         if (scheduleAsyncModeration) scheduleVisionScan = true;
         if (sets.size() > 20) {
-            // Reject before touching the database: the moderation state used
-            // to be flipped BEFORE this check, so an over-sized edit left the
-            // product hidden from the public feed even though the edit itself
-            // had been refused.
             auto r = ::utils::jsonError("too many fields"); r->setStatusCode(k400BadRequest); cb(r); return;
         }
         {
-            // The field update and the moderation-state update must succeed or
-            // fail together. They used to be two independent auto-commit
-            // statements, so a failure in between could hide a product that
-            // still carried the old content.
     try {
                 if (sets.empty()) {
                     auto chk = trx->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
@@ -1638,17 +1421,12 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                     auto r=::utils::jsonError("not found"); r->setStatusCode(k404NotFound); cb(r); return;
                 }
                 if (!mediaToAttach.empty()) {
-                    // One batched statement pair instead of two per media URL.
                     ::utils::MediaCleanup::attachUrls(trx, ::utils::AssetKind::Product, uid, "products", id, mediaToAttach);
                 }
                 }
                 if (scheduleAsyncModeration) {
                     trx->execSqlSync("UPDATE products SET is_visible=false, moderation_status='pending', moderation_claimed_at=NULL, moderation_claim_token=NULL WHERE id=$1 AND merchant_id=$2 AND is_deleted=false", id, uid);
                 }
-                // Defer the response until PostgreSQL confirms the commit
-                // (same pattern as create): answering first reported
-                // "updated" for edits the commit then rejected, and already
-                // invalidated caches / scheduled moderation for them.
                 trx->setCommitCallback([id, cb, commitResponded, scheduleAsyncModeration, scheduleVisionScan, modTitle, modDesc, modCategory](bool ok) mutable {
                     if (!commitResponded->exchange(true)) {
                         if (!ok) {
@@ -1670,7 +1448,7 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                         cb(::utils::jsonResponse(std::move(out)));
                     }
                 });
-                trx.reset();  // commit
+                trx.reset();
                 return;
             } catch (const std::exception& e) {
                 if (trx) { try { trx->rollback(); } catch (...) {} }
@@ -1680,8 +1458,6 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                 return;
             }
         }
-        // Success is reported from the commit callback above; reaching this
-        // point without it means an exception path already responded.
     } catch (const std::exception& e) {
         if (trx) { try { trx->rollback(); } catch (...) {} }
         LOG_ERROR << "Product update error: " << e.what();
@@ -1707,9 +1483,6 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
         auto chk = db->execSqlSync("SELECT merchant_id FROM products WHERE id=$1 AND is_deleted=false", id);
         if (chk.empty()) { auto r = ::utils::jsonError("not found"); r->setStatusCode(k404NotFound); cb(r); return; }
         if (chk[0]["merchant_id"].as<std::string>() != uid) { auto r = ::utils::jsonError("not found"); r->setStatusCode(k404NotFound); cb(r); return; }
-        // The row and its media bookkeeping must succeed or fail together:
-        // marking media first and then failing the UPDATE scheduled a purge
-        // for a still-live product.
         auto trx = db->newTransaction();
         if (!trx) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         try {
@@ -1719,9 +1492,6 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
             try { trx->rollback(); } catch (...) {}
             throw;
         }
-        // Defer the response/caches until the commit is confirmed (create
-        // pattern): reset() commits asynchronously, so answering here
-        // reported "deleted" even when PostgreSQL rejected the commit.
         trx->setCommitCallback([id, cb, commitResponded](bool ok) mutable {
             if (!commitResponded->exchange(true)) {
                 if (!ok) {
@@ -1737,7 +1507,7 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
                 cb(::utils::jsonResponse(std::move(out)));
             }
         });
-        trx.reset();  // commit
+        trx.reset();
     } catch (const std::exception& e) {
         LOG_ERROR << "Product delete error: " << e.what();
         auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError);

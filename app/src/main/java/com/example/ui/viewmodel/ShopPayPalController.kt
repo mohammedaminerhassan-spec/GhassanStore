@@ -77,18 +77,12 @@ class ShopPayPalController(
     fun capturePayPalOrder(onSuccess: () -> Unit, onError: (String) -> Unit) {
         val orderId = pendingPayPalOrderId
         if (orderId.isBlank()) { onError("لا يوجد طلب دفع معلق"); return }
-        // Single-flight (mirrors create): intent re-delivery on rotation /
-        // process restore used to fire concurrent captures of the same order.
         if (_isCapturingOrder.value) return
         _isCapturingOrder.value = true
         scope.launch {
             try {
                 when (val result = payPalRepository.captureOrder(orderId)) {
                     is Result.Success -> {
-                        // Pending is cleared only AFTER the status check
-                        // confirms (see checkSubscriptionStatus): if the
-                        // status call fails, the pending order stays so the
-                        // deep-link capture can be retried.
                         checkSubscriptionStatus(onSuccess, onError)
                     }
                     is Result.Error -> onError("تعذر تأكيد الدفع")
@@ -108,10 +102,6 @@ class ShopPayPalController(
                     secureStorage.putBoolean(StorageKeys.IS_PREMIUM, sub.active)
                     secureStorage.putString(StorageKeys.SUBSCRIPTION_PLAN, sub.planId)
                     if (sub.active) secureStorage.putLong(StorageKeys.PREMIUM_SINCE, System.currentTimeMillis())
-                    // Confirm-then-clear: only drop the pending order once the
-                    // server confirms an ACTIVE subscription (a failed or
-                    // still-inactive status keeps it retryable via the
-                    // deep-link capture path).
                     if (sub.active) {
                         pendingPayPalOrderId = ""
                         pendingPlanId = ""
@@ -121,9 +111,6 @@ class ShopPayPalController(
                     onSuccess?.invoke()
                 }
                 is Result.Error -> {
-                    // Surface the failure instead of silently swallowing it:
-                    // capturePayPalOrder's caller needs to know the payment
-                    // could not be confirmed (pending order is kept).
                     onError?.invoke("تعذر تأكيد حالة الاشتراك")
                 }
             }
@@ -131,10 +118,6 @@ class ShopPayPalController(
     }
     fun deepLinkCapturePayPal(orderId: String) {
         if (orderId.isBlank()) return
-        // A deep link is just an ACTION_VIEW intent: any app on the device can
-        // send it. Only capture the order this device actually started; never
-        // adopt an order id supplied from outside (that would let a third party
-        // force a capture of an arbitrary PayPal order).
         val pending = pendingPayPalOrderId.ifBlank {
             secureStorage.getString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "") ?: ""
         }

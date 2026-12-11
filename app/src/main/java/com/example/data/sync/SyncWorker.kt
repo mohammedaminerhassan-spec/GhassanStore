@@ -17,8 +17,6 @@ class SyncWorker @AssistedInject constructor(
     private val shopDao: com.example.data.database.ShopDao
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        // G-24: every leg independent — one feed's failure must not starve
-        // the others, and any leg's failure drives the retry decision.
         var allOk = true
         if (isSignedIn()) {
             if (!runLeg("flushPendingPushToken") { flushPendingPushToken(); true }) allOk = false
@@ -26,7 +24,6 @@ class SyncWorker @AssistedInject constructor(
         val syncType = inputData.getString("sync_type") ?: "full"
         if (isSignedIn()) {
             if (!runLeg("flushOfflineQueue") { shopRepository.flushOfflineQueue() }) allOk = false
-            // G-04: orders + chat outbox + comments/deletes flush here too.
             if (!runLeg("flushPendingOrders") { shopRepository.flushPendingOrders() >= 0 }) allOk = false
             if (!runLeg("flushAllPendingMessages") { shopRepository.flushAllPendingMessages() >= 0 }) allOk = false
             if (!runLeg("flushPendingComments") { shopRepository.flushPendingComments() >= 0 }) allOk = false
@@ -50,7 +47,6 @@ class SyncWorker @AssistedInject constructor(
             }
         }
         try { com.example.data.media.MediaStorage.trimAgedCache(applicationContext) } catch (_: Exception) {}
-        // G-40: bounded local caches (retention runs even signed-out).
         try { shopDao.trimAllCaches() } catch (_: Exception) {}
         return if (allOk) {
             Result.success()
@@ -73,8 +69,6 @@ class SyncWorker @AssistedInject constructor(
     }
 
     private suspend fun flushPendingPushToken() {
-        // M-22: only with a live session (memory token counts — a keystore
-        // put failure during rotation must not look logged-out).
         if (!isSignedIn()) return
         try {
             val pending = try {
@@ -92,8 +86,6 @@ class SyncWorker @AssistedInject constructor(
                 try { secureStorage.remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
                 return
             }
-            // Only a transport failure retries the fallback endpoint; an HTTP
-            // rejection (401/4xx) must not re-register every 15 minutes.
             if (resp == null) {
                 val fallbackOk = try {
                     com.example.data.calls.CallRepository.registerPushToken(pending)

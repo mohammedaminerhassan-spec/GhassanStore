@@ -20,26 +20,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.pow
-
-/** A geographic point for [LightMapView] (replaces osmdroid's GeoPoint). */
 data class LatLng(val latitude: Double, val longitude: Double)
-
-/**
- * Dependency-free illustrated map used for chat/product location display and
- * picking. This replaces the osmdroid MapView: that library fetched tiles
- * from tile.openstreetmap.org, which answered 403 "Access blocked" for this
- * app (tile-usage policy), so location bubbles rendered the 403 HTML page
- * as a tile image. It also pulled a whole map SDK (tile cache, filesystem
- * config, lifecycle plumbing) into the APK for three simple surfaces.
- *
- * Instead this draws a deterministic street grid that pans with the center
- * (world-space grid, so moving the center moves the streets like a real
- * map), projects markers/my-location with a simple equirectangular
- * projection, and reports taps back as coordinates. No network, no tiles,
- * no cache: it cannot be blocked and works offline. For turn-by-turn
- * navigation users tap through to their external maps app from the
- * surrounding UI (address text / product actions), as before.
- */
 @Composable
 fun LightMapView(
     center: LatLng,
@@ -52,8 +33,6 @@ fun LightMapView(
     modifier: Modifier = Modifier
 ) {
     val scheme = MaterialTheme.colorScheme
-    // Hoisted palette: derived colors are remembered per scheme instead of
-    // being recomputed on every recomposition.
     val (bg, blockColor, roadMinor, roadMajor) = remember(scheme) {
         listOf(
             scheme.surfaceVariant,
@@ -68,8 +47,6 @@ fun LightMapView(
     val interactive = enabled && onTap != null
     val seed = remember(recenterKey) { recenterKey?.hashCode() ?: 0 }
     Box(
-        // Gesture key is `interactive` ONLY: center/zoom changes no longer
-        // restart the gesture detector (they are read via updated states).
         modifier = modifier.pointerInput(interactive) {
             if (interactive) {
                 detectTapGestures { offset ->
@@ -91,8 +68,6 @@ fun LightMapView(
             drawRect(bg)
             val spacing = 56.dp.toPx()
             val inset = 3.dp.toPx()
-            // World-space grid origin: streets stay glued to the earth while
-            // the center moves, exactly like a tiled map.
             val worldX = center.longitude * pxPerDeg * cosLat
             val worldY = -center.latitude * pxPerDeg
             fun mod(v: Double, m: Double): Double {
@@ -165,7 +140,6 @@ fun LightMapView(
 
 private fun DrawScope.drawPin(at: Offset) {
     val purple = Color(0xFF7C3AED)
-    // ground shadow
     drawOval(
         color = Color.Black.copy(alpha = 0.18f),
         topLeft = Offset(at.x - 8.dp.toPx(), at.y - 1.dp.toPx()),

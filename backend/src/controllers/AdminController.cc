@@ -11,7 +11,6 @@
 #include "../utils/JsonWrite.h"
 using namespace drogon;
 namespace {
-// Strict whole-string integer query param (std::stoi accepts "2abc" -> 2).
 bool parseIntParam(const HttpRequestPtr& req, const char* name, int fallback, int& out) {
     const std::string s = req->getParameter(name);
     if (s.empty()) { out = fallback; return true; }
@@ -21,9 +20,6 @@ bool parseIntParam(const HttpRequestPtr& req, const char* name, int fallback, in
     out = static_cast<int>(std::clamp(v, -2147483648LL, 2147483647LL));
     return true;
 }
-// Admin responses must never be stored by intermediaries (they carry user
-// emails/revenue): wrap the callback once per handler so EVERY response
-// (success and error alike) gets Cache-Control: no-store.
 void wrapAdminNoStore(std::function<void(const HttpResponsePtr&)>& cb) {
     auto orig = std::move(cb);
     cb = [orig](const HttpResponsePtr& r) mutable {
@@ -31,17 +27,12 @@ void wrapAdminNoStore(std::function<void(const HttpResponsePtr&)>& cb) {
         orig(r);
     };
 }
-// 401 when unauthenticated, 403 when authenticated but not an admin
-// (previously both were conflated into 401 "unauthorized").
 HttpResponsePtr adminAuthError(const HttpRequestPtr& req) {
     const std::string uid = ::utils::bearerUid(req);
     auto r = ::utils::jsonError(uid.empty() ? "unauthorized" : "forbidden");
     r->setStatusCode(uid.empty() ? k401Unauthorized : k403Forbidden);
     return r;
 }
-// Log-safe id rendering: audit lines interpolate actor/target ids, so any
-// byte outside [A-Za-z0-9_-] becomes '_' (log-injection proof) and the
-// result is capped.
 std::string logSafeId(const std::string& s) {
     std::string out;
     out.reserve(std::min<size_t>(s.size(), 64));
@@ -53,20 +44,10 @@ std::string logSafeId(const std::string& s) {
     }
     return out;
 }
-}  // namespace
+}
 std::string AdminController::checkAdmin(const HttpRequestPtr& req){
     std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) return "";
-    // 10s verdict cache: checkAdmin otherwise costs a DB round-trip on every
-    // admin request. Only definitive verdicts are cached (indeterminate
-    // parse/DB failures stay uncached and fail closed below). Promotion or
-    // ban changes take effect within the TTL (<=10s, not 60s: a demoted or
-    // newly-banned admin keeps NOES access for at most this window).
-    // RUNBOOK: there is no ban/demote endpoint in this backend. Banning or
-    // demoting via raw SQL (UPDATE merchants SET is_banned/is_admin ...) does
-    // NOT clear this in-process "admin:<uid>" verdict (the "gs_ban:<uid>" ban
-    // cache IS invalidated by invalidateBanCache callers): the admin verdict
-    // changes take effect within 10s, or immediately on process restart.
     if (auto c = ::utils::LruCache::instance().getShared("admin:" + uid)) {
         return *c == "1" ? uid : "";
     }
@@ -75,9 +56,6 @@ std::string AdminController::checkAdmin(const HttpRequestPtr& req){
         if (!db) return "";
         auto r = db->execSqlSync("SELECT is_admin, is_banned FROM merchants WHERE id=$1", uid);
         if (r.empty()) return "";
-        // Authorization booleans must be parsed strictly (string-first, see
-        // AuthGuard.h). A null or malformed ban state is not evidence that an
-        // account is safe to administer.
         auto parsePgBool = [](const drogon::orm::Field& field) -> int {
             bool known = false;
             const bool v = ::utils::parsePgBool(field, known);

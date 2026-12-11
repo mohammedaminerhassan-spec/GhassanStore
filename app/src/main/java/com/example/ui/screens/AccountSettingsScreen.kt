@@ -44,9 +44,6 @@ fun AccountSettingsScreen(
     var accountRetryKey by remember { mutableIntStateOf(0) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var deletePassword by remember { mutableStateOf("") }
-    // NOT saveable: a saveable flag re-fired deleteAccount() from
-    // LaunchedEffect after process death with the password already reset
-    // to "" — a destructive replay with wrong credentials.
     var isDeleting by remember { mutableStateOf(false) }
     LaunchedEffect(accountRetryKey) {
         accountLoading = true
@@ -61,8 +58,6 @@ fun AccountSettingsScreen(
         accountLoading = false
         if (accountInfo == null) accountLoadFailed = true
     }
-    // Provider is only claimed once the account actually loaded; defaulting
-    // to "email" mislabelled Google/Facebook users during load/failure.
     val provider = accountInfo?.authProvider
     val providerLabel = when (provider) {
         "google" -> Localization.getString("login_method_google", lang)
@@ -74,8 +69,6 @@ fun AccountSettingsScreen(
         if (!isDeleting) return@LaunchedEffect
         kotlinx.coroutines.delay(15_000)
         if (isDeleting) {
-            // Watchdog: never leave the delete button stuck in "deleting"
-            // if the VM never emits a result.
             isDeleting = false
             deletePassword = ""
             Toast.makeText(context, Localization.getString("delete_account_failed", lang), Toast.LENGTH_LONG).show()
@@ -268,10 +261,6 @@ fun AccountSettingsScreen(
                         color = LocalAppColors.current.onSurfaceMuted
                     )
                     Spacer(Modifier.height(12.dp))
-                    // Step-up: password accounts must re-enter their password.
-                    // Social-only accounts don't get the field at all (the
-                    // backend skips the check for them); showing an empty
-                    // password box to a Google user only confused them.
                     if (provider == "email" || provider == null) {
                         OutlinedTextField(
                             value = deletePassword,
@@ -295,8 +284,6 @@ fun AccountSettingsScreen(
                     onClick = {
                         showDeleteDialog = false
                         isDeleting = true
-                        // Direct call from the click handler (the password is
-                        // still in memory here); no effect-driven replay.
                         authViewModel.deleteAccount(deletePassword.ifBlank { null })
                     },
                     enabled = provider != "email" && provider != null || deletePassword.isNotBlank(),
@@ -319,8 +306,6 @@ fun AccountSettingsScreen(
         )
     }
     val accountDeleted by authViewModel.accountDeleted.collectAsStateWithLifecycle()
-    // (Deletion is invoked directly from the confirm button above — an
-    // effect keyed on the flag replayed it after process death.)
     LaunchedEffect(accountDeleted) {
         if (accountDeleted == true) {
             Toast.makeText(context, Localization.getString("account_deleted", lang), Toast.LENGTH_LONG).show()

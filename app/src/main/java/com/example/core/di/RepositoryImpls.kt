@@ -7,17 +7,10 @@ import com.example.core.domain.AppError
 import com.example.core.domain.AppErrorMapper
 import com.example.data.ai.dto.NotificationDto
 import kotlinx.coroutines.CancellationException
-// F-47/F-49 (§G deletions): Reel/Message/Merchant/Auth/PayPal pass-through
-// impls were deleted with their interfaces (0 remaining callers after VM
-// rewiring by shard I). NotificationRepositoryImpl survives because it
-// carries real HTTP-code → AppError mapping (F-44: single helper, used by
-// every method; F-39: CancellationException always rethrown).
 class NotificationRepositoryImpl(
     private val shopRepository: ShopRepository,
     private val aiApiService: AiApiService
 ) : NotificationRepositoryInterface {
-    // F-44: every call maps HTTP codes via AppErrorMapper (raw HTTP reason
-    // phrase deliberately dropped; UI keys off the code via AppErrorStrings).
     override suspend fun getNotifications(): Result<List<NotificationDto>> {
         return try {
             shopRepository.currentUser.value

@@ -1,12 +1,3 @@
--- 60_identity_add_store_info_fields.sql
---
--- Server-side merchant store info previously faked on-device (the mobile
--- app stored bio/response-time/payment as local SharedPreferences on the
--- merchant's own phone, so visitors never saw real values). Persist them
--- on merchants next to store_description/store_address (49); the backend
--- exposes them in the user payloads and accepts them via profile update.
--- Idempotent: ADD COLUMN IF NOT EXISTS.
-
 ALTER TABLE merchants
     ADD COLUMN IF NOT EXISTS store_response_time TEXT NOT NULL DEFAULT '',
     ADD COLUMN IF NOT EXISTS store_payment_info TEXT NOT NULL DEFAULT '';

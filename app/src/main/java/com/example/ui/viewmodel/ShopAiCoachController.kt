@@ -11,9 +11,6 @@ import com.example.ui.state.userErrorString
 class ShopAiCoachController(
     private val scope: CoroutineScope,
     private val getSalesCoachResponse: GetSalesCoachResponseUseCase,
-    // Language is resolved from SecureStorage at call time: the previous
-    // ShopViewModel-owned StateFlow was only written at init, so coach
-    // prompts stayed in the old language after a settings switch (P1-27).
     private val secureStorage: com.example.core.security.SecureStorage
 ) {
     private var moderateJob: Job? = null
@@ -21,13 +18,6 @@ class ShopAiCoachController(
         val code = secureStorage.getString(com.example.core.security.StorageKeys.LANG_CODE, AppLanguage.ARABIC.code)
         return (AppLanguage.entries.find { it.code == code } ?: AppLanguage.ARABIC).displayName
     }
-    /**
-     * Single moderation pipeline behind both public entry points. Returns
-     * the one sealed decision type; [inspectAndGenerateAd] adapts it to its
-     * legacy (Boolean, error, description) callback for its existing caller.
-     * Single-flight: a new inspection cancels the previous job (double-tap /
-     * re-publish used to run two moderations concurrently and race callbacks).
-     */
     private suspend fun moderate(
         title: String,
         category: String,

@@ -13,9 +13,6 @@
 #include <sstream>
 namespace services {
 namespace {
-// In-process fallback so the send limits never fail open. When Redis is
-// unreachable bumpCounter returns -1, which previously skipped both checks
-// entirely and turned a Redis outage into an unlimited outbound email blast.
 struct LocalCounter {
     long long count{0};
     std::chrono::steady_clock::time_point expires{};
@@ -26,19 +23,12 @@ std::unordered_map<std::string, LocalCounter> g_local;
 long long bumpLocal(const std::string& key, int windowSec) {
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lk(g_localMtx);
-    // FIX #4: sweep expired entries on every 64th call regardless of map size.
-    // The old guard (size > 20000) meant servers with < 20k users never evicted
-    // expired buckets, leaking RSS memory continuously.
     static std::size_t sweepTicks = 0;
     if ((++sweepTicks % 64U) == 0U) {
         for (auto it = g_local.begin(); it != g_local.end();) {
             it = (now > it->second.expires) ? g_local.erase(it) : std::next(it);
         }
     }
-    // Bound the fallback map: distinct-caller keys (attacker-chosen
-    // recipients) otherwise grow RSS until the periodic sweep, forever if
-    // entries keep being refreshed. New keys over the cap fail closed
-    // (sentinel over every limit); existing keys keep counting.
     constexpr std::size_t kMaxLocalCounters = 50000;
     if (g_local.find(key) == g_local.end() && g_local.size() >= kMaxLocalCounters) {
         for (auto it = g_local.begin(); it != g_local.end();) {
@@ -61,10 +51,6 @@ long long bumpCounter(const std::string& key, int windowSec, bool& fromRedis) {
     if (fromRedis) return n;
     return bumpLocal(key, windowSec);
 }
-// Undo one bumpCounter charge (provider 4xx: the send never happened, so the
-// attempt must not burn the recipient's/global budget). Redis tier uses a
-// best-effort read-modify-write decrement (no DECR API in RedisCache); the
-// re-armed TTL approximates the remaining window — acceptable for a limiter.
 void refundCounter(const std::string& key, int windowSec, bool fromRedis) {
     if (!fromRedis) {
         std::lock_guard<std::mutex> lk(g_localMtx);
@@ -79,9 +65,6 @@ void refundCounter(const std::string& key, int windowSec, bool fromRedis) {
     if (n <= 0) return;
     ::utils::RedisCache::instance().set(key, std::to_string(n - 1), windowSec);
 }
-// Strict-enough address validation for an outbound-only sender: exactly one
-// '@', bounded local part without dot edge cases, dotted domain with valid
-// labels and an alphabetic TLD of >=2 chars, no whitespace/control/brackets.
 bool isValidEmailAddress(const std::string& to) {
     if (to.size() < 3 || to.size() > 320) return false;
     const auto at = to.find('@');
@@ -130,13 +113,8 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
         if (!isValidEmailAddress(to)) return false;
         if (to.find_first_of("\r\n") != std::string::npos) return false;
         if (subject.find_first_of("\r\n") != std::string::npos) return false;
-        // Canonical lowercase key: case variants of the same address must
-        // share one hourly bucket instead of each getting a fresh budget.
         std::string toKey = to;
         for (char& c : toKey) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        // Breaker BEFORE consuming quota: counting first let anyone burn a
-        // victim's hourly budget (3) with attempts that never sent while
-        // the provider breaker was open.
         static ::utils::CircuitBreaker breaker(10, std::chrono::seconds(30));
         if (!breaker.allow()) return false;
         ::utils::CircuitBreaker::ProbeGuard probeGuard(breaker);
@@ -165,21 +143,14 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
             probeGuard.dismiss();
             return true;
         }
-        // 401/403 = bad API key/configuration: count toward the breaker so a
-        // broken credential fails fast instead of paying a provider RTT (and
-        // quota) on every send. Other 4xx are request-specific.
         if (resp.code == 0 || resp.code >= 500 || resp.code == 401 || resp.code == 403) {
             breaker.onFailure();
             probeGuard.dismiss();
         }
         if (resp.code >= 400 && resp.code < 500) {
-            // Provider rejected the send itself: refund both quota bumps so a
-            // malformed-address/provider-config error cannot burn budgets.
             refundCounter("email:to:" + toKey, 3600, recipientFromRedis);
             refundCounter("email:global", 60, globalFromRedis);
         }
-        // Do not log the recipient address or the provider's free-form reason:
-        // both can contain PII (and providers often echo the message).
         if (resp.code == 0) {
             LOG_WARN << "EmailService: transport failure err=" << resp.error.substr(0, 120);
         } else if (resp.code == 429) {

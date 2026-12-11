@@ -76,9 +76,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-// The chat used to hard-code a WhatsApp-like dark palette. Every colour now
-// comes from the app theme, so the screen follows light/dark mode and the
-// merchant's brand tokens like the rest of the app.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -105,10 +102,6 @@ fun ChatScreen(
     val chatError by chatViewModel.error.collectAsStateWithLifecycle()
     val chatSnackbar = remember { SnackbarHostState() }
     var textMessage by rememberSaveable { mutableStateOf("") }
-    // Screen-side send-failure recovery (cross-note I: ChatViewModel has no
-    // result/lastFailedText API yet): track the last text handed to the VM;
-    // when its send-failure error arrives, restore the draft and park a
-    // retryable failed bubble instead of losing the message.
     var pendingDraft by remember(conversationId) { mutableStateOf<String?>(null) }
     val failedSends = remember(conversationId) { mutableStateListOf<String>() }
     val uploadingFiles = remember(conversationId) { mutableStateListOf<String>() }
@@ -144,8 +137,6 @@ fun ChatScreen(
     }
     DisposableEffect(conversationId) {
         onDispose {
-            // Stop signalling "typing" before unsubscribing, otherwise the
-            // peer keeps seeing the typing indicator until their timeout.
             chatViewModel.sendTyping(conversationId, false)
             chatViewModel.leaveConversation(conversationId)
         }
@@ -162,15 +153,9 @@ fun ChatScreen(
     }
     var isRecording by remember { mutableStateOf(false) }
     var recorderDuration by remember { mutableIntStateOf(0) }
-    // Latch against the send→mic morph double-tap: clearing the text flips
-    // the button to Mic instantly, so a second tap meant as a double-send
-    // started a recording instead (700ms guard).
     var lastSendAtMs by remember { mutableLongStateOf(0L) }
     val emptyProductsFlow = remember { MutableStateFlow(emptyList<com.example.data.database.ProductEntity>()) }
     val allProductsState = productViewModel?.allProducts ?: emptyProductsFlow
-    // Collected only inside the picker sheet (below) — collecting the
-    // 300-product snapshot at the root recomposed the whole chat on every
-    // catalogue change.
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             isRecording = true
@@ -223,8 +208,6 @@ fun ChatScreen(
                 delay(1000)
                 recorderDuration++
                 if (recorderDuration >= 120) {
-                    // 120s cap: auto-send instead of letting recordings (and
-                    // battery/data) grow unbounded.
                     val file = voiceRecorder.stopRecording()
                     isRecording = false
                     if (file != null) {
@@ -296,7 +279,6 @@ fun ChatScreen(
             } else {
                 allProducts.filter { it.title.contains(productSearchQuery, ignoreCase = true) }
             }
-            // Own products first, then the rest of the catalogue.
             queried.filter { it.merchantId == myUserId } + queried.filter { it.merchantId != myUserId }
         }
         ModalBottomSheet(
@@ -556,18 +538,9 @@ fun ChatScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            // Typing is only claimed for the peer (never our
-                            // own echo). Presence is NOT claimed: the VM has
-                            // no presence state yet (cross-note I — wire
-                            // UserOnline/UserOffline into a flow and render
-                            // "متصل الآن" only from it).
                             val peerTyping = typingUserId != null &&
                                 typingUserId == otherUserId &&
                                 typingUserId != chatViewModel.currentUserId
-                            // Presence from the VM-wired conversations state
-                            // (UserOnline/UserOffline now update it); absent
-                            // entry (deep-link without a loaded list) claims
-                            // nothing.
                             val peerOnline = conversations.find { it.id == conversationId }?.otherUserOnline == true
                             if (peerTyping) {
                                 Text(
@@ -653,10 +626,6 @@ fun ChatScreen(
                     try { scrollState.animateScrollToItem(0) } catch (_: Exception) {}
                 }
             }
-            // History pagination: a single effect keyed on the boolean
-            // (recomputed from snapshot state), not a LaunchedEffect buried
-            // inside the loader item keyed on messages.size — the old form
-            // also fired when a new message arrived while reading history.
             LaunchedEffect(isHistoryReached) {
                 if (isHistoryReached) {
                     chatViewModel.loadOlderMessages(conversationId)
@@ -715,8 +684,6 @@ fun ChatScreen(
                         }
                         Spacer(modifier = Modifier.height(14.dp))
                         Text(
-                            // Transport is TLS (WSS) in transit; messages are
-                            // stored server-side, so do not claim E2E encryption.
                             "اتصال مشفر وآمن",
                             color = LocalAppColors.current.onSurface,
                             fontSize = 15.sp,
@@ -739,8 +706,6 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     reverseLayout = true
                 ) {
-                    // Local failed/uploading bubbles first: in reverseLayout
-                    // index 0 is the visual bottom (newest).
                     itemsIndexed(
                         failedSends,
                         key = { i, _ -> "failed_$i" }
@@ -841,8 +806,6 @@ fun ChatScreen(
                                             onFinished = { uploadingFiles.remove("رسالة صوتية") }
                                         )
                                     } else {
-                                        // Discard sub-second recordings with a
-                                        // notice instead of coercing them to 1s.
                                         try { file?.delete() } catch (_: Exception) {}
                                         android.widget.Toast.makeText(context, "التسجيل قصير جداً — تم تجاهله", android.widget.Toast.LENGTH_SHORT).show()
                                     }
@@ -1247,8 +1210,6 @@ private fun ChatVoiceBubble(
         ChatVoiceManager.observe(onActiveChanged)
         onDispose {
             ChatVoiceManager.unobserve(onActiveChanged)
-            // Shared singleton player: stop+reset, never release per-bubble
-            // (scrolling a note off-screen used to force a full re-prepare).
             ChatVoicePlayerHolder.stopIfPreparedFor(msg.id)
             abandonVoiceFocus()
             ChatVoiceManager.stopIfActive(msg.id)
@@ -1257,8 +1218,6 @@ private fun ChatVoiceBubble(
     LaunchedEffect(isPlaying) {
         val mp = ChatVoicePlayerHolder.acquire()
         if (!isPlaying) {
-            // Pause keeps position: resume continues where the user stopped
-            // (previously pause seeked to 0, destroying listen progress).
             if (ChatVoicePlayerHolder.preparedId == msg.id) {
                 runCatching { if (mp.isPlaying) mp.pause() }
             }
@@ -1277,9 +1236,6 @@ private fun ChatVoiceBubble(
                     if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
                         mp.setDataSource(context.applicationContext, uri)
                     } else if (msg.mediaUrl.startsWith("http")) {
-                        // Never leak the bearer token to a peer-controlled host: only
-                        // attach it when the URL points at our own API origin (public
-                        // presigned storage URLs do not need it).
                         val apiHost = runCatching { java.net.URI(com.example.BuildConfig.BASE_URL).host }.getOrNull()
                         val isApiHost = apiHost != null && uri.host.equals(apiHost, ignoreCase = true)
                         val token = if (isApiHost) try { com.example.core.security.TokenStore.getToken() } catch (_: Exception) { null } else null
@@ -1335,7 +1291,6 @@ private fun ChatVoiceBubble(
             delay(100)
         }
         if (!isPlaying && ChatVoicePlayerHolder.preparedId == msg.id) {
-            // Pause only — position retained for resume.
             runCatching { if (mp.isPlaying) mp.pause() }
             abandonVoiceFocus()
         }
@@ -1509,8 +1464,6 @@ private fun ChatFileBubble(
                     if (msg.mediaUrl.isNotBlank()) {
                         IconButton(onClick = {
                             try {
-                                // Peer-controlled URL: only ever open https/content,
-                                // never intent:/file:/tel: style schemes.
                                 val parsed = Uri.parse(msg.mediaUrl)
                                 if (parsed.scheme != "https" && parsed.scheme != "content") {
                                     android.widget.Toast.makeText(context, "رابط غير صالح", android.widget.Toast.LENGTH_SHORT).show()
@@ -1562,9 +1515,6 @@ private fun ChatAttachmentItem(
         Text(label, fontSize = 12.sp, color = LocalAppColors.current.onSurface, fontWeight = FontWeight.Medium)
     }
 }
-/** One process-wide MediaPlayer for all voice bubbles (released never;
- *  stopped/reset on switch) — per-bubble players re-prepared from the
- *  network on every scroll re-entry. */
 private object ChatVoicePlayerHolder {
     @Volatile private var shared: android.media.MediaPlayer? = null
     @Volatile var preparedId: String? = null
@@ -1647,7 +1597,6 @@ private fun uploadAndSendFile(
     onStarted: ((String) -> Unit)? = null,
     onFinished: ((String) -> Unit)? = null,
 ) {
-    // ContentResolver queries (name/type/size) off the main thread.
     scope.launch {
         val (fileName, mimeType, size) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val name = resolveChatFileName(context, uri)
@@ -1658,8 +1607,6 @@ private fun uploadAndSendFile(
             try { context.contentResolver.openFileDescriptor(uri, "r")?.use { sz = it.statSize } } catch (_: Exception) {}
             Triple(name, mime, sz)
         }
-        // Surface the cap instead of silently coercing the reported size
-        // down to 16MB after the upload already happened.
         if (size > 16L * 1024L * 1024L) {
             android.widget.Toast.makeText(context, "الملف كبير جداً — الحد الأقصى 16MB", android.widget.Toast.LENGTH_LONG).show()
             return@launch

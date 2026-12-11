@@ -32,9 +32,6 @@ object StorageKeys {
     const val ACTIVE_FCM_TOKEN = "active_fcm_token"
     const val PENDING_PAYPAL_ORDER_ID = "pending_paypal_order_id"
     const val PENDING_PAYPAL_PLAN_ID = "pending_paypal_plan_id"
-    // F-20: single authoritative session-key list. SecureStorage.clearSession
-    // consumes this; SessionState.clearSessionLocal (data layer) must consume
-    // the same list instead of maintaining a divergent copy.
     val SESSION_KEYS: List<String> = listOf(
         AUTH_TOKEN, REFRESH_TOKEN, USER_ID, USER_EMAIL,
         LOGGED_IN_EMAIL, LOGGED_IN_NAME, LOGGED_IN_PHONE, LOGGED_IN_AVATAR,

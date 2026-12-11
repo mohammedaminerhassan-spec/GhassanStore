@@ -40,20 +40,12 @@ data class ConversationUiModel(
 )
 @HiltViewModel
 class ChatViewModel @Inject constructor(
-    // MessageRepositoryInterface deleted by F: all messaging ops go through
-    // the concrete ShopRepository delegations (MessagingStore), whose send
-    // methods return Boolean and uploadMedia returns String?.
     private val secureStorage: SecureStorage,
     private val wsClient: ChatWebSocketClient,
     private val shopRepository: com.example.data.repository.ShopRepository
 ) : ViewModel() {
     private val _conversations = MutableStateFlow<List<ConversationUiModel>>(emptyList())
     val conversations: StateFlow<List<ConversationUiModel>> = _conversations.asStateFlow()
-    /**
-     * Share-sheet recipients derived here (conversations first, then known
-     * merchants not already present) instead of in composition. The modal
-     * only applies the name filter on top of this list.
-     */
     val shareRecipients: StateFlow<List<ShareRecipientUiModel>> = combine(
         _conversations,
         shopRepository.getAllMerchants(),
@@ -97,17 +89,11 @@ class ChatViewModel @Inject constructor(
     val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
     private var messagesJob: Job? = null
     private var typingClearJob: Job? = null
-    // myId snapshotted ONCE per session change (was: a SecureStorage read on
-    // every access — per message row in mapping paths). Seeded from storage
-    // at construction, then kept fresh by collecting the session currentUser
-    // flow in init (SessionState is the single source of truth).
     @Volatile private var cachedMyId: String = try {
         secureStorage.getStringSafe(SecureStorage.KEY_USER_ID).orEmpty()
     } catch (_: Exception) { "" }
     private val myId: String get() = cachedMyId
     val currentUserId: String get() = myId
-    // clientKey (idempotency key) -> optimistic tempId, so Room echoes can be
-    // matched to their pending bubble by KEY, not by text equality.
     private val pendingKeyToTempId = java.util.concurrent.ConcurrentHashMap<String, String>()
     private fun registerPendingKey(tempId: String, conversationId: String) {
         pendingKeyToTempId[idempotencyKeyFor(conversationId, tempId)] = tempId
@@ -117,8 +103,6 @@ class ChatViewModel @Inject constructor(
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
     private fun formatTime(millis: Long): String =
         synchronized(timeFmt) { timeFmt.format(millis) }
-    // The backend sends epoch-ms as a string; a cached/legacy value may already
-    // be a display string, which is returned untouched.
     private fun formatConversationTime(raw: String): String {
         val value = raw.toLongOrNull() ?: return raw
         val millis = if (value < 100_000_000_000L) value * 1000L else value
@@ -140,9 +124,6 @@ class ChatViewModel @Inject constructor(
             )
             _error.value = "تعذر حفظ الرسالة الواردة"
         }
-        // Duplicate WS delivery (already stored atomically by
-        // ChatInboxPersister): Room state is correct, so skip
-        // the in-memory prepend/unread bump entirely.
         if (!inserted) return
         val nowTime = formatTime(System.currentTimeMillis())
         val previewText = event.message.text.ifBlank { "📎 مرفق" }
@@ -167,9 +148,6 @@ class ChatViewModel @Inject constructor(
             _messages.value = current
         }
     }
-    // wsClient.onReconnected is a single mutable callback. Dispatch through one
-    // stable lambda so more than one subscriber can react to a reconnect, and
-    // clear it only if it is still ours (the client could be shared/reassigned).
     private val reconnectedSubscribers = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     private val reconnectedDispatcher: () -> Unit = {
         reconnectedSubscribers.toList().forEach { subscriber ->
@@ -178,7 +156,6 @@ class ChatViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // One failing subscriber must not block the others.
             }
         }
     }
@@ -194,8 +171,6 @@ class ChatViewModel @Inject constructor(
         }
         addReconnectedSubscriber {
             val active = _activeConversationId.value
-            // Stored as "" by leaveConversation/onCleared: an empty id is not
-            // an active conversation and must not trigger a message sync.
             if (!active.isNullOrBlank()) {
                 viewModelScope.launch {
                     try {
@@ -207,8 +182,6 @@ class ChatViewModel @Inject constructor(
                 }
             }
         }
-        // G-19 split flows: NewMessage arrives ONLY on messageEvents (the
-        // `events` flow no longer carries it). Collect both flows here.
         viewModelScope.launch {
             wsClient.messageEvents.collect { event -> handleNewMessage(event) }
         }
@@ -216,13 +189,9 @@ class ChatViewModel @Inject constructor(
             wsClient.events.collect { event ->
                 when (event) {
                     is ChatWsEvent.Typing -> {
-                        // Only the active conversation + the other user may
-                        // drive the header indicator (was: any conversation).
                         val isRelevant = event.conversationId == _activeConversationId.value &&
                             event.userId.isNotBlank() && event.userId != myId
                         if (!isRelevant) {
-                            // Stale typing from another conversation must not
-                            // keep the indicator alive in this one.
                         } else if (event.isTyping) {
                             _typingUserId.value = event.userId
                             typingClearJob?.cancel()
@@ -259,13 +228,7 @@ class ChatViewModel @Inject constructor(
                     is ChatWsEvent.Disconnected -> _connectionState.value = false
                     is ChatWsEvent.Error -> _error.value = event.message
                     is ChatWsEvent.Signal -> { }
-                    // NewMessage arrives on messageEvents (collected above).
                     is ChatWsEvent.NewMessage -> { }
-                    // AuthExpired intentionally unhandled here: token refresh
-                    // on WS auth failure is owned SOLELY by
-                    // ChatInboxPersister (it refreshes with the failed token
-                    // and no-ops when already rotated). The VM must not
-                    // refresh — a second refresher raced rotation.
                     is ChatWsEvent.AuthExpired -> { }
                 }
             }
@@ -315,9 +278,6 @@ class ChatViewModel @Inject constructor(
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
-                // A cancelled coroutine is not an error. Swallowing it here
-                // produced the raw coroutine label on screen ("c2 was
-                // cancelled") and broke structured concurrency.
                 throw e
             } catch (e: Exception) {
                 _error.value = "تعذر تحميل المحادثات. تحقق من الاتصال وحاول من جديد."
@@ -343,9 +303,6 @@ class ChatViewModel @Inject constructor(
                 shopRepository.syncMessagesFromServer(conversationId, 100)
                 _isLoading.value = false
                 shopRepository.getMessages(conversationId).collect { msgs ->
-                    // Snapshot myId once (SecureStorage read) instead of per
-                    // row, and sort/map/JSON-parse OFF the main thread:
-                    // Room re-emits the whole list on every insert.
                     val resolvedMyId = myId
                     val fresh = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                         msgs.sortedByDescending { it.timestamp }.map { msg ->
@@ -402,10 +359,6 @@ class ChatViewModel @Inject constructor(
                         )
                         }
                     }
-                    // Dedupe pending bubbles by idempotency KEY (entities carry
-                    // it; text equality both over-drops identical texts sent
-                    // twice and under-drops edited echoes). Text match remains
-                    // only as a fallback for temps with no registered key.
                     val freshKeys = msgs.mapNotNull { it.idempotencyKey.takeIf { k -> k.isNotBlank() } }.toSet()
                     val pending = _messages.value.filter { tmp ->
                         if (!tmp.id.startsWith("temp_")) {
@@ -428,30 +381,13 @@ class ChatViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Never surface the raw exception message: it can be an
-                // internal coroutine label ("<name> was cancelled") that
-                // means nothing to the user.
                 _error.value = "تعذر تحميل الرسائل. تحقق من الاتصال وحاول من جديد."
             }
         }
     }
-    // No in-memory key map: keys are derived deterministically below.
-    /**
-     * Mint ONE idempotency key per logical send and reuse it across retries.
-     * MessagingStore previously generated a fresh UUID per attempt, so the
-     * server's ON CONFLICT (conversation_id, sender_id, idempotency_key) dedupe
-     * could never fire: a response lost to a network switch or process death
-     * produced a duplicate message in the database on retry.
-     */
     private fun idempotencyKeyFor(conversationId: String, tempId: String): String =
-        // Deterministic per logical (optimistic) message: every retry of the
-        // same tempId derives the identical key without process-local state,
-        // so a ViewModel recreation mid-retry still dedupes server-side.
-        // (Process death discards the optimistic message itself; retyping is
-        // a new logical send by definition.)
         java.util.UUID.nameUUIDFromBytes("$conversationId:$tempId".toByteArray(Charsets.UTF_8)).toString()
     private fun clearIdempotencyKey(conversationId: String, tempId: String) {
-        // Deterministic keys need no cleanup; kept for call-site symmetry.
     }
     fun sendTextMessage(conversationId: String, text: String) {
         val clean = text.trim()
@@ -487,7 +423,6 @@ class ChatViewModel @Inject constructor(
             val sentOk = shopRepository.sendMessage(conversationId, clean, idem)
             if (!sentOk) {
                 _messages.value = _messages.value.filterNot { it.id == tempId }
-                // Keep the key: a retry of this same send must still de-dupe.
                 _error.value = "تعذر إرسال الرسالة حالياً"
                 return@launch
             }
@@ -495,11 +430,6 @@ class ChatViewModel @Inject constructor(
             try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
-    /**
-     * Suspending send used by one-shot callers (share sheet, workers) that
-     * need to know whether the message was actually accepted by the server.
-     * The fire-and-forget variants above only expose failures through _error.
-     */
     suspend fun sendTextMessageAwait(conversationId: String, text: String, idempotencyKey: String = java.util.UUID.randomUUID().toString()): Boolean {
         val clean = text.trim()
         if (clean.isEmpty()) return false
@@ -746,7 +676,6 @@ class ChatViewModel @Inject constructor(
         messagesJob?.cancel()
         typingClearJob?.cancel()
         reconnectedSubscribers.clear()
-        // Never clobber a hook installed after this ViewModel owned it.
         if (wsClient.onReconnected === reconnectedDispatcher) wsClient.onReconnected = null
         _activeConversationId.value?.let { wsClient.unsubscribeFromConversation(it) }
         _activeConversationId.value = null

@@ -38,10 +38,6 @@ inline const std::string& processInstanceId() {
     static const std::string id = drogon::utils::getUuid();
     return id;
 }
-// Cross-replica WebSocket fan-out costs one blocking Redis PUBLISH per outbound
-// frame (3 per chat message). In a single-replica deployment every published
-// frame is discarded by the self-filter in deliverRemoteFanout, so it is pure
-// latency on the chat pool. Opt in explicitly when running >1 replica.
 inline bool wsFanoutEnabled() {
     static const bool on = [] {
         const char* v = std::getenv("WS_MULTI_INSTANCE");
@@ -49,9 +45,6 @@ inline bool wsFanoutEnabled() {
     }();
     return on;
 }
-// Commits via Drogon's async commit and blocks the (worker) thread until
-// PostgreSQL confirms, so acks/broadcasts never precede durability
-// (same pattern as OrderController/PaymentController). Bounded wait.
 bool wsCommitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
     auto done = std::make_shared<std::promise<bool>>();
     trx->setCommitCallback([done](bool ok) {
@@ -66,10 +59,6 @@ bool wsCommitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
         return false;
     }
 }
-// Per-IP handshake limiter: token verification (HMAC + payload parse) runs
-// on the I/O loop, so unauthenticated handshake floods must be shed by
-// source IP before any verification work. Behind nginx, clientAddress
-// resolves the real client from the forwarded chain (peer-trusted only).
 bool wsHandshakeAllowed(std::string ip) {
     if (ip.empty()) ip = "unknown";
     struct Bucket { std::chrono::steady_clock::time_point at; int count; };
@@ -144,11 +133,6 @@ public:
         startOnce();
         {
             std::lock_guard<std::mutex> lk(mtx_);
-            // "Latest snapshot wins". The previous implementation kept a
-            // bounded queue and silently dropped the task when it was full.
-            // A dropped heartbeat means no pings are sent and idle
-            // connections are never reaped, which leaks connection objects,
-            // lastSeen entries and file descriptors under load.
             pending_ = Task{std::move(toPing), std::move(toClose), std::move(pingStr)};
             hasPending_ = true;
         }
@@ -199,26 +183,15 @@ private:
 bool isWsBannedCached(const std::string& userId, bool& known) {
     known = false;
     if (userId.empty()) { known = true; return false; }
-    // Same cache key as the HTTP path (utils::AuthGuard.h) so that a ban is
-    // only looked up once and invalidated by a single delete.
     const std::string key = ::utils::banCacheKey(userId);
     if (auto c = ::utils::LruCache::instance().getShared(key)) {
-        // Authorization cache values must be canonical. A malformed entry is
-        // unknown, not an implicit "not banned" result; the caller will use
-        // the coalesced asynchronous Redis/DB verification path.
         if (*c == "1") { known = true; return true; }
         if (*c == "0") { known = true; return false; }
         try { ::utils::LruCache::instance().del(key); } catch (...) {}
     }
     return false;
 }
-// Each waiter retains its original frame until the ban lookup completes.
-// A slow database must not turn incoming WebSocket traffic into an unbounded
-// per-user heap queue. Excess frames fail closed by disconnecting that sender.
 constexpr std::size_t kMaxWsBanWaitersPerUser = 4;
-// The per-user cap alone is insufficient when many authenticated clients
-// arrive while the database is slow. Count callbacks until the event-loop
-// dispatcher releases their captured frames, with a hard global heap bound.
 constexpr std::size_t kMaxWsBanWaitersGlobal = 256;
 struct WsBanWaiter {
     std::function<void(bool)> fn;
@@ -241,9 +214,6 @@ void releaseWsBanWaiters(std::size_t count) {
 }
 void dispatchWsBanWaiters(std::vector<WsBanWaiter> waiters, bool banned) {
     if (waiters.empty()) return;
-    // Resume each waiter on ITS connection's loop (captured at enqueue
-    // time): resumed frames call wsConn->send/shutdown, which must run on
-    // the owning loop, not the main loop.
     for (auto& w : waiters) {
         bool released = false;
         if (w.loop) {
@@ -256,8 +226,6 @@ void dispatchWsBanWaiters(std::vector<WsBanWaiter> waiters, bool banned) {
             } catch (...) {}
         }
         if (!released) {
-            // No loop available: fail closed inline, never re-enter message
-            // processing from a worker thread with a known-good result.
             try { if (w.fn) w.fn(true); } catch (...) {}
             releaseWsBanWaiters(1);
         }
@@ -292,10 +260,6 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
         }
     }
     if (waiterOverflow) {
-        // This function is entered from the WebSocket event-loop callback.
-        // Close synchronously instead of queueing another lambda that retains
-        // the rejected frame; otherwise an attacker could turn overflow into
-        // a second, unbounded event-loop queue.
         static std::atomic<unsigned long long> overflowEvents{0};
         const auto eventNo = overflowEvents.fetch_add(1, std::memory_order_relaxed) + 1;
         if ((eventNo & 0xffULL) == 1ULL) {
@@ -306,9 +270,6 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
         return;
     }
     if (!startLookup) return;
-    // Governor ticket intentionally NOT taken here: this is one coalesced
-    // lookup shared by many waiters (bounded by kMaxWsBanWaiters* caps and
-    // the chatPool queue cap); a per-lookup ticket would misattribute cost.
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId]() {
         bool banned = true;
         bool resultKnown = false;
@@ -322,21 +283,16 @@ void verifyWsBanAsync(const std::string& userId, std::function<void(bool)> compl
                     (cached == "0" || cached == "1");
             } catch (...) {}
             if (redisHit) {
-                // Redis is only a second-level cache for entries evicted early
-                // from L1. Do not refresh its TTL on hits: a short L1 reinsert
-                // avoids extending a stale ban decision indefinitely.
                 banned = (cached == "1");
                 resultKnown = true;
             } else {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) throw std::runtime_error("database unavailable");
                 auto r = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
-                // Missing rows fail closed, just like a ban. A successful query with
-                // no row is not evidence that this user may send messages.
                 if (!r.empty()) {
                     bool known = false;
                     const bool parsed = ::utils::parsePgBool(r[0]["is_banned"], known);
-                    banned = known ? parsed : true;  // null/malformed fails closed
+                    banned = known ? parsed : true;
                     resultKnown = known;
                 }
                 refreshRedis = resultKnown;
@@ -399,8 +355,6 @@ void ChatWsController::periodicCleanup() {
     } catch (...) {}
 }
 bool ChatWsController::checkRateLimit(const std::string& userId){
-    // Kept independently of the connection set: the previous per-connection
-    // counter was erased on disconnect, so reconnecting reset the limit.
     struct Bucket { std::chrono::steady_clock::time_point at; int count; };
     static std::mutex rlMutex;
     static std::unordered_map<std::string, Bucket> buckets;
@@ -481,8 +435,6 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
         s.users[userId].conns.insert(wsConn);
         const auto now = std::chrono::steady_clock::now();
         s.users[userId].lastSeen = now;
-        // Per-user cap: without it one authenticated account could occupy
-        // every global slot (wsMaxConns) and starve all other users.
         static constexpr std::size_t kMaxConnsPerUser = 5;
         userOverCap = s.users[userId].conns.size() > kMaxConnsPerUser;
     }
@@ -490,8 +442,6 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
     startHeartbeatOnce();
     if (userOverCap) overCapacity = true;
     if (g_liveConns.load(std::memory_order_relaxed) > wsMaxConns) overCapacity = true;
-    // The connection may have closed while the ban lookup was in flight; the
-    // close callback already ran, so nobody would ever remove this entry.
     if (!wsConn->connected()) overCapacity = true;
     if (overCapacity) {
         auto& s = shards_[shardIdx(userId)];
@@ -512,9 +462,6 @@ void ChatWsController::completeConnection(const WebSocketConnectionPtr& wsConn, 
     wsConn->send(outB.take());
 }
 void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) {
-    // Per-IP handshake budget first: verification below costs HMAC+parse on
-    // this I/O loop, so unauthenticated floods are shed by source IP before
-    // any of that work runs.
     if (!wsHandshakeAllowed(::utils::clientAddress(req))) {
         try {
             if (wsConn && wsConn->connected()) {
@@ -524,27 +471,16 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
         } catch (...) {}
         return;
     }
-    // Header only: a bearer token in the query string ends up in nginx and
-    // proxy access logs. Clients that cannot set headers must use a
-    // short-lived, single-use ticket instead.
     const std::string auth = req->getHeader("Authorization");
     std::string token;
     if (auth.rfind("Bearer ", 0) == 0) token = auth.substr(7);
     std::string userId;
-    // Combined verify+exp (one HMAC+parse): previously verifyAccessToken()
-    // here plus tokenExp() below decoded and parsed the same token twice
-    // per connect. Semantics identical: ok/userId empty on any failure,
-    // expSec bounds the connection lifetime in the heartbeat (0 = unknown).
     ::utils::JwtUtil::AccessVerification verification;
     if (!token.empty() && g_jwt) {
         verification = g_jwt->verifyAccessTokenWithExp(token);
         if (verification.ok) userId = verification.userId;
     }
     if (userId.empty()) {
-        // Tell the client WHY (auth failure) before closing: Android maps
-        // error=unauthorized to a token refresh + reconnect instead of
-        // spinning on a dead token. No close code is available through
-        // Drogon's public WebSocketConnection API.
         try {
             if (wsConn && wsConn->connected()) {
                 wsConn->send("{\"type\":\"error\",\"error\":\"unauthorized\"}");
@@ -553,12 +489,8 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
         } catch (...) {}
         return;
     }
-    // Exp captured by the combined verification above: the heartbeat bounds
-    // this connection by the token lifetime instead of living forever on pings.
     const long long tokenExpSec = verification.expSec;
     const bool isAnalytics = req->getPath().find("analytics") != std::string::npos;
-    // The connection belongs to this I/O loop. Every later access to the
-    // connection object must be posted back to it, never to the main loop.
     trantor::EventLoop* connLoop = trantor::EventLoop::getEventLoopOfCurrentThread();
     bool banKnown = false;
     const bool isBanned = isWsBannedCached(userId, banKnown);
@@ -571,15 +503,7 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
         completeConnection(wsConn, userId, isAnalytics, connLoop, tokenExpSec);
         return;
     }
-    // GSA-004 FIX: Ban status is not yet in cache.
-    // Fail-closed gate: verify ban in DB BEFORE registering connection or sending 'connected'.
-    // No Governor ticket: one-shot handshake path already bounded by the
-    // per-IP handshake limiter above and the chatPool queue cap.
     const bool accepted = ::utils::WorkerPools::chatPool().enqueue([userId, wsConn, isAnalytics, connLoop, tokenExpSec]() {
-        // Shutdowns must run on the connection's own loop. When the owning
-        // loop is unknown (no loop captured at handshake), post to the main
-        // app loop instead of touching the connection from this worker
-        // thread, which races its internal state.
         auto postClose = [wsConn, connLoop](bool force) {
             try {
                 trantor::EventLoop* target = connLoop;
@@ -603,8 +527,8 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
                 if (!r.empty()) {
                     bool known = false;
                     const bool parsed = ::utils::parsePgBool(r[0]["is_banned"], known);
-                    banned = known ? parsed : true;  // null/malformed fails closed
-                } // A missing merchant row remains banned (fail closed).
+                    banned = known ? parsed : true;
+                }
             } else {
                 throw std::runtime_error("database unavailable");
             }
@@ -627,9 +551,6 @@ void ChatWsController::handleNewConnection(const HttpRequestPtr& req, const WebS
                 completeConnection(wsConn, userId, isAnalytics, connLoop, tokenExpSec);
             });
         } else {
-            // No owning loop known: fail closed (posted to the app loop)
-            // instead of registering and sending the "connected" frame
-            // from this worker thread.
             postClose(false);
         }
     });
@@ -664,9 +585,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
         } catch (...) {}
     };
     try {
-    // The frame is parsed on the WebSocket's event-loop thread with simdjson:
-    // no istringstream copy and no jsoncpp tree per frame. The parsed view owns
-    // its buffer, so moving `message` into the async ban-check below is safe.
     const auto parsed = ::utils::JsonIn::parse(message);
     if (!parsed) { sendWsError("invalid_json"); return; }
     const ::utils::JsonIn j = *parsed;
@@ -683,10 +601,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             return;
         }
         if (!banKnown) {
-            // The ban cache can expire while a WebSocket remains connected.
-            // Do not process this frame until the async DB lookup completes.
-            // Matching frames share one lookup; allowed frames resume on the
-            // WebSocket event loop without consuming the per-user rate limit twice.
             verifyWsBanAsync(senderId, [this, wsConn, message = std::move(message), type](bool resolvedBanned) mutable {
                 if (!wsConn || !wsConn->connected()) return;
                 if (resolvedBanned) {
@@ -698,10 +612,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             return;
         }
     }
-    // Post follow-up sends to THIS connection's loop (handleNewMessageImpl
-    // runs on it), not the main loop: acks for this socket must execute on
-    // its owning loop. Fan-out to other users goes through sendToUser,
-    // which queues per-connection itself.
     auto* connLoop = trantor::EventLoop::getEventLoopOfCurrentThread();
     auto queueSafe = [connLoop](auto&& fn) {
         try {
@@ -709,8 +619,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
         } catch (...) {}
         fn();
     };
-    // Typing member-lookup coalescing: frames arriving before the members
-    // cache fills would otherwise each enqueue their own DB query.
     static std::mutex typingPendingMtx;
     static std::unordered_set<std::string> typingPending;
     {
@@ -757,12 +665,9 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
         }
         {
             std::lock_guard<std::mutex> lk(typingPendingMtx);
-            if (typingPending.count(convId)) return;  // lookup already in flight; drop ephemeral typing frame
+            if (typingPending.count(convId)) return;
             typingPending.insert(convId);
         }
-        // No Governor ticket: ephemeral typing fast path, coalesced to one
-        // in-flight lookup per conversation (typingPending above) and
-        // already charged by the per-frame rate limit at entry.
         const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
             [convId, senderId, isTyping, cacheKey, sendTyping, queueSafe]() {
                 auto clearPending = [convId]() {
@@ -800,9 +705,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     if (msgType == "subscribe" || msgType == "unsubscribe" || msgType == "mark_read") {
         const std::string requestedConv = j.get("conversationId", j.get("conversation_id", "")).asString();
         if (requestedConv.empty() || requestedConv.size() > 128) return;
-        // No Governor ticket: subscribe/mark_read control frames are charged
-        // by the per-frame rate limit at entry and bounded by the chatPool
-        // queue cap; the ack path already fails closed on saturation.
         const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
             [requestedConv, senderId, msgType, wsConn, queueSafe]() {
                 bool allowed = false;
@@ -860,8 +762,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             payloadJson = j["payload"].toJsonString();
         }
         if (payloadJson.size() > 65536) return;
-        // No Governor ticket: signaling fast path; per-frame rate limit at
-        // entry applies and a saturated queue simply drops the signal.
         const bool accepted = ::utils::WorkerPools::chatPool().enqueue(
             [senderId, targetId, signalType, roomName, callId, payloadJson, callType = j.get("callType", "").asString()]() {
                 try {
@@ -909,9 +809,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
     const std::string mimeType = j.get("mimeType", j.get("mime_type", "")).asString();
     const std::string thumbnailUrl = j.get("thumbnailUrl", j.get("thumbnail_url", "")).asString();
     const std::string productJson = j.isMember("product") && j["product"].isObject() ? j["product"].toJsonString() : std::string{};
-    // A shared product is a small object (id, title, price, currency, image).
-    // The old 64 KB ceiling allowed a single frame to carry a 64 KB blob,
-    // which was then stored, broadcast and parsed on every reader.
     if (fileName.size() > 255 || mimeType.size() > 128 || thumbnailUrl.size() > 4096 || productJson.size() > 8192) { sendWsError("attachment_too_large"); return; }
     std::string mType = j.get("message_type", "text").asString();
     if (mType == "text" && j.isMember("messageType")) mType = j["messageType"].asString();
@@ -928,9 +825,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
         const auto& src = j.isMember("location") && j["location"].isObject() ? j["location"] : j;
         double lat = 0, lng = 0;
         std::string address, name;
-        // Coordinates must be present AND numeric: a missing/non-numeric
-        // lat/lng used to fall through the try/catch as 0,0 (valid range)
-        // and broadcast a location in the Gulf of Guinea.
         bool coordsOk = false;
         try {
             const auto latV = src.isMember("lat") ? src.get("lat") : src.get("latitude");
@@ -969,11 +863,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                 int64_t sequence{0};
                 int64_t timestamp{0};
             } result;
-            // Kept outside the try block so that the catch clauses can roll the
-            // transaction back explicitly. Drogon COMMITS a transaction whose
-            // destructor runs without an explicit commit or rollback, so a
-            // non-SQL exception used to commit the conversation sequence bump
-            // while the message row was never inserted.
             std::shared_ptr<drogon::orm::Transaction> trx;
             auto sendPersistFailed = [senderId]() {
                 try {
@@ -982,16 +871,10 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                     ChatWsController::sendToUser(senderId, errB.take());
                 } catch (...) {}
             };
-            // Durably commit BEFORE any ack/broadcast below: trx.reset()
-            // commits asynchronously, so the old code could ack and fan out
-            // a message whose commit PostgreSQL then rejected.
             auto confirmCommit = [&trx]() { return wsCommitAndWait(trx); };
             try {
                 auto db = g_db ? g_db : drogon::app().getDbClient();
                 if (!db) return;
-                // Private attachments must be uploads owned by the sender;
-                // public URLs must pass the public-media allowlist (an
-                // arbitrary external URL must never be stored/broadcast).
                 const bool mediaUrlOk = mediaUrl.empty() || ::utils::MediaCleanup::isPrivateMediaUrl(mediaUrl) ||
                                         ::utils::MediaCleanup::isAllowedPublicMediaReference(mediaUrl, false);
                 const bool thumbOk = thumbnailUrl.empty() || ::utils::MediaCleanup::isPrivateMediaUrl(thumbnailUrl) ||
@@ -1099,9 +982,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             }
             std::string senderName = senderId;
             std::string senderAvatar;
-            // Short-TTL sender cache: name/avatar change rarely, and this
-            // lookup otherwise costs a DB round-trip per message. 60 s TTL
-            // bounds staleness after a profile edit.
             {
                 bool cacheHit = false;
                 try {
@@ -1136,10 +1016,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                 ackB.beginObj().strField("type", "msg_ack").strField("idempotency_key", idempotencyKey).strField("server_id", result.serverId)
                     .intField("conversation_seq", result.sequence).intField("timestamp", result.timestamp).boolField("duplicate", result.duplicate).endObj();
                 ChatWsController::sendToUser(senderId, ackB.take());
-                // Duplicate (idempotent retry): the original broadcast/FCM
-                // already happened for this message. Sending new_message
-                // again would double-deliver to the peer and duplicate the
-                // offline push.
                 if (result.duplicate) return;
                 ::utils::JsonBuilder out;
                 out.beginObj().strField("type", "new_message").strField("conversation_id", convId).strField("conversationId", convId)
@@ -1151,13 +1027,9 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                    .intField("durationSeconds", durationSeconds).strField("fileName", fileName)
                    .intField("fileSize", fileSize).strField("mimeType", mimeType).strField("thumbnailUrl", thumbnailUrl);
                 const std::string blob = locationJson.empty() ? productJson : locationJson;
-    // The broadcast frame is built on the event-loop thread; the two embedded
-    // blobs are validated with simdjson and embedded raw when objects.
     if (!blob.empty()) {
         const auto blobDoc = ::utils::JsonIn::parse(blob);
         if (blobDoc && blobDoc->isObject()) {
-            // Location payloads go ONLY under "location" (also emitting
-            // them under "product" made Android fabricate a product card).
             if (mType == "location") out.rawField("location", blob);
             else out.rawField("product", blob);
         }
@@ -1180,9 +1052,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                             ? text.substr(0, ::utils::utf8SafeCut(text, 60)) + "\xe2\x80\xa6"
                             : text;
                         const std::string cid = convId;
-                        // No Governor ticket: best-effort offline push on the
-                        // dedicated notification pool (queue drop is a lost
-                        // push, never a lost message — it is already stored).
                         ::utils::WorkerPools::notificationPool().enqueue(
                             [tid, sid, preview, cid, resolvedName, resolvedAvatar]() {
                                 try {
@@ -1202,10 +1071,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                                         if (!tok.empty()) toks.push_back(tok);
                                     }
                                     if (toks.empty()) return;
-                                    // The sender identity was already resolved
-                                    // once for the broadcast frame; reusing it
-                                    // removes a second merchants lookup per
-                                    // offline message.
                                     std::string sname = resolvedName;
                                     std::string savatar = resolvedAvatar;
                                     if (sname.empty() || sname == sid) {
@@ -1229,23 +1094,14 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
             };
             queueSafe(std::move(deliverFn));
         };
-    // FIX #1: Non-blocking asynchronous moderation.
-    // Moderation runs on moderationPool without blocking chatPool's 2 threads.
-    // Once verified safe, ONLY the fast DB transaction is enqueued to chatPool.
     const std::string modText = !text.empty() ? text : fileName;
     if (!modText.empty() && !g_ai) {
-        // No AiService constructed: fail closed like a provider failure
-        // (mirrors Social comments / REST chat), unless permissive mode is on.
         if (!::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
             ::utils::JsonBuilder errB;
             errB.beginObj().strField("type", "error").strField("code", "MODERATION_UNAVAILABLE").strField("reason", "Message moderation temporarily unavailable; please retry shortly").endObj();
             ChatWsController::sendToUser(senderId, errB.take());
             return;
         }
-        // Governor admission for the persist path (Heavy, mirroring the REST
-        // chat send): the ticket is held by the queued wrapper until the
-        // persistence task completes; refusal answers SERVER_BUSY like a
-        // full queue instead of enqueueing unbounded work.
         auto admission = std::make_shared<::utils::Governor::Ticket>(::utils::Governor::Class::Heavy);
         const bool accepted = admission->admitted() &&
             ::utils::WorkerPools::chatPool().enqueue([task = std::move(persistTask), admission]() mutable { task(); });
@@ -1257,10 +1113,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
         return;
     }
     if (g_ai && !modText.empty()) {
-        // Shared per-user moderation budget with the REST path ("chat:mod:",
-        // 30/min, ConversationController). IO-thread-safe local counter only:
-        // a Redis round-trip must never run on the WS connection loop. Each
-        // moderated frame spends provider quota, so gate BEFORE the call.
         {
             long long modHits = 0;
             if (!::utils::RedisCache::instance().incrLocalWithTtl("chat:mod:" + senderId, 60, modHits) || modHits > 30) {
@@ -1293,8 +1145,6 @@ void ChatWsController::handleNewMessageImpl(const WebSocketConnectionPtr& wsConn
                     ChatWsController::sendToUser(senderId, errB.take());
                 }
             });
-        // moderateOnPoolAsync guarantees exactly one callback invocation
-        // (inline on saturation/null provider); no second handling here.
     } else {
         auto admission = std::make_shared<::utils::Governor::Ticket>(::utils::Governor::Class::Heavy);
         const bool accepted = admission->admitted() &&
@@ -1366,20 +1216,12 @@ bool ChatWsController::sendToUserImpl(const std::string& userId, const std::stri
     if (!targets.empty()) {
         auto shared = std::make_shared<std::string>(rawJson);
         for (auto& c : targets) {
-            // Post to the connection's OWN loop (stored in WsCtx at
-            // registration), never to the main loop: sending from another
-            // thread races the connection's internal state.
             trantor::EventLoop* loop = nullptr;
-            // Own the context in the queued closure: a raw WsCtx* dangled
-            // once the connection closed (clearContext) before the loop ran
-            // the send, making the queuedBytes accounting a use-after-free.
             std::shared_ptr<WsCtx> wctx;
             try {
                 if (auto ctx = c->getContext<WsCtx>()) { loop = ctx->loop; wctx = ctx; }
             } catch (...) {}
             if (loop) {
-                // Per-connection backpressure: a slow/stuck consumer must not
-                // accumulate unbounded queued closures on its loop.
                 constexpr std::size_t kMaxQueuedBytesPerConn = 256 * 1024;
                 if (wctx && wctx->queuedBytes.load(std::memory_order_relaxed) + shared->size() > kMaxQueuedBytesPerConn) {
                     LOG_WARN << "WS send dropped (connection backpressure) user=" << userId << " bytes=" << shared->size();
@@ -1401,9 +1243,6 @@ bool ChatWsController::sendToUserImpl(const std::string& userId, const std::stri
     if (publishRemote && wsFanoutEnabled() && !userId.empty() && !rawJson.empty() && rawJson.size() <= 128u * 1024u) {
         try {
             const std::string payload = processInstanceId() + "\t" + userId + "\n" + rawJson;
-            // No Governor ticket: best-effort Redis fan-out publish; a
-            // saturated queue drops the cross-replica copy (logged below),
-            // local delivery already happened.
             if (!::utils::WorkerPools::chatPool().enqueue([payload]() {
                     try { ::utils::RedisCache::instance().publish("ws_fanout", payload); } catch (...) {}
                 })) {
@@ -1432,8 +1271,6 @@ void deliverRemoteFanout(const std::string& payload) {
     auto json = std::make_shared<std::string>(std::move(jsonStr));
     if (uid.empty() || uid.size() > 128 || json->empty()) return;
     try {
-        // Local-only delivery: re-publishing would ping-pong the frame
-        // between instances forever (A->B->A->...).
         ChatWsController::sendToUserLocal(uid, *json);
     } catch (...) {}
 }

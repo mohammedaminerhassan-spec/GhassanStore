@@ -30,16 +30,9 @@ import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-
-// Fallback only, used when the server plan list is empty/unavailable.
-// Primary source is PayPalRepository.getPlans() via ShopViewModel
-// (loaded in LaunchedEffect below); keep these in sync with
-// PAYPAL_MONTHLY_AMOUNT / PAYPAL_YEARLY_AMOUNT on the backend until the
-// server list is verified end-to-end.
 private const val MONTHLY_PRICE_MAD = 49.0
 private const val YEARLY_PRICE_MAD = 499.0
 private const val MONTHS_PER_YEAR = 12
-// Derived, never hardcoded: 49*12-499 = 89 MAD saved, 15% off, 7.4 MAD/month.
 private val YEARLY_SAVINGS_MAD = MONTHLY_PRICE_MAD * MONTHS_PER_YEAR - YEARLY_PRICE_MAD
 private val YEARLY_SAVINGS_PCT =
     (YEARLY_SAVINGS_MAD / (MONTHLY_PRICE_MAD * MONTHS_PER_YEAR) * 100).roundToInt()
@@ -96,8 +89,6 @@ private val PLANS = listOf(
         )
     )
 )
-
-/** Standard Context→Activity unwrap (no shared helper exists in ui/). */
 private tailrec fun Context.findActivity(): android.app.Activity? = when (this) {
     is android.app.Activity -> this
     is android.content.ContextWrapper -> baseContext.findActivity()
@@ -119,9 +110,6 @@ fun SubscriptionScreen(
     var selectedPlan by remember { mutableStateOf<Plan?>(null) }
     var confirmCancel by remember { mutableStateOf(false) }
     var paymentInFlight by remember { mutableStateOf(false) }
-    // Entitlement/plans are indeterminate until the server answers: the old
-    // code flashed the free plan (and purchasable fallback prices) at
-    // paying users on every entry.
     var statusResolved by remember { mutableStateOf(false) }
     var plansLoaded by remember { mutableStateOf(false) }
     var plansTimedOut by remember { mutableStateOf(false) }
@@ -165,12 +153,7 @@ fun SubscriptionScreen(
                 recommended = sp.id == recommendedId
             )
         }
-        // No fabricated fallback catalogue: until the server plan list
-        // arrives, purchasable cards are not rendered at all.
     }
-
-    // A payment needs the server. Show the shared offline banner (the same
-    // behaviour as dashboard/chat) and keep the action disabled while offline.
     val isOffline by com.example.ui.components.rememberIsOffline()
 
     Scaffold(
@@ -337,9 +320,6 @@ fun SubscriptionScreen(
             onConfirm = {
                 if (paymentInFlight) return@PaymentConfirmationDialog
                 paymentInFlight = true
-                // Watchdog: the controller is single-flight and returns
-                // silently (no callbacks) if an order is already being
-                // created elsewhere — never leave the dialog locked forever.
                 scope.launch {
                     kotlinx.coroutines.delay(10_000)
                     if (paymentInFlight) paymentInFlight = false
@@ -358,10 +338,6 @@ fun SubscriptionScreen(
                         selectedPlan = null
                     },
                     onError = { msg ->
-                        // Release the screen lock on error too; the
-                        // controller only clears its pending order after a
-                        // confirmed-active capture, so a failed create can
-                        // be retried from this same dialog.
                         paymentInFlight = false
                         selectedPlan = null
                         scope.launch { snackbar.showSnackbar(msg) }
@@ -417,9 +393,6 @@ private fun ActiveSubscriptionCard(planId: String, onCancel: () -> Unit) {
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Text(
-                        // No next-billing date is exposed by the VM yet
-                        // (cross-note: I to surface currentPeriodEnd), so
-                        // nothing about renewal timing is claimed here.
                         "يمكنك إلغاء الاشتراك في أي وقت",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
@@ -470,7 +443,6 @@ private fun PlanCard(plan: Plan, isCurrent: Boolean, isOffline: Boolean, actions
                     )
                 }
                 plan.badge?.let {
-                    // Passive badge, not a chip: chips imply a tap action.
                     Surface(
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(AppRadius.pill),
                         color = MaterialTheme.colorScheme.secondaryContainer
@@ -578,8 +550,6 @@ private fun SecurityNote() {
 private fun PaymentConfirmationDialog(plan: Plan, isInFlight: Boolean = false, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     var agreed by remember { mutableStateOf(false) }
     AlertDialog(
-        // Not dismissible while a PayPal order is being created/handed off:
-        // backing out mid-flight orphaned the pending order flow.
         onDismissRequest = { if (!isInFlight) onDismiss() },
         icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null) },
         title = { Text("تأكيد الدفع — PayPal", style = MaterialTheme.typography.titleMedium) },

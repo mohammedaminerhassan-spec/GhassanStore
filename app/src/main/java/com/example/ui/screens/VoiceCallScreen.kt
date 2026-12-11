@@ -73,8 +73,6 @@ fun VoiceCallScreen(
     var isCallActive by remember { mutableStateOf(false) }
     var finished by remember { mutableStateOf(false) }
     var permissionReady by remember { mutableStateOf(false) }
-    // Token fetch and RTC creation are single-flight. A call can be signalled
-    // as accepted and permissions can complete nearly simultaneously.
     var joinInProgress by remember { mutableStateOf(false) }
     var agoraManager by remember { mutableStateOf<AgoraCallManager?>(null) }
     var remoteUid by remember { mutableStateOf<Int?>(null) }
@@ -91,11 +89,6 @@ fun VoiceCallScreen(
         agoraManager?.leave()
         CallSessionManager.clear()
         dismissCallNotification(context, callId)
-        // Do the backend/service cleanup BEFORE leaving the screen:
-        // onEndCall() pops the destination, which cancels
-        // rememberCoroutineScope() and used to abort endCall() /
-        // stopCallForegroundService() mid-flight (the peer kept ringing).
-        // Bounded so a hung network cannot freeze the call screen.
         scope.launch {
             kotlinx.coroutines.withTimeoutOrNull(3_000) {
                 if (notifyBackend && callId != null && callId > 0) {
@@ -106,26 +99,16 @@ fun VoiceCallScreen(
             onEndCall()
         }
     }
-    // System back used to pop the destination without touching the Agora
-    // channel, the foreground service or the ringing timeout - the call stayed
-    // alive with no UI. Tear it down properly instead.
     BackHandler(enabled = true) {
-        // Back used to end the call instantly (pocket/back accidents killed
-        // calls). Confirm first; a true minimise/PiP banner is beyond this
-        // screen's scope (cross-note AppNav).
         showEndConfirm = true
     }
     fun startJoin() {
-        // Read from the source-of-truth session, not a potentially older UI
-        // snapshot held by a long-lived event collector.
         val s = CallSessionManager.session.value ?: return
         if (finished || joinInProgress || agoraManager != null) return
         joinInProgress = true
         scope.launch {
             try {
                 val tokenInfo = CallRepository.fetchAgoraToken(s.channel)
-                // The user can end/switch calls while token issuance is in flight.
-                // Do not create an RTC engine for a session that no longer exists.
                 if (finished || CallSessionManager.session.value?.callId != s.callId) {
                     joinInProgress = false
                     return@launch
@@ -157,10 +140,6 @@ fun VoiceCallScreen(
                             CallSessionManager.markConnected()
                         }
                         override fun onRemoteUserOffline(uid: Int) {
-                            // A voice<->video switch leaves and rejoins the
-                            // channel with a new uid. End only if nobody has
-                            // rejoined after a short grace period; a real
-                            // hangup also arrives as a PeerEnded WS event.
                             if (remoteUid == uid) remoteUid = null
                             scope.launch {
                                 delay(6_000)
@@ -170,9 +149,6 @@ fun VoiceCallScreen(
                             }
                         }
                         override fun onError(code: Int) {
-                            // Agora may invoke this from its worker thread;
-                            // the teardown touches UI state, Toasts and
-                            // navigation, so marshal it to the main thread.
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
                                 endCallLocally(true, "خطأ في المكالمة ($code)")
                             }
@@ -203,8 +179,6 @@ fun VoiceCallScreen(
             val s = CallSessionManager.session.value
             if (s != null && (!s.isOutgoing || CallSessionManager.state.value == CallSessionManager.State.CONNECTED)) startJoin()
         } else {
-            // Rationale first (retry/settings) instead of killing the call
-            // intent on first denial; ending remains one tap away.
             showPermissionRationale = true
         }
     }
@@ -225,9 +199,6 @@ fun VoiceCallScreen(
         }
         val existing = CallSessionManager.session.value
         if (existing != null) {
-            // Switching from the video screen: the call is already accepted,
-            // so no PeerAccepted event will ever arrive again - mark it active
-            // so the join below happens immediately.
             if (CallSessionManager.state.value == CallSessionManager.State.CONNECTED) isCallActive = true
             ensureAudioPermission()
         } else {
@@ -255,8 +226,6 @@ fun VoiceCallScreen(
     DisposableEffect(agoraManager) {
         val managerToLeave = agoraManager
         onDispose {
-            // Do not destroy the shared Agora engine or clear the session while
-            // switching to the video screen: the new screen must reuse the same call.
             if (!CallSessionManager.isHandoffActive()) {
                 try { managerToLeave?.leave() } catch (_: Exception) {}
                 if (managerToLeave != null) {
@@ -266,8 +235,6 @@ fun VoiceCallScreen(
             @Suppress("UNUSED_EXPRESSION") latestManager
         }
     }
-    // A Unit-keyed collector outlives recompositions; always invoke the latest
-    // permission state and latest join callback from that collector.
     val latestPermissionReady by rememberUpdatedState(permissionReady)
     val latestStartJoin by rememberUpdatedState(newValue = { startJoin() })
     LaunchedEffect(Unit) {
@@ -292,8 +259,6 @@ fun VoiceCallScreen(
                     }
                 }
                 is CallSignalEvent.CallFailed -> {
-                    // Guard like every other event: a stale failure for another
-                    // call must not tear down the active one.
                     if (event.callId == CallSessionManager.session.value?.callId) {
                         endCallLocally(true, "فشلت المكالمة")
                     }
@@ -320,8 +285,6 @@ fun VoiceCallScreen(
         if (isCallActive) {
             callStartedAtMs = android.os.SystemClock.elapsedRealtime()
             while (isCallActive) {
-                // Wall-clock based: delay(1000)+increment drifts minutes
-                // over a long call.
                 callDuration = ((android.os.SystemClock.elapsedRealtime() - callStartedAtMs) / 1000).toInt()
                 delay(1000)
             }
@@ -377,8 +340,6 @@ fun VoiceCallScreen(
     val seconds = callDuration % 60
     val durationText = "%02d:%02d".format(minutes, seconds)
     val infiniteTransition = rememberInfiniteTransition(label = "voice_call")
-    // Animations only exist while the call is active; while ringing the
-    // infinite ticker previously ran (and janked/burned battery) unused.
     val pulse: State<Float> = if (isCallActive) {
         infiniteTransition.animateFloat(
             initialValue = 1f,
@@ -582,8 +543,6 @@ fun VoiceCallScreen(
                         activeColor = BrandLight,
                         enabled = onSwitchToVideo != null,
                         onClick = {
-                            // No fake "starting camera" path: without a
-                            // wired switch callback the button is disabled.
                             if (onSwitchToVideo != null) {
                                 CallSessionManager.beginHandoff()
                                 onSwitchToVideo()
@@ -592,7 +551,6 @@ fun VoiceCallScreen(
                     )
                     CallControlButton(
                         icon = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeDown,
-                        // Label describes the CURRENT output, matching icon+active state.
                         label = if (isSpeakerOn) "مكبر الصوت" else "سماعة الأذن",
                         isActive = isSpeakerOn,
                         activeColor = BrandLight,

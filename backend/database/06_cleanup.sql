@@ -1,10 +1,3 @@
--- =============================================================================
--- 06_cleanup.sql
---
--- Drops obsolete duplicate indexes, enforces unique constraint on conversation
--- user pairs using LEAST/GREATEST (symmetric matching), and removes dead tables.
--- =============================================================================
-
 DROP INDEX IF EXISTS idx_products_title_trgm2;
 DROP INDEX IF EXISTS idx_products_desc_trgm2;
 
@@ -13,11 +6,6 @@ DO $$ BEGIN
     ALTER TABLE conversations DROP CONSTRAINT conversations_user1_id_user2_id_key;
   END IF;
 END $$;
-
--- Merge unordered duplicate conversations (same two users, both orderings)
--- into the newest row, then build the symmetric unique index. Without this,
--- the CREATE UNIQUE INDEX below aborts on databases that already contain
--- duplicate pairs (which migration 02 tolerates by deferring the index).
 DO $$
 DECLARE
   dup RECORD;

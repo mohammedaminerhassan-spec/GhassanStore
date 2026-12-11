@@ -18,14 +18,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.asStateFlow
-
-/**
- * Process-singleton connectivity holder: ONE NetworkCallback for the whole
- * app (the old per-screen produceState registered one callback per call
- * site). Registration is idempotent and happens off-composition (IO) via
- * [rememberIsOffline]; the initial value is produced on IO, never by a
- * binder call during composition.
- */
 object OfflineStateHolder {
     private val _isOffline = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
     val isOffline: kotlinx.coroutines.flow.StateFlow<Boolean?> = _isOffline.asStateFlow()
@@ -52,16 +44,9 @@ object OfflineStateHolder {
             cm.registerDefaultNetworkCallback(cb)
             callback = cb
         } catch (_: Exception) {
-            // Registration refused (e.g. no permission): the eagerly-read
-            // initial value above still serves every reader.
         }
     }
 }
-
-/**
- * Single reactive connectivity observer (replaces 7 copy-pasted
- * produceState+NetworkCallback blocks across screens).
- */
 @Composable
 fun rememberIsOffline(): State<Boolean> {
     val context = LocalContext.current

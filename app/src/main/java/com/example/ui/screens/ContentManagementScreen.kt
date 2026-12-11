@@ -62,8 +62,6 @@ fun ContentManagementScreen(
     val sessionUser by productViewModel.currentUser.collectAsStateWithLifecycle()
     val merchantProducts by productViewModel.merchantProducts.collectAsStateWithLifecycle()
     val merchantReels by reelViewModel.merchantReels.collectAsStateWithLifecycle()
-    // Scope subscriptions to the signed-in seller rather than loading every
-    // user's content and filtering the full in-memory catalogues.
     val myId = sessionUser?.id.orEmpty()
     LaunchedEffect(myId) {
         if (myId.isBlank()) {
@@ -93,7 +91,6 @@ fun ContentManagementScreen(
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
-    // Destructive actions wait for an explicit confirmation (were one-tap).
     var pendingDeleteProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var pendingDeleteReel by remember { mutableStateOf<ReelEntity?>(null) }
     var showAddProductSheet by rememberSaveable { mutableStateOf(false) }
@@ -196,8 +193,6 @@ fun ContentManagementScreen(
                         pendingDeleteProduct = null
                         productViewModel.deleteProduct(product.id) { ok ->
                             Toast.makeText(context, if (ok) "تم حذف المنتج" else "تعذر حذف المنتج — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
-                            // Stay in the list (StateFlow-backed: the row
-                            // disappears on its own). Used to navigate Home.
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -254,7 +249,6 @@ fun ContentManagementScreen(
                         editingProduct = null
                         Toast.makeText(context, "تم تحديث المنتج", Toast.LENGTH_SHORT).show()
                     } else {
-                        // Keep the dialog open so the edits are not lost.
                         Toast.makeText(context, "تعذر تحديث المنتج — تحقق من الاتصال", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -319,8 +313,6 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
     }
     Card(
         onClick = onOpen,
-        // Read the animation in the draw phase: reading it in composition
-        // recomposed the whole list on every frame.
         modifier = Modifier.fillMaxWidth().graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
@@ -405,8 +397,6 @@ private fun ReelsList(
 private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, onOpen: (() -> Unit)? = null, animProgress: () -> Float) {
     Card(
         onClick = onOpen ?: {},
-        // Read the animation in the draw phase: reading it in composition
-        // recomposed the whole list on every frame.
         modifier = Modifier.fillMaxWidth().graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
@@ -455,8 +445,6 @@ private fun SimpleAddProductSheet(
     var currency by rememberSaveable { mutableStateOf("MAD") }
     var description by rememberSaveable { mutableStateOf("") }
     val sessionUser by productViewModel.currentUser.collectAsStateWithLifecycle()
-    // Prefilled from the seller's own phone (editors previously had NO field
-    // and every product saved the literal "+212" prefix as its WhatsApp).
     var whatsappNumber by rememberSaveable(sessionUser?.id) {
         mutableStateOf(sessionUser?.phone?.takeIf { it.isNotBlank() } ?: "+212")
     }
@@ -546,8 +534,6 @@ private fun SimpleAddProductSheet(
                                         onDismiss()
                                     }
                                     else ->
-                                        // Keep the sheet open on failure so the
-                                        // typed form isn't lost.
                                         Toast.makeText(context, "تعذر إرسال المنتج", Toast.LENGTH_LONG).show()
                                 }
                             }

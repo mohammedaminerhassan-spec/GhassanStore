@@ -3,14 +3,6 @@ package com.example.core.util
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
-
-/**
- * Parses server timestamps (epoch seconds/millis as a string, or ISO-8601)
- * into epoch millis. Falls back when the value is missing or malformed.
- *
- * Mirrors the parser previously private to OrdersRepository so chat sync does
- * not collapse ISO timestamps to "now" (which scrambled message ordering).
- */
 object ServerTimestamp {
 
     private val ISO = Regex(

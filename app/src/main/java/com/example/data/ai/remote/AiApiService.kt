@@ -7,20 +7,10 @@ interface AiApiService {
     suspend fun moderateContentJson(
         @Body request: com.example.data.ai.dto.ModerationCheckRequest
     ): Response<com.example.data.ai.dto.ContentModerationResponseDto>
-    // D-2: dead AI-chain endpoints deleted (analyzeProduct, getProductScore,
-    // getRankedFeed, sendRankingSignal, search, autocomplete, getTrending,
-    // getRecommendations, analyzeImage, getAnalyticsReport). Their only
-    // callers were the deleted data/ai/repository impls (grep-proof);
-    // domain interfaces/usecases for them are F's deletion set.
     @GET("api/v1/analytics/overview")
     suspend fun getDashboardOverview(
         @Query("period") period: String = "week"
     ): Response<DashboardOverviewDto>
-    // D-2: trackEvent deleted (only caller was the deleted
-    // MarketplaceAnalyticsRepositoryImpl). Duplicate
-    // getNotifications(merchantId) deleted — its only caller was the
-    // deleted NotificationIntelligenceRepositoryImpl; the live
-    // NotificationRepositoryImpl (RepositoryImpls) uses getNotificationsList.
     @GET("api/v1/notifications")
     suspend fun getNotificationsList(): Response<NotificationsListResponseDto>
     @POST("api/v1/notifications/{id}/read")
@@ -46,14 +36,10 @@ interface AiApiService {
         @Query("type") type: String = "product",
         @Part file: okhttp3.MultipartBody.Part
     ): Response<MediaUploadResponseDto>
-    // Signs a direct upload to the object store. The backend answers 501
-    // when the feature is not configured, and the device then keeps using
-    // the upload endpoint above.
     @POST("api/v1/media/presign")
     suspend fun presignMedia(
         @Body request: PresignMediaRequestDto
     ): Response<PresignMediaResponseDto>
-    // Confirms that the bytes reached the store and returns the public URL.
     @POST("api/v1/media/complete")
     suspend fun completeMedia(
         @Body request: CompleteMediaRequestDto
@@ -122,9 +108,6 @@ interface AiApiService {
     suspend fun createReelOnServer(
         @Body request: com.example.data.ai.dto.CreateReelRequest
     ): Response<CreateReelResponseDto>
-    // Body (not query): the OTP must not land in URLs/logs/caches. The
-    // backend reads the JSON body first (query is only its fallback).
-    // NOTE: EmailVerificationViewModel (UI shard) must pass the DTO.
     @POST("api/v1/auth/verify-email")
     suspend fun verifyEmail(
         @Body request: VerifyEmailRequestDto
@@ -145,7 +128,7 @@ interface AiApiService {
     @GET("api/v1/reels/{id}/comments")
     suspend fun getReelComments(
         @Path("id") reelId: String,
-        @Query("limit") limit: Int = 30,   // 200 was too heavy on device RAM and backend
+        @Query("limit") limit: Int = 30,
         @Query("offset") offset: Int = 0
     ): Response<CommentListResponseDto>
     @POST("api/v1/reels/{id}/comments")

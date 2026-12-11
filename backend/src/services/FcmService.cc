@@ -26,33 +26,18 @@ const char* channelIdFor(const std::string& type) {
     if (type == "follow") return "follows";
     return "social";
 }
-// Without a click_action the SDK renders the notification itself when the app
-// is backgrounded and onMessageReceived never runs, so the client's
-// contentIntent (conversation_id / reel_id / peer_id) was built but discarded
-// and every tap just opened MainActivity on Home. Routing the tap back through
-// the messaging service carries the data payload as intent extras, which
-// MainActivity.handleNotificationDeepLink already understands.
 const char* clickActionFor(const std::string& type) {
     if (type == "message" || type == "new_message" || type == "chat") return "OPEN_CHAT";
     if (type == "follow") return "OPEN_FOLLOW";
-    // Comment/like pushes carry reel_id in their extra data.
     if (type == "reel" || type == "comment" || type == "like") return "OPEN_REEL";
     if (type == "product") return "OPEN_PRODUCT";
     if (type == "order") return "OPEN_ORDERS";
     return "";
 }
-// Adds flattened string fields into the currently-open `data` object.
-// Callers already emit "type" (and, for regular messages, "title"/"body")
-// into the same object; extra keys with those names must be skipped or the
-// payload would carry duplicate JSON keys with caller-controlled values
-// winning over the routing fields.
 void flattenExtraData(const std::string& extraJson, ::utils::JsonBuilder& data, bool reserveTitleBody) {
     if (extraJson.empty() || extraJson.size() > 4096) return;
     const auto extra = ::utils::JsonIn::parse(extraJson);
     if (!extra || !extra->isObject()) return;
-    // Flattened-size cap: per-value truncation (256B) alone still allowed
-    // dozens of fields to emit a multi-KB data payload. Bound the TOTAL
-    // flattened size; later fields are dropped once the budget is spent.
     constexpr size_t kMaxFlattenedBytes = 2048;
     size_t flattenedBytes = 0;
     for (auto& [k, v] : extra->members()) {
@@ -85,8 +70,6 @@ std::string buildMessage(const std::string& token, const std::string& title,
        .key("notification").beginObj().strField("title", truncTitle).strField("body", truncBody).endObj()
        .key("data").beginObj().strField("type", ::utils::truncateUtf8(type, 64));
     flattenExtraData(extraJson, msg, true);
-    // Foreground deliveries never render the notification payload, so the
-    // service only sees the data map; mirror title/body there as well.
     msg.strField("title", truncTitle).strField("body", truncBody).endObj()
        .key("android").beginObj().strField("priority", "HIGH")
        .key("notification").beginObj().strField("channel_id", channelIdFor(type));
@@ -110,11 +93,6 @@ std::string buildCallDataOnlyMessage(const std::string& token,
        .endObj().endObj();
     return msg.take();
 }
-// FCM v1 reports a dead registration token as HTTP 404 with
-// error.status="UNREGISTERED" (and a details[].errorCode of "UNREGISTERED").
-// A bare 404/410 can also mean a wrong project/sender configuration, which
-// must NOT prune every row. Parse the body and prune only on the explicit
-// UNREGISTERED status.
 bool isUnregisteredFcmError(const std::string& body) {
     if (body.empty()) return false;
     const auto j = ::utils::JsonIn::parse(body);
@@ -132,7 +110,6 @@ bool isUnregisteredFcmError(const std::string& body) {
     return false;
 }
 void pruneStaleToken(const std::string& token) {
-    // Never log any part of the device token - it is a push credential.
     LOG_WARN << "FCM stale token detected, scheduling removal (len=" << token.size() << ")";
     if (!::utils::WorkerPools::metricsPool().enqueue([token] {
             try {
@@ -194,8 +171,6 @@ std::string FcmService::getAccessToken() {
             if (refreshCv_.wait_until(lk, deadline) == std::cv_status::timeout) break;
         }
     }
-    // Waiters must re-check expiry too: returning any non-empty cached token
-    // handed out an expired credential for up to the full refresh window.
     const long nowAfterWait = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     { std::lock_guard<std::mutex> lk(tokenMtx_); if (!cachedToken_.empty() && tokenExpiry_ > nowAfterWait + 60) return cachedToken_; }
     return "";
@@ -263,8 +238,6 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
     std::atomic<size_t> delivered{0};
     std::atomic<bool> anyOk{false};
     std::atomic<bool> didRefresh{false};
-    // Shared access token for concurrent senders; refreshed at most once
-    // per batch under accessMtx (getAccessToken has its own locking).
     std::mutex accessMtx;
     std::string accessToken = access;
 
@@ -276,12 +249,6 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
         }
     }
     if (validTokens.empty()) return false;
-
-    // FCM targets are per-device, so a batch is N independent sends. Run
-    // them concurrently with a bounded fan-out: sequentially, one slow
-    // Google outage (8s x 2 attempts x tokens) starved the notification
-    // pool. HttpClient handles are thread-local and
-    // getAccessToken/pruneStaleToken are already thread-safe.
     auto sendOne = [&](const std::string& t) {
       try {
         const std::string bodyStr = buildMessage(t, title, body, type, extraJson);
@@ -307,13 +274,9 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
                     if (fresh.empty()) return;
                     { std::lock_guard<std::mutex> lk(accessMtx); accessToken = std::move(fresh); }
                 }
-                // Every sender retries once with the (possibly just-refreshed)
-                // token instead of dropping its message on a 401 race.
                 continue;
             }
             if (resp.code == 429) {
-                // Unified with sendToToken: 429 is retriable (batch used to
-                // drop the token on the first 429 while single sends retried).
                 if (attempt == 0) std::this_thread::sleep_for(std::chrono::milliseconds(300));
                 continue;
             }
@@ -321,7 +284,6 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
             break;
         }
       } catch (const std::exception& e) {
-        // An exception escaping a raw worker thread calls std::terminate.
         LOG_WARN << "FCM batch sendOne failed: " << e.what();
       } catch (...) {
         LOG_WARN << "FCM batch sendOne failed: unknown exception";
@@ -330,9 +292,6 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
     {
         const size_t workers = std::min<size_t>(8, validTokens.size());
         std::atomic<size_t> next{0};
-        // Global fan-out budget: concurrent batches (many users notified at
-        // once) must not multiply into hundreds of raw threads. Over budget
-        // sends inline on the calling thread instead.
         static std::atomic<int> activeBatchWorkers{0};
         const int kMaxBatchWorkers = 24;
         const int prevActive = activeBatchWorkers.fetch_add(static_cast<int>(workers), std::memory_order_relaxed);
@@ -355,11 +314,6 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
                     ++spawned;
                 }
             } catch (...) {
-                // Thread creation failed under resource pressure. Spawned
-                // workers still drain the shared queue; if none spawned,
-                // the inline pass below sends everything. (Unguarded, the
-                // exception destroyed joinable threads -> std::terminate,
-                // i.e. a crash exactly under overload.)
                 LOG_WARN << "FCM batch: thread spawn failed after " << spawned << " workers; continuing";
             }
             for (auto& th : threads) {

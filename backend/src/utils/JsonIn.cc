@@ -10,15 +10,8 @@
 
 namespace utils
 {
-// Owns everything a parsed view points into: the padded copy of the body and
-// the parser's internal tape/string buffers. Copies of JsonIn share it, so a
-// parsed request stays valid when it is captured by a worker lambda and the
-// original request object is gone.
 struct JsonDoc
 {
-    // The document owns the parsed tape/string buffer. The parser that
-    // produced it is a reused thread-local (see localParser), so a request no
-    // longer pays for a fresh simdjson parser allocation.
     simdjson::dom::document document;
     simdjson::padded_string buf;
     simdjson::dom::element root{};
@@ -41,10 +34,6 @@ std::string_view stringOf(const simdjson::dom::element &el)
     const auto res = el.get_string();
     return res.error() ? std::string_view{} : res.value_unsafe();
 }
-
-// Serializes a dom element without materializing a value tree.
-// Object keys keep document (insertion) order; numbers use the same
-// JsonBuilder spelling as outbound responses.
 void appendElementJson(std::string &out, const simdjson::dom::element &el)
 {
     switch (el.type())
@@ -81,7 +70,6 @@ void appendElementJson(std::string &out, const simdjson::dom::element &el)
         }
         case ET::STRING: {
             const std::string_view sv = stringOf(el);
-            // appendEscaped already surrounds the value with quotes.
             detail::appendEscaped(out, sv.data(), sv.size());
             return;
         }
@@ -103,8 +91,6 @@ void appendElementJson(std::string &out, const simdjson::dom::element &el)
             return;
     }
 }
-
-// jsoncpp's valueToString(double): "%.17g".
 std::string doubleToString(double d)
 {
     char buf[64];
@@ -117,7 +103,6 @@ long long strToInt64(std::string_view sv)
     const std::string s(sv);
     errno = 0;
     const long long v = std::strtoll(s.c_str(), nullptr, 10);
-    // Out-of-range strings used to wrap silently; clamp like a checked parse.
     if (errno == ERANGE)
         return v > 0 ? std::numeric_limits<long long>::max()
                      : std::numeric_limits<long long>::min();
@@ -133,11 +118,6 @@ unsigned long long strToUInt64(std::string_view sv)
         return std::numeric_limits<unsigned long long>::max();
     return v;
 }
-
-// A double outside the int64/uint64 range is undefined behaviour in a plain
-// static_cast. Clamp instead: callers validate the result against their own
-// bounds anyway, and an unrepresentable value must never become an arbitrary
-// negative number.
 long long doubleToInt64(double d)
 {
     if (!std::isfinite(d))
@@ -163,11 +143,6 @@ double strToDouble(std::string_view sv)
     const std::string s(sv);
     return std::strtod(s.c_str(), nullptr);
 }
-
-// Linear member lookup through the iterator API. simdjson's object::operator[]
-// / at_key came and went between releases; begin()/end() + key_value_pair are
-// stable across every version this project builds with, and request objects
-// have a handful of fields, so the linear scan is free.
 simdjson::dom::element findMember(const simdjson::dom::object &obj, const char *key,
                                  bool &found)
 {
@@ -175,10 +150,6 @@ simdjson::dom::element findMember(const simdjson::dom::object &obj, const char *
     if (!key)
         return {};
     const std::string_view wanted(key);
-    // Return the LAST match: jsoncpp objects keep the last duplicate key,
-    // and callers validate with JsonIn then serialize the same document, so
-    // first-match here would let duplicate-key payloads smuggle a different
-    // value past validation into the materialized tree.
     simdjson::dom::element last{};
     for (auto kv : obj)
     {
@@ -190,7 +161,7 @@ simdjson::dom::element findMember(const simdjson::dom::object &obj, const char *
     }
     return last;
 }
-}  // namespace
+}
 
 std::shared_ptr<JsonIn> JsonIn::parse(std::string_view text)
 {
@@ -198,9 +169,6 @@ std::shared_ptr<JsonIn> JsonIn::parse(std::string_view text)
         return nullptr;
     auto doc = std::make_shared<JsonDoc>();
     doc->buf = simdjson::padded_string(text.data(), text.size());
-    // parse_into_document(): the thread-local parser keeps its capacity across
-    // requests, while the returned document owns the result and stays valid
-    // after the parser is reused by the next request on this thread.
     const auto parsed = localParser().parse_into_document(doc->document, doc->buf.data(), doc->buf.size());
     if (parsed.error())
         return nullptr;
@@ -219,13 +187,6 @@ std::shared_ptr<JsonIn> JsonIn::parseBody(const drogon::HttpRequestPtr &req)
     const auto &body = req->body();
     if (body.empty())
         return nullptr;
-    // H-2 size gate: handlers parse on whatever thread calls this, so an
-    // unbounded body (17MB nginx/Drogon cap) must not reach simdjson.
-    // Default 1MB; JSON_BODY_MAX_BYTES (strict whole-string parse, clamped
-    // [64KB, 17MB]) raises it for the rare legitimate large payload.
-    // Handler-entry pattern for controller owners: (1) Governor ticket,
-    // (2) utils::requestBodyTooLarge(req) Content-Length pre-check,
-    // (3) bearerUid, (4) parseBody — see ApiUtil.h.
     static const std::size_t kMaxBodyBytes = [] {
         const char* e = std::getenv("JSON_BODY_MAX_BYTES");
         if (!e) return std::size_t{1024 * 1024};
@@ -242,9 +203,6 @@ std::shared_ptr<JsonIn> JsonIn::parseBody(const drogon::HttpRequestPtr &req)
         return nullptr;
     return parse(std::string_view(body.data(), body.size()));
 }
-
-// ── type queries ─────────────────────────────────────────────────────────
-
 bool JsonIn::isNull() const
 {
     if (hasFallback_)
@@ -255,14 +213,14 @@ bool JsonIn::isNull() const
 bool JsonIn::isObject() const
 {
     if (hasFallback_)
-        return false;  // fallbacks are scalars only
+        return false;
     return has_ && el_.type() == ET::OBJECT;
 }
 
 bool JsonIn::isArray() const
 {
     if (hasFallback_)
-        return false;  // fallbacks are scalars only
+        return false;
     return has_ && el_.type() == ET::ARRAY;
 }
 
@@ -341,7 +299,7 @@ bool JsonIn::isMember(const char *key) const
     if (hasFallback_)
     {
         (void)key;
-        return false;  // scalar fallbacks have no members
+        return false;
     }
     if (!has_ || !key || el_.type() != ET::OBJECT)
         return false;
@@ -352,9 +310,6 @@ bool JsonIn::isMember(const char *key) const
     (void)findMember(obj, key, found);
     return found;
 }
-
-// ── conversions ──────────────────────────────────────────────────────────
-
 std::string JsonIn::asString() const
 {
     if (hasFallback_)
@@ -418,7 +373,6 @@ int JsonIn::asInt() const
         if (v < std::numeric_limits<int>::min()) return std::numeric_limits<int>::min();
         return static_cast<int>(v);
     }
-    // Clamp instead of truncating: values >2^31 used to wrap silently.
     const long long v = asInt64();
     if (v > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();
     if (v < std::numeric_limits<int>::min()) return std::numeric_limits<int>::min();
@@ -507,11 +461,6 @@ std::string JsonIn::asStringSafe() const
 {
     try { return asString(); } catch (const JsonInTypeError&) { return {}; }
 }
-
-
-
-// Scalar fallback conversions, mirroring the element paths above exactly
-// (jsoncpp semantics for literal defaults supplied to get(key, literal)).
 std::string JsonIn::fallbackAsString() const
 {
     switch (fallback_.type)
@@ -589,7 +538,6 @@ std::string JsonIn::toJsonString() const
         switch (fallback_.type)
         {
             case Fallback::Type::String:
-                // appendEscaped already surrounds the value with quotes.
                 detail::appendEscaped(out, fallback_.str.data(), fallback_.str.size());
                 break;
             case Fallback::Type::Int:
@@ -622,7 +570,7 @@ std::string JsonIn::toJsonString() const
 std::vector<std::pair<std::string, JsonIn>> JsonIn::members() const
 {
     std::vector<std::pair<std::string, JsonIn>> out;
-    if (hasFallback_) return out;  // scalar fallbacks have no members
+    if (hasFallback_) return out;
     if (!has_ || el_.type() != ET::OBJECT) return out;
     simdjson::dom::object obj;
     if (el_.get_object().get(obj) != simdjson::SUCCESS) return out;
@@ -637,16 +585,12 @@ std::vector<std::pair<std::string, JsonIn>> JsonIn::members() const
     }
     return out;
 }
-
-// ── container access ────────────────────────────────────────────────────
-
 JsonIn JsonIn::operator[](const char *key) const
 {
     if (hasFallback_)
     {
         JsonIn out;
         out.hasFallback_ = true;
-        // Scalar fallbacks have no members: chained access stays null.
         return out;
     }
     if (!has_ || !key || el_.type() != ET::OBJECT)
@@ -671,7 +615,6 @@ JsonIn JsonIn::operator[](int index) const
     {
         JsonIn out;
         out.hasFallback_ = true;
-        // Scalar fallbacks have no elements: chained access stays null.
         return out;
     }
     if (!has_ || index < 0 || el_.type() != ET::ARRAY)
@@ -696,10 +639,7 @@ JsonIn JsonIn::get(const char *key) const
 
 JsonIn JsonIn::get(const char *key, const JsonIn &def) const
 {
-    // Single findMember scan (M-3): previously isMember(key) scanned the
-    // object and operator[](key) scanned it again; one scan decides both
-    // presence and value now.
-    if (hasFallback_) return def;  // scalar fallbacks have no members
+    if (hasFallback_) return def;
     if (!has_ || !key || el_.type() != ET::OBJECT) return def;
     simdjson::dom::object obj;
     if (el_.get_object().get(obj) != simdjson::SUCCESS) return def;
@@ -816,9 +756,6 @@ bool JsonIn::empty() const
 {
     return size() == 0;
 }
-
-// ── iteration ───────────────────────────────────────────────────────────
-
 JsonIn JsonIn::iterator::operator*() const
 {
     JsonIn out;
@@ -827,7 +764,6 @@ JsonIn JsonIn::iterator::operator*() const
     out.doc_ = doc_;
     if (hasIt_)
     {
-        // O(1) dereference through the cached iterator (advanced by ++).
         out.el_ = isObject_ ? (*objIt_).value : *arrIt_;
     }
     else if (isObject_)
@@ -902,4 +838,4 @@ JsonIn::iterator JsonIn::end() const
     it.i_ = it.n_;
     return it;
 }
-}  // namespace utils
+}

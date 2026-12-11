@@ -3,8 +3,6 @@
 
     <string name="default_web_client_id">949245171942-adivjii6oo734t4hlcgqunuej5v6mveg.apps.googleusercontent.com</string>
     <string name="error_no_google_account">لم يتم العثور على حساب Google أو تم إلغاء العملية</string>
-
-    <!-- Legal pages now live on the owned domain (were throwaway Netlify subdomains). Paths are key-derived; the server must serve them. -->
     <string name="privacy_policy_url">https://ghassanstore.ma/privacy-policy</string>
     <string name="terms_url">https://ghassanstore.ma/terms</string>
     <string name="data_deletion_url">https://ghassanstore.ma/data-deletion</string>

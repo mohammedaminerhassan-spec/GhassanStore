@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Bounded concurrent read-only load probe used by run-runtime-smoke.sh.
-#
-# Sends REQUESTS GET requests against FEED_PATH with CONCURRENCY workers and
-# prints a summary. The caller asserts the "errors: N" line, so a failed or
-# timed-out request must be counted as an error, never silently ignored.
 set -uo pipefail
 
 REQUESTS="${REQUESTS:-100}"
@@ -34,7 +29,6 @@ worker() {
 pids=()
 remaining="$REQUESTS"
 for ((w = 0; w < CONCURRENCY && remaining > 0; w++)); do
-    # Spread the remaining requests over the remaining workers.
     n=$(( (remaining + (CONCURRENCY - w) - 1) / (CONCURRENCY - w) ))
     worker "$n" "$WORK/w$w" &
     pids+=($!)
@@ -63,7 +57,4 @@ echo "concurrency: $CONCURRENCY"
 echo "ok:          $ok"
 echo "errors:      $errors"
 echo "mean_ms:     $mean_ms"
-
-# A non-200 page is an error for the caller, but the summary above is the
-# contract: exit 0 so the caller can report per-phase numbers.
 exit 0

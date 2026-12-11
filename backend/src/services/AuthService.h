@@ -10,8 +10,6 @@ struct AuthResult {
     std::string accessToken;
     std::string refreshToken;
     std::string error;
-    // Serialized user object (JsonBuilder string built in buildSuccess);
-    // controllers embed it verbatim with rawField("user", ...).
     std::string userJson;
     std::string userEmail{};
 };
@@ -30,9 +28,6 @@ public:
     bool revokeRefreshToken(const std::string& token);
     struct RefreshResult { std::string accessToken; std::string refreshToken; std::string userId; bool ok=false; };
     RefreshResult refreshAccessRotating(const std::string& refreshToken);
-    // outName/outAvatar (optional) receive the VERIFIED name/picture claims
-    // from the token payload; callers must prefer them over any
-    // client-supplied profile fields.
     bool verifyGoogleIdToken(const std::string& idToken, std::string& outEmail, std::string& outSubject,
                              std::string* outName = nullptr, std::string* outAvatar = nullptr);
 private:

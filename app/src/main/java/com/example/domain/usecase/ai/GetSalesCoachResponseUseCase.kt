@@ -53,7 +53,6 @@ class GetSalesCoachResponseUseCase @Inject constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            // F-41: typed leaves (Timeout/NoConnection/…) instead of raw Unknown.
             Result.Error(AppErrorMapper.fromThrowable(e))
         }
     }
@@ -80,7 +79,6 @@ class GetSalesCoachResponseUseCase @Inject constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            // F-41: typed leaves (Timeout/NoConnection/…) instead of raw Unknown.
             Result.Error(AppErrorMapper.fromThrowable(e))
         }
     }
@@ -106,7 +104,6 @@ class GetSalesCoachResponseUseCase @Inject constructor(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            // F-41: typed leaves (Timeout/NoConnection/…) instead of raw Unknown.
             Result.Error(AppErrorMapper.fromThrowable(e))
         }
     }

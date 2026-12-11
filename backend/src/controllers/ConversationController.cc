@@ -45,9 +45,6 @@ long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
-// Governor admission at handler entry, BEFORE bearerUid/body parse on the
-// I/O thread; the ticket is moved into the offload call so the slot is
-// held across queueing + execution (same pattern as PaymentController).
 bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor::Ticket& ticket) {
     if (ticket.admitted()) return true;
     auto r = errorResp(k503ServiceUnavailable, "overloaded");
@@ -55,8 +52,6 @@ bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor
     cb(r);
     return false;
 }
-// Commits via Drogon's async commit and blocks the worker thread until
-// PostgreSQL confirms, so fan-out/acks never precede durability.
 bool commitAndWaitConv(std::shared_ptr<drogon::orm::Transaction>& trx) {
     auto done = std::make_shared<std::promise<bool>>();
     trx->setCommitCallback([done](bool ok) {
@@ -71,9 +66,6 @@ bool commitAndWaitConv(std::shared_ptr<drogon::orm::Transaction>& trx) {
         return false;
     }
 }
-// Stored product/location blobs were validated as objects at ingress, so
-// history/broadcast embed the raw stored string verbatim after a cheap
-// simdjson re-validation -- no value-tree round-trip per row.
 bool isStoredObjectJson(const std::string& raw) {
     if (raw.empty() || raw.size() > 65536) return false;
     const auto doc = ::utils::JsonIn::parse(raw);
@@ -85,8 +77,6 @@ bool extractLocation(const ::utils::JsonIn& src, std::string& out) {
     double lat = 0.0, lng = 0.0;
     std::string address, name;
     try {
-        // Coordinates must be present and numeric (a missing pair used to
-        // default to a valid 0,0 and broadcast a bogus location).
         const auto latV = src.isMember("lat") ? src.get("lat") : src.get("latitude");
         const auto lngV = src.isMember("lng") ? src.get("lng") : src.get("longitude");
         if (!latV.isNumeric() || !lngV.isNumeric()) return false;
@@ -99,8 +89,6 @@ bool extractLocation(const ::utils::JsonIn& src, std::string& out) {
         }
     if (!(lat >= -90.0 && lat <= 90.0) || !(lng >= -180.0 && lng <= 180.0)) return false;
     if (address.empty() && name.empty()) return false;
-    // Sorted key order (address,lat,lng,name) matches the old jsoncpp
-    // compactJson byte output for stored location blobs.
     ::utils::JsonBuilder b;
     b.beginObj().strField("address", address).numField("lat", lat).numField("lng", lng).strField("name", name).endObj();
     out = b.take();
@@ -322,8 +310,6 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
         "COALESCE(m.duration_seconds,0) AS duration_seconds,COALESCE(m.file_name,'') AS file_name,"
         "COALESCE(m.file_size,0) AS file_size,COALESCE(m.mime_type,'') AS mime_type,"
         "COALESCE(m.thumbnail_url,'') AS thumbnail_url,"
-        // left(..., 8192) bounds the payload of a page: a legacy row that
-        // still carries a large blob cannot blow the response up to megabytes.
         "left(COALESCE(m.product_json,''),8192) AS product_json";
     const std::string base =
         "SELECT " + messageCols +
@@ -382,9 +368,6 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                         r["message_type"].as<std::string>() == "location") {
                         const std::string productRaw = r["product_json"].as<std::string>();
                         if (isStoredObjectJson(productRaw)) {
-                            // Location payloads are emitted ONLY under
-                            // "location": also putting them under "product"
-                            // made Android fabricate an empty product card.
                             if (r["message_type"].as<std::string>() == "location") out.rawField("location", productRaw);
                             else out.rawField("product", productRaw);
                         }
@@ -458,18 +441,12 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     if (text.size() > 2000 || media.size() > 4096 || idem.size() > 128 ||
         fileName.size() > 255 || mimeType.size() > 128 || thumbnailUrl.size() > 4096 ||
         productJson.size() > 8192 || !validMessageType(type)) {
-        // A shared product is a small object (id, title, price, currency,
-        // image). The old 64 KB ceiling meant a single message could carry a
-        // 64 KB blob, and a page of 100 such messages produced a 6.4 MB
-        // response that had to be parsed and re-serialised on both sides.
         cb(errorResp(k400BadRequest, "invalid_message"));
         return;
     }
     const std::string blobJson =
         wantsLocation ? locationJson : productJson;
     auto* replyLoop = drogon::app().getLoop();
-    // Ticket is move-only; hold it in a shared_ptr so this lambda stays
-    // copyable for the std::function moderation callback below.
     auto continuePersistence = [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
                                 thumbnailUrl, blobJson, replyLoop,
                                 admissionPtr = std::make_shared<::utils::Governor::Ticket>(std::move(admission))](std::function<void(const HttpResponsePtr&)>&& workerCb) mutable {
@@ -477,21 +454,8 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
             [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
              thumbnailUrl, blobJson, replyLoop](auto&& done) {
                 if (!::utils::callerActive(uid)) { done(::utils::accountSuspendedResponse()); return; }
-                // Per-user chat send budget, shared with the WS path under the
-                // same "chat:mod:" key (single replica: the local pre-gate in
-                // sendMessage and the WS local check share this bucket; Redis
-                // counts REST sends across instances). Every text triggers a
-                // provider moderation call, so an unbounded loop would burn
-                // quota. 30/min is far above human use.
                 {
                     long long hits = 0;
-                    // Fail closed on a Redis outage via the local fallback
-                    // counter (every REST send triggers a moderation call).
-                    // Redis-outage fallback uses a SEPARATE local bucket: the
-                    // I/O-thread pre-gate below already incremented the local
-                    // "chat:mod:" bucket for this same request, so falling
-                    // back to the same key double-counted every REST send
-                    // during an outage (effective limit 15/min, drifting).
                     const bool counted = ::utils::RedisCache::instance().incrWithTtl("chat:mod:" + uid, 60, hits)
                                       || ::utils::RedisCache::instance().incrLocalWithTtl("chat:modfb:" + uid, 60, hits);
                     if (!counted || hits > 30) {
@@ -499,19 +463,10 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                         return;
                     }
                 }
-                // The transaction handle is declared outside the try block so that
-                // the catch clauses can roll it back explicitly. Drogon COMMITS a
-                // transaction whose destructor runs without an explicit commit or
-                // rollback, which used to commit the conversation sequence bump
-                // even though the message row had never been inserted.
                 std::shared_ptr<drogon::orm::Transaction> trx;
                 try {
                     auto db = dbClient();
                     if (!db) { done(errorResp(k503ServiceUnavailable, "database_unavailable")); return; }
-                    // A private attachment must be an upload owned by the
-                    // sender; otherwise a message could reference somebody
-                    // else's private file and grant the sender download access.
-                    // Public URLs must pass the public-media allowlist.
                     const bool mediaUrlOk = media.empty() || ::utils::MediaCleanup::isPrivateMediaUrl(media) ||
                                             ::utils::MediaCleanup::isAllowedPublicMediaReference(media, false);
                     const bool thumbOk = thumbnailUrl.empty() || ::utils::MediaCleanup::isPrivateMediaUrl(thumbnailUrl) ||
@@ -592,9 +547,6 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                         try { ts = winner[0]["timestamp"].as<long long>(); } catch (...) {}
                     }
                 }
-                // Durable commit BEFORE fan-out/ack: trx.reset() commits
-                // asynchronously, so the old code could broadcast and ack a
-                // message PostgreSQL then rejected.
                 if (!commitAndWaitConv(trx)) {
                     done(errorResp(k503ServiceUnavailable, "message_send_failed"));
                     return;
@@ -603,9 +555,6 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 ::utils::JsonBuilder out;
                 out.beginObj().strField("type", "new_message").strField("conversation_id", id).strField("conversationId", id)
                    .key("message").beginObj().strField("id", msgId).strField("sender_id", uid).strField("senderId", uid);
-                // The WebSocket send path includes these; without them the REST
-                // broadcast (the only path the Android client actually uses)
-                // left every live message with a blank sender name/avatar.
                 {
                     std::string sname, savatar;
                     try {
@@ -630,9 +579,6 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
                 out.intField("conversation_seq", seq).intField("createdAt", ts).endObj().endObj();
                 const std::string encoded = out.take();
-                // Duplicate (idempotent retry): the original broadcast
-                // already happened — re-sending new_message would
-                // double-deliver (the push below was already gated).
                 if (!duplicate) {
                     auto fanout = [uid, target, encoded] {
                         ChatWsController::sendToUser(uid, encoded);
@@ -642,16 +588,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                     else fanout();
                 }
                 if (!duplicate) {
-                    // The WebSocket path already skips the push for a live recipient.
-                    // The REST path did not, so every message cost a DB insert plus
-                    // up to 10 sequential FCM HTTPS calls even when the peer was online.
                     if (!ChatWsController::isUserConnected(target)) {
-                        // conversations.other_user_name is a single stored column describing
-                        // the peer of whoever created the conversation - not the sender of
-                        // this message. Passing it through made the push title show the
-                        // recipient's own name whenever the recipient sent the message.
-                        // Leave it empty so pushChatNotification resolves the real sender
-                        // from merchants (one PK lookup, already offloaded).
                         pushChatNotification(uid, target, id,
                                              text.empty() ? std::string("\xF0\x9F\x93\x8E مرفق") : text,
                                              std::string(), std::string());
@@ -671,14 +608,6 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
             }
         }, std::move(workerCb), std::move(*admissionPtr));
     };
-    // Attachment-only messages (voice/image/file with no caption) used to
-    // skip moderation entirely. Moderate whatever user-controlled text is
-    // available (caption, else file name); media ownership is re-checked in
-    // the persistence transaction below.
-    // Cheap local pre-moderation gate: the authoritative Redis budget is
-    // checked inside the persistence worker, but moderation (provider spend)
-    // happens before that. This per-instance counter sheds floods before any
-    // provider call; the worker check remains the global authority.
     {
         long long preHits = 0;
         if (!::utils::RedisCache::instance().incrLocalWithTtl("chat:mod:" + uid, 60, preHits) || preHits > 30) {
@@ -688,10 +617,6 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     }
     const std::string modText = !text.empty() ? text : fileName;
     if (!g_ai && !modText.empty()) {
-        // No AiService constructed at all: same fail-closed semantics as a
-        // provider failure (mirrors Social comments), unless the permissive
-        // escape hatch is explicitly on. Previously this skipped moderation
-        // and persisted the message unmoderated.
         if (!::utils::strictEnvBool("MODERATION_PERMISSIVE_WITHOUT_KEY")) {
             cb(errorResp(k503ServiceUnavailable, "moderation_unavailable"));
             return;
@@ -715,8 +640,6 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
                 if (*cbHolder) continuePersistence(std::move(*cbHolder));
             });
-        // moderateOnPoolAsync guarantees exactly one callback invocation
-        // (inline on saturation/null provider); no second handling here.
     } else {
         continuePersistence(std::move(cb));
     }
@@ -757,9 +680,6 @@ void ConversationController::markRead(const drogon::HttpRequestPtr& req,
                 if (!stored.empty() && !stored[0]["last_read_seq"].isNull()) {
                     try { storedSeq = stored[0]["last_read_seq"].as<long long>(); } catch (...) {}
                 }
-                // Real remaining unread count (0 only when actually caught
-                // up): a partial mark-read (seq < last_seq) must report the
-                // messages still unread, not a hard-coded 0.
                 long long unreadRemaining = 0;
                 {
                     auto cnt = db->execSqlSync(

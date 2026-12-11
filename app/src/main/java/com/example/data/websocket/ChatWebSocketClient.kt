@@ -74,17 +74,12 @@ data class ProductShareDto(
     val image: String
 )
 @Singleton
-// The WebSocketListener overrides name their first parameter `ws`, while the
-// supertype calls it `webSocket`. Renaming it would shadow the `webSocket`
-// field inside onFailure/onClosed, so the naming warning is suppressed.
 @Suppress("PARAMETER_NAME_CHANGED_ON_OVERRIDE")
 class ChatWebSocketClient @Inject constructor(
     private val secureStorage: SecureStorage,
     @javax.inject.Named("ws_client") private val client: OkHttpClient,
     @com.example.core.common.ApplicationScope private val appScope: CoroutineScope
 ) {
-    // Written from OkHttp callback threads and read from coroutines, so they
-    // need volatile semantics (visibility), not just happens-to-work.
     @Volatile
     private var webSocket: WebSocket? = null
     @Volatile
@@ -107,10 +102,6 @@ class ChatWebSocketClient @Inject constructor(
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val events: SharedFlow<ChatWsEvent> = _events.asSharedFlow()
-    // G-19: NewMessage gets its own deep-buffer flow — ephemeral typing /
-    // presence floods on `events` can no longer evict undelivered messages.
-    // NOTE for UI shard: ChatViewModel must collect `messageEvents` for
-    // NewMessage and `events` for everything else.
     private val _messageEvents = MutableSharedFlow<ChatWsEvent.NewMessage>(
         replay = 0,
         extraBufferCapacity = 8192,
@@ -133,8 +124,6 @@ class ChatWebSocketClient @Inject constructor(
     var onReconnected: (() -> Unit)? = null
     fun connect(url: String) {
         if (currentToken().isNullOrBlank()) return
-        // A malformed BASE_URL used to throw from Request.Builder().url() on
-        // every reconnect attempt. Fail once, quietly, instead.
         if (url.toHttpUrlOrNull() == null) {
             Log.w("ChatWS", "refusing to connect to an invalid WebSocket URL")
             return
@@ -145,9 +134,6 @@ class ChatWebSocketClient @Inject constructor(
         reconnectAttempt = 0
         doConnect()
     }
-    // Process-lifetime entry point (MainActivity on login, ChatInboxPersister
-    // after a silent refresh): call signaling must not depend on
-    // ChatViewModel ever being created. Idempotent while already connected.
     fun connectDefault() {
         val base = com.example.BuildConfig.BASE_URL.trimEnd('/')
         val wsBase = when {
@@ -158,8 +144,6 @@ class ChatWebSocketClient @Inject constructor(
         connect("$wsBase/api/v1/ws/chat")
     }
     private fun doConnect() {
-        // G-21: socket creation is serialized; generation bumps inside the
-        // lock so concurrent connects cannot leak orphan sockets.
         synchronized(connectLock) { doConnectLocked() }
     }
     private fun doConnectLocked() {
@@ -239,12 +223,6 @@ class ChatWebSocketClient @Inject constructor(
                             ))
                         }
                         "error" -> {
-                            // Two backend shapes: {error:<code>} sync and
-                            // {code:<CODE>,reason|message} async. Surface the
-                            // machine code (callers distinguish moderation vs
-                            // busy vs persist failures), and map the
-                            // handshake-auth failure to AuthExpired so the
-                            // persister refreshes the token and reconnects.
                             val errField = json.optString("error", "")
                             val codeField = json.optString("code", "")
                             if (errField == "unauthorized" || codeField == "unauthorized") {
@@ -288,9 +266,6 @@ class ChatWebSocketClient @Inject constructor(
                 _connectionState.value = false
                 if (response?.code == 401) {
                     _events.tryEmit(ChatWsEvent.AuthExpired)
-                    // Keep retrying with backoff: once any HTTP call refreshes
-                    // the token, the next attempt connects again. Returning here
-                    // left chat/calls dead until a chat screen was opened.
                     scheduleReconnect()
                     return
                 }
@@ -313,9 +288,6 @@ class ChatWebSocketClient @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            // OkHttp can throw synchronously for a bad URL or a broken DNS
-            // lookup. On offline phones this repeated on every reconnect and
-            // escaped into the application scope, killing the process.
             webSocket = null
             _connectionState.value = false
             Log.w("ChatWS", "connect failed: ${t.message}")
@@ -427,7 +399,6 @@ class ChatWebSocketClient @Inject constructor(
         val ws = webSocket ?: return false
         return try { ws.send(json.toString()) } catch (_: Throwable) { false }
     }
-    /** G-10: persister-side delayed reconnect (never a hard disconnect). */
     fun reconnectDelayed() {
         if (targetUrl.isBlank()) {
             connectDefault()
@@ -436,15 +407,12 @@ class ChatWebSocketClient @Inject constructor(
         scheduleReconnect()
     }
     private fun scheduleReconnect() {
-        // No token (logged out) or no scope (not connected yet): nothing to retry.
         if (currentToken().isNullOrBlank()) return
         reconnectJob?.cancel()
         val delay = calculateBackoff()
         reconnectAttempt++
         val gen = generation.get()
         reconnectJob = scope?.launch {
-            // G-20: background waits reschedule instead of dying silently —
-            // the loop simply re-checks foreground after each backoff.
             while (true) {
                 kotlinx.coroutines.delay(delay)
                 if (gen != generation.get()) return@launch
@@ -472,8 +440,6 @@ class ChatWebSocketClient @Inject constructor(
         reconnectJob = null
         try { webSocket?.close(1000, "User disconnected") } catch (_: Throwable) {}
         webSocket = null
-        // G-19/M-19: subscriptions survive a plain disconnect (reconnect
-        // resubscribes them in onOpen); logout uses clearSubscriptions().
         reconnectAttempt = 0
         hadConnectedBefore = false
         _connectionState.value = false
@@ -481,9 +447,6 @@ class ChatWebSocketClient @Inject constructor(
     fun clearSubscriptions() {
         synchronized(subscribedConversations) { subscribedConversations.clear() }
     }
-    // G-20: in background FCM is the wakeup path — close the socket (its
-    // 25s ping otherwise holds the radio forever) unless a call is live.
-    // Messages persist server-side and re-sync on foreground reconnect.
     fun onAppBackground() {
         reconnectJob?.cancel()
         reconnectJob = null

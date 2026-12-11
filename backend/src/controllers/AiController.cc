@@ -26,8 +26,6 @@ std::string userId(const HttpRequestPtr& req) {
     return ::utils::bearerUid(req);
 }
 HttpResponsePtr err(HttpStatusCode code,const char* msg){ auto r=::utils::jsonError(msg); r->setStatusCode(code); return r; }
-// Pre-admission at handler entry (before token verify / body parse on the
-// I/O thread); the ticket is moved into the offload call.
 bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor::Ticket& ticket) {
     if (ticket.admitted()) return true;
     auto r = err(k503ServiceUnavailable, "overloaded");
@@ -50,8 +48,6 @@ drogon::orm::DbClientPtr dbClient(){
     if(g_db) return g_db;
     try{ return drogon::app().getDbClient(); }catch(...){ return nullptr; }
 }
-// Unified quota service lives in utils/AiQuota.h (shared with
-// ModerationController); alias + wrapper keep call sites unchanged.
 using QuotaResult = ::utils::AiQuotaResult;
 QuotaResult aiQuotaCheck(const std::string& uid, int cap, const char* quotaClass) {
     return ::utils::aiQuotaCheck(uid, cap, quotaClass, 1);
@@ -83,8 +79,6 @@ void AiController::productAnalyze(const HttpRequestPtr& req, std::function<void(
         arrayHasImages = !body["image_uris"].asStringSafe().empty();
     if (productId.size()>128 || title.size()>200 || desc.size()>5000 || category.size()>100 || price<0) { cb(err(k400BadRequest,"invalid_product_analysis")); return; }
     const bool hasImages = arrayHasImages || body.get("logo_uri","").asStringSafe().size()>0;
-    // The quota probe talks to Redis, which is a blocking network round-trip:
-    // it must run on a worker thread, never on a Drogon I/O thread.
     ::utils::offloadCallback(::utils::WorkerPools::readPool(), [uid,productId,title,desc,category,price,hasImages](auto&& done){
         try{
             const auto quota = aiQuotaCheck(uid, kAiDailyCap, "ai");
@@ -133,9 +127,6 @@ void AiController::productScore(const HttpRequestPtr& req,std::function<void(con
         if (quota == QuotaResult::Exceeded) return err(k429TooManyRequests,"ai_quota_exceeded");
         auto db=dbClient();
         if(!db) return err(k503ServiceUnavailable,"database_unavailable");
-        // GSA-013 FIX: authorisation must be decided BEFORE the cache is read.
-        // A cheap 3-column PK lookup keeps the cache useful without leaking a
-        // hidden/pending product's score to non-owners for the whole TTL.
         auto auth=db->execSqlSync("SELECT COALESCE(merchant_id::text,'') AS merchant_id,COALESCE(is_visible,false) AS is_visible,COALESCE(moderation_status,'') AS moderation_status FROM products WHERE id=$1 AND is_deleted=false",id);
         if(auth.empty()) return err(k404NotFound,"not_found");
         const bool isOwner = (auth[0]["merchant_id"].as<std::string>() == uid);
@@ -174,8 +165,6 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
             if (validToken(s,128)) cand.push_back(s);
         }
     }
-    // Page cap applies to BOTH branches: with candidate ids the OFFSET
-    // reached page*size up to 5,000,000 (expensive deep-offset scan).
     if (page > kRankedMaxPage) { cb(err(k400BadRequest, "page_too_deep")); return; }
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),[uid,page,size,cand](auto&& done){ try{
         const auto quota = aiQuotaCheck(uid, kTrackDailyCap, "track");
@@ -362,11 +351,8 @@ if(e.get("event_type","").asStringSafe().size()>64||e.get("product_id","").asStr
             if (visible.empty()) return ::utils::jsonResponseStr("{}");
             std::string evtLower = evt;
             for (auto& c : evtLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            // Self-view inflates the merchant's own funnel: never record it.
             if (evtLower == "view" && visible[0]["merchant_id"].as<std::string>() == uid)
                 return ::utils::jsonResponseStr("{}");
-            // Dedupe (user, product, type) within a 1h window: feed refreshes
-            // and client retries re-emit the same view/click many times.
             const std::string dedupeKey = "analytics:dedupe:" + uid + ":" + pid + ":" + evtLower;
             long long dc = 0;
             const bool counted = ::utils::RedisCache::instance().incrWithTtl(dedupeKey, 3600, dc)

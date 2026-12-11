@@ -222,8 +222,6 @@ fun ProfessionalModeScreen(
             result.fold(
                 onSuccess = { showWelcomeDialog = true },
                 onFailure = { error ->
-                    // Specific failure instead of blaming the network for
-                    // validation/auth/server rejections.
                     Toast.makeText(
                         context,
                         com.example.ui.state.userErrorString(
@@ -236,9 +234,6 @@ fun ProfessionalModeScreen(
             )
         }
     }
-
-    // Theme-aware surfaces (was a hard-coded always-black page that ignored
-    // light mode entirely, unlike every other screen in the app).
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -334,10 +329,6 @@ fun ProfessionalModeScreen(
             modifier = modifier
                 .fillMaxSize()
                 .background(LocalAppColors.current.background)
-                // No imePadding here: the bottomBar already applies it, and
-                // innerPadding accounts for the (keyboard-raised) bar.
-                // Padding for IME in BOTH places double-shrunk the viewport,
-                // clipping the focused field under the top bar (live bug).
                 .padding(innerPadding)
                 .verticalScroll(scrollState),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -387,9 +378,6 @@ fun ProfessionalModeScreen(
                         title = Localization.getString("pro_feat_store_title", lang),
                         subtitle = Localization.getString("pro_feat_store_desc", lang)
                     )
-                    // The activation endpoint (AuthController
-                    // activateProfessionalMode) only flips account_type and
-                    // store fields — no payment/charge path exists there.
                     Text(
                         text = Localization.getString("pro_mode_free_note", lang),
                         color = LocalAppColors.current.onSurfaceMuted,
@@ -421,8 +409,6 @@ fun ProfessionalModeScreen(
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
-
-                        // Cover & Avatar Picker
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()

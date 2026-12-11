@@ -36,7 +36,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
-@Suppress("DEPRECATION") // LocalClipboardManager still functional; see AiChatScreen note.
+@Suppress("DEPRECATION")
 @Composable
 fun BarcodeDetailScreen(
     productId: String,
@@ -45,8 +45,6 @@ fun BarcodeDetailScreen(
     onOpenProduct: (String) -> Unit = {}
 ) {
     val products by productViewModel.products.collectAsStateWithLifecycle()
-    // The list is a bounded snapshot, so a product that is not in it is not
-    // necessarily missing: fetch it from the server before giving up.
     var fetched by remember(productId) { mutableStateOf<com.example.data.database.ProductEntity?>(null) }
     var loading by remember(productId) { mutableStateOf(true) }
     var retryKey by remember(productId) { mutableIntStateOf(0) }
@@ -177,17 +175,12 @@ fun BarcodeDetailScreen(
                     InfoRow("الكمية", "${product.quantity}")
                     if (product.barcodeValue.isNotBlank()) {
                         InfoRow("الباركود", product.barcodeValue)
-                        // Only show the type when the server recorded one;
-                        // guessing CODE_128 for every numeric code mislabels
-                        // EAN/UPC barcodes.
                         InfoRow("النوع", product.barcodeType.ifBlank { "غير محدد" })
                     }
                     if (product.description.isNotBlank()) {
                         Text(product.description, color = LocalAppColors.current.onSurface, fontSize = 13.sp, lineHeight = 18.sp)
                     }
                     Text(
-                        // Plain product view — no scanning happened here, so
-                        // do not claim a successful scan or verification.
                         "بيانات المنتج كما أدخلها البائع",
                         color = Success,
                         fontSize = 11.sp,

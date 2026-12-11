@@ -2,9 +2,6 @@ package com.example.data.repository
 internal fun parseErrorCode(response: retrofit2.Response<*>): String {
     return try {
         response.errorBody()?.use { body ->
-            // M-13: bounded peek — contentLength is -1 for chunked bodies, so
-            // body.string() could slurp an unbounded proxy HTML error page.
-            // request() stops at EOF/64KiB without consuming more than that.
             val source = body.source()
             val available = try { source.request(64L * 1024L) } catch (_: Exception) { false }
             if (!available && source.buffer.size == 0L) return@use ""
@@ -20,12 +17,6 @@ internal fun parseErrorCode(response: retrofit2.Response<*>): String {
 }
 internal fun isRemoteUri(uri: String): Boolean =
     uri.startsWith("http://") || uri.startsWith("https://")
-/**
- * Seconds from a `Retry-After` header (integer-seconds form only; the
- * backend always sends delta-seconds — Governor 2s, moderation 30s, auth
- * 60s, vision 300s). Capped at 300 so a hostile/buggy value cannot park a
- * retry loop for hours. Null when absent or unparsable.
- */
 internal fun parseRetryAfterSeconds(headers: okhttp3.Headers): Long? {
     val raw = (headers["Retry-After"] ?: headers["retry-after"])?.trim() ?: return null
     val seconds = raw.toLongOrNull() ?: return null

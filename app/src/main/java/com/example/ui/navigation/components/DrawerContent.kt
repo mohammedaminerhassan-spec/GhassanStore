@@ -57,8 +57,6 @@ fun DrawerContent(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-        // The menu scrolls (small screens / large font scales used to clip the
-        // bottom items away); the account action stays pinned at the bottom.
         Column(
             modifier = Modifier
                 .weight(1f)

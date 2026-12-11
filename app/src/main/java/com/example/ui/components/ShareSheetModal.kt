@@ -48,10 +48,6 @@ data class SharePayload(
     val shareText: String,
     val productShare: ProductShareDto? = null
 )
-
-// Recipient model lives in ChatViewModel (ShareRecipientUiModel): the
-// derivation moved VM-side (see ChatViewModel.shareRecipients).
-
 private fun android.content.Context.findComponentActivity(): androidx.activity.ComponentActivity? {
     var ctx: android.content.Context = this
     while (true) {
@@ -66,15 +62,9 @@ fun ShareSheetModal(
     payload: SharePayload,
     onDismiss: () -> Unit,
     chatViewModel: ChatViewModel? = null,
-    // Required (was a hiltViewModel() default creating a SECOND ShopViewModel
-    // inside destinations). Both call sites pass the hoisted instance.
     shopViewModel: ShopViewModel
 ) {
     val context = LocalContext.current
-    // Inside a NavHost destination the default hiltViewModel() would create a
-    // SECOND ChatViewModel (its own WebSocket collectors, and on dispose it
-    // clears the shared active conversation). Always resolve the
-    // activity-scoped one (unconditional — a non-activity host is a bug).
     val chatVm: ChatViewModel = chatViewModel ?: run {
         val activity = context.findComponentActivity()
             ?: error("ShareSheetModal must be hosted by a ComponentActivity")
@@ -82,9 +72,6 @@ fun ShareSheetModal(
     }
     val colors = LocalAppColors.current
     val scope = rememberCoroutineScope()
-
-    // Recipients are derived in ChatViewModel (conversations + merchants +
-    // current-user exclusion); the modal only applies the name filter.
     val allRecipients by chatVm.shareRecipients.collectAsStateWithLifecycle()
 
     var showChatPicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -95,8 +82,6 @@ fun ShareSheetModal(
         )
     ) { mutableStateOf<List<String>>(emptyList()) }
     var isSending by remember { mutableStateOf(false) }
-    // Targets already served during this sheet session: a retry after a
-    // partial failure must not re-send to everyone (see stable keys below).
     val sentTargetIds = remember(payload) { mutableStateListOf<String>() }
 
     LaunchedEffect(showChatPicker) {
@@ -141,8 +126,6 @@ fun ShareSheetModal(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-
-                    // Option 1: Share in Chat (WhatsApp-style recipient picker)
                     ShareOptionRow(
                         icon = Icons.AutoMirrored.Filled.Chat,
                         iconBg = Brand,
@@ -150,8 +133,6 @@ fun ShareSheetModal(
                         subtitle = "أرسل مباشرة إلى أي شخص داخل التطبيق",
                         onClick = { showChatPicker = true }
                     )
-
-                    // Option 2: Share via Other Apps
                     ShareOptionRow(
                         icon = Icons.Default.Share,
                         iconBg = Color(0xFF10B981),
@@ -169,8 +150,6 @@ fun ShareSheetModal(
                             onDismiss()
                         }
                     )
-
-                    // Option 3: Copy Direct Link
                     ShareOptionRow(
                         icon = Icons.Default.Link,
                         iconBg = Color(0xFF3B82F6),
@@ -337,10 +316,6 @@ fun ShareSheetModal(
                                                 target.avatar
                                             )
                                         if (!convId.isNullOrBlank()) {
-                                            // Stable per-(payload, target) idempotency
-                                            // key: even if this sheet session dies,
-                                            // a later retry de-dupes server-side
-                                            // instead of duplicating messages.
                                             val shareKey = "sh_${payload.shareUrl.hashCode()}_${target.userId}"
                                             val ok = if (product != null) {
                                                 chatVm.sendProductMessageAwait(convId, product, shareKey)
@@ -354,7 +329,6 @@ fun ShareSheetModal(
                                         }
                                     }
                                 } catch (_: Exception) {
-                                    // fall through to the failure toast
                                 } finally {
                                     isSending = false
                                 }

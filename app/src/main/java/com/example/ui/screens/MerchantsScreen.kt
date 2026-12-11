@@ -57,10 +57,6 @@ fun MerchantsScreen(
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
     var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
-    // Filter/sort off the main thread (produceState on Default): was a
-    // composition-time remember over the whole merchant list. (Paging to a
-    // MerchantStore-backed source remains a note for the data shard — the
-    // local list is already windowed below via visibleMerchantLimit.)
     val filteredMerchants by produceState(
         initialValue = emptyList<com.example.data.database.MerchantEntity>(),
         allMerchants, searchQuery, selectedTab, currentUser?.id
@@ -101,9 +97,6 @@ fun MerchantsScreen(
                         if (visibleMerchantLimit <= filteredMerchants.size) {
                             visibleMerchantLimit += 40
                         }
-                        // While searching, filter locally only — pulling
-                        // more server pages mid-search re-sorts the visible
-                        // window under the user.
                         if (searchQuery.isBlank()) viewModel.loadMoreMerchants()
                     }
                 }
@@ -121,8 +114,6 @@ fun MerchantsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    // Theme-aware hero band: the hard-coded violet gradient
-                    // rendered dark even in light mode.
                     Brush.verticalGradient(
                         colors = if (colors.isDark) listOf(
                             Color(0xFF1A0A3D),
@@ -316,7 +307,6 @@ private fun MerchantCard(
             ) {
                 if (coverUrl.isNotBlank()) {
                     AsyncImage(
-                        // Non-square cover request (was square thumb crop).
                         model = rememberPosterRequest(coverUrl, 720, 280),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,

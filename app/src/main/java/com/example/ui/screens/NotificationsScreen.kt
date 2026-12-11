@@ -54,8 +54,6 @@ fun NotificationsScreen(
     val isLoading by notificationViewModel.isLoading.collectAsStateWithLifecycle(initialValue = false)
     val notifScope = rememberCoroutineScope()
     val notifContext = androidx.compose.ui.platform.LocalContext.current
-    // Surface delete/load failures (the screen never collected `error`, so a
-    // failed swipe-delete vanished silently and left a ghost row).
     LaunchedEffect(notifError) {
         notifError?.let {
             Toast.makeText(notifContext, it, Toast.LENGTH_SHORT).show()
@@ -66,8 +64,6 @@ fun NotificationsScreen(
         rawNotifications.map { dto ->
             val rawTs = dto.eventAt
             val tsMs = when {
-                // Undated notifications go to the oldest bucket (0) instead
-                // of being stamped "now" and shown as fresh today-items.
                 rawTs <= 0L -> 0L
                 rawTs < 10_000_000_000L -> rawTs * 1000L
                 else -> rawTs
@@ -83,8 +79,6 @@ fun NotificationsScreen(
             )
         }
     }
-    // No screen-level fetch: NotificationViewModel fetches on init and
-    // AppNavigation re-fetches on session change (was a triple fetch).
     val unreadCount = remember(notifications) { notifications.count { !it.isRead } }
     var selectedFilter by remember { mutableStateOf("الكل") }
     val filters = listOf("الكل", "متابعات", "إعجابات", "تعليقات", "رسائل", "طلبات")
@@ -288,8 +282,6 @@ fun NotificationsScreen(
                 }
             }
         } else {
-            // Single-pass remembered partition (was: Calendar per item per
-            // recomposition + `it !in today` linear scans = O(n²) jank).
             val (today, older) = remember(filteredNotifications) {
                 val nowCal = Calendar.getInstance()
                 val nowYear = nowCal.get(Calendar.YEAR)
@@ -373,17 +365,12 @@ private fun DismissibleNotification(
         confirmValueChange = { value ->
             if (value == SwipeToDismissBoxValue.EndToStart || value == SwipeToDismissBoxValue.StartToEnd) {
                 onDelete(notification.id) { ok ->
-                    // Server refused: un-dismiss the row instead of leaving
-                    // an invisible-but-present ghost.
                     if (!ok) scope.launch { dismissStateHolder.value?.reset() }
                 }
                 true
             } else false
         }
     )
-    // SideEffect (not LaunchedEffect): the holder is valid immediately after
-    // the first frame commits, so a fast server refusal can never race an
-    // unassigned holder and leave the row dismissed.
     SideEffect { dismissStateHolder.value = dismissState }
     SwipeToDismissBox(
         state = dismissState,
@@ -416,8 +403,6 @@ private fun NotificationCard(notification: InAppNotification, onClick: () -> Uni
             }
         }
     }
-    // No entrance animation: AnimatedVisibility(visible=true) replayed
-    // slide/fade on every scroll-into-view of every card.
     Card(
             onClick = onClick,
             modifier = Modifier.fillMaxWidth(),

@@ -34,9 +34,6 @@ bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor
     cb(r);
     return false;
 }
-// Commits via Drogon's async commit and blocks the (worker) thread until
-// PostgreSQL confirms, so clients are never told "done" before the
-// transaction is durable. Bounded wait; false on failure/timeout.
 bool commitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
     auto done = std::make_shared<std::promise<bool>>();
     trx->setCommitCallback([done](bool ok) {
@@ -136,10 +133,6 @@ void notifyStatusChange(drogon::orm::DbClientPtr db, const std::string& recipien
                         drogon::utils::getUuid(), recipient, "تحديث الطلب",
                         "طلبك " + orderId + " أصبح: " + status, meta);
                 } catch (...) {}
-                // FIX #3: replace sequential per-token sendToToken loop with a single
-                // sendBatch call. The old loop held a notificationPool thread for the
-                // cumulative RTT of N separate HTTPS requests (2-4s for 5-10 tokens).
-                // sendBatch fans out to all tokens in one HTTP round-trip.
                 try {
                     g_fcm->sendBatch(tokens, "تحديث الطلب",
                                      "طلبك " + orderId + " أصبح: " + status, "order", meta);
@@ -158,9 +151,6 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
     if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [req, uid]() {
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
-        // Per-user creation budget: every order decrements stock inside its
-        // transaction, so an unbounded loop can zero a victim product's
-        // inventory. Fail closed on a Redis outage (local fallback counter).
         {
             long long hits = 0;
             const bool counted = ::utils::RedisCache::instance().incrWithTtl("order:create:" + uid, 3600, hits)
@@ -183,11 +173,6 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         if (!validOrderId(orderId)) return err(k400BadRequest, "invalid_id");
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
-        // The transaction handle is declared OUTSIDE the try block so that
-        // every error path can roll it back explicitly. Drogon COMMITS a
-        // transaction whose destructor runs without an explicit commit or
-        // rollback, so an exception escaping this block used to commit the
-        // stock decrement even though the order row was never inserted.
         std::shared_ptr<drogon::orm::Transaction> trx;
         try {
             auto existing = db->execSqlSync(
@@ -220,7 +205,6 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 if (!prow[0]["moderation_status"].isNull())
                     moderationStatus = prow[0]["moderation_status"].as<std::string>();
             } catch (...) {
-                // Unknown visibility/moderation state must fail closed.
                 deleted = true;
                 visible = false;
                 moderationStatus.clear();
@@ -232,14 +216,7 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             int stock = 0;
             if (!prow[0]["quantity"].isNull()) { try { stock = prow[0]["quantity"].as<int>(); } catch (...) { stock = 0; } }
             if (stock < qty) { try { trx->rollback(); } catch (...) {} return err(k409Conflict, "insufficient_stock"); }
-            // Cap outstanding pending orders per buyer: many small orders
-            // must not park a product's stock indefinitely either (the
-            // hourly creation limiter alone does not bound the total).
             {
-                // Serialize per-buyer: without a lock, two concurrent
-                // transactions both count 49 pending and both insert,
-                // overshooting the cap. Transaction-scoped advisory lock
-                // keyed by buyer makes count+insert atomic per buyer.
                 trx->execSqlSync(
                     "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
                     "order:create:" + uid);
@@ -251,7 +228,6 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             }
             const std::string merchantId = prow[0]["merchant_id"].as<std::string>();
             if (merchantId == uid) { try { trx->rollback(); } catch (...) {} return err(k400BadRequest, "cannot_order_own_product"); }
-            // A banned merchant's products are not purchasable (fail closed).
             bool merchantBanned = true;
             try {
                 auto mrows = trx->execSqlSync("SELECT COALESCE(is_banned,false) AS is_banned FROM merchants WHERE id=$1", merchantId);
@@ -329,8 +305,6 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
                 return err(k503ServiceUnavailable, "commit_failed");
             }
             if (!duplicate) {
-                // Stock changed in this transaction: drop cached product
-                // detail/feed pages instead of serving stale quantity.
                 ::utils::LruCache::instance().del("product:" + productId);
                 ::utils::RedisCache::instance().del("product:" + productId);
                 ::utils::LruCache::incrementProductVersion();
@@ -360,10 +334,6 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         }
     }, std::move(cb), std::move(admission));
 }
-// Pending orders reserve stock from creation time. Without an expiry, a
-// buyer could park a product's entire inventory forever by simply never
-// paying/confirming. Cancel stale pendings (24h) and restock, reusing the
-// exact lock+restock+invalidate sequence from updateStatus=cancelled.
 void OrderController::expireStalePendingOrders() {
     if (!::utils::WorkerPools::analyticsPool().enqueue([] {
         try {
@@ -377,8 +347,6 @@ void OrderController::expireStalePendingOrders() {
                 "AND created_at < NOW() - INTERVAL '24 hours' "
                 "ORDER BY created_at ASC LIMIT 100");
             if (rows.empty()) break;
-            // Bound work per sweep run (a persistently failing row must not
-            // spin this loop forever refetching the same batch).
             if (++batches > 10) break;
             const std::size_t batchSize = rows.size();
             for (const auto& row : rows) {
@@ -446,7 +414,7 @@ void OrderController::list(const HttpRequestPtr& req, std::function<void(const H
     limit = std::clamp(limit, 1, 100);
     int offset = 0;
     try { if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset")); } catch (...) {}
-    offset = std::clamp(offset, 0, 2000);  // deep-OFFSET bound (cursor pagination is preferred)
+    offset = std::clamp(offset, 0, 2000);
     const std::string cursor = req->getParameter("cursor");
     ::utils::offloadResponse(::utils::WorkerPools::readPool(), [uid, role, limit, cursor, offset]() {
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
@@ -530,7 +498,6 @@ void OrderController::getOne(const HttpRequestPtr& req, std::function<void(const
         auto db = dbClient();
         if (!db) return err(k503ServiceUnavailable, "database_unavailable");
         try {
-            // Uniform 404 for missing AND other users' orders (no existence oracle).
             auto res = db->execSqlSync(
                 std::string("SELECT ") + kOrderColumns +
                 " FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=$1 AND (o.buyer_id=$2 OR o.merchant_id=$2)", id, uid);
@@ -577,7 +544,7 @@ static HttpResponsePtr updateStatusImpl(const std::string& uid, const std::strin
             if (to == "cancelled" && qty > 0 && !productId.empty()) {
                 trx->execSqlSync("SELECT id FROM products WHERE id=$1 FOR UPDATE", productId);
                 trx->execSqlSync("UPDATE products SET quantity = quantity + $1 WHERE id=$2", qty, productId);
-                restockProductId = productId;  // cache invalidated after durable commit below
+                restockProductId = productId;
             }
         } catch (...) {
             try { trx->rollback(); } catch (...) {}

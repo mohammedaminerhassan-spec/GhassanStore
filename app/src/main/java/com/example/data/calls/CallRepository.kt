@@ -17,15 +17,6 @@ class CallRepository @Inject constructor(
         bind(this)
     }
     suspend fun registerPushToken(fcmToken: String): Boolean {
-        // M-8: network FIRST, persist only on success. The old order stored
-        // ACTIVE_FCM_TOKEN before the request, so a failed registration
-        // still left a token logout believed was registered with the
-        // backend (and would "unregister" a token never registered).
-        // Remembering the *successfully registered* token lets logout
-        // unregister this device instead of leaving it subscribed to push
-        // notifications for the next user of the device.
-        // Decision (stated in report): Boolean/null signatures kept so J
-        // screens compile unchanged; HTTP codes are logged here instead.
         return try {
             val response = authApiService.registerPush(PushRegisterRequestDto(fcmToken, "android"))
             if (response.isSuccessful) {
@@ -49,9 +40,6 @@ class CallRepository @Inject constructor(
             if (response.isSuccessful) {
                 response.body()?.call
             } else {
-                // M-8: log the HTTP code (409=callee busy is B's backend
-                // concern; 401/429/5xx are distinguishable in logcat even
-                // though the Boolean/null API cannot surface them to J).
                 android.util.Log.w("CallRepository", "createCall http=${response.code()} type=$callType")
                 null
             }
@@ -93,10 +81,6 @@ class CallRepository @Inject constructor(
     }
     suspend fun fetchAgoraToken(channel: String): AgoraTokenResponseDto? {
         return try {
-            // M-8: uid=0 is a legacy wire field. The backend derives the
-            // RTC uid from the authenticated user and ignores this value
-            // (kept in AgoraTokenRequestDto for wire compat; do not rely
-            // on it, and the engine joins with uid=0/auto-assign too).
             val response = authApiService.agoraToken(AgoraTokenRequestDto(channel, 0))
             if (response.isSuccessful) {
                 response.body()

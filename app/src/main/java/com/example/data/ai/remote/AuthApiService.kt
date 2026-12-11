@@ -91,10 +91,6 @@ data class PushRegisterRequestDto(
 data class AgoraTokenRequestDto(
     @Json(name = "channel") val channel: String = "",
     @Json(name = "channel_name") val channel_name: String = "",
-    // M-8: DEPRECATED wire field. The backend derives the RTC uid from
-    // the authenticated user and ignores this value; kept only for wire
-    // compatibility (CallRepository always sends 0). Do not read it back
-    // as the join uid — AgoraTokenResponseDto.uid is authoritative.
     @Json(name = "uid") val uid: Long = 0
 ) {
     constructor(channelName: String, uid: Long = 0) : this(channel = channelName, channel_name = channelName, uid = uid)
@@ -139,9 +135,6 @@ data class CallRespondRequestDto(
 data class CallStatusResponseDto(
     @Json(name = "status") val status: String = ""
 )
-
-// GET /auth/me returns {"user": {...}} only (no token fields by design);
-// typing it as LoginResponseDto invited accidental token reliance.
 @JsonClass(generateAdapter = true)
 data class MeResponseDto(
     @Json(name = "user") val user: UserDto? = null
@@ -178,9 +171,6 @@ data class PasswordResetRequestDto(
 data class PasswordResetResponseDto(
     @Json(name = "message") val message: String = "",
     @Json(name = "code") val code: String = "",
-    // verify-reset-code returns {valid:true}; reset-password returns
-    // {message, ok:true}. Without these the verify step was indistinguishable
-    // from a failed call (message/code both empty).
     @Json(name = "valid") val valid: Boolean = false,
     @Json(name = "ok") val ok: Boolean = false
 )
@@ -213,8 +203,6 @@ data class UpdateProfileRequestDto(
     @Json(name = "phone") val phone: String = "",
     @Json(name = "avatar_uri") val avatarUri: String = "",
     @Json(name = "cover_uri") val coverUri: String = "",
-    // Nullable: null = leave unchanged on the server (backend null-guards
-    // store info), non-null (including "") = set/clear explicitly.
     @Json(name = "store_response_time") val storeResponseTime: String? = null,
     @Json(name = "store_payment_info") val storePaymentInfo: String? = null
 )
@@ -245,8 +233,6 @@ interface AuthApiService {
         @Header("Authorization") auth: String,
         @Body request: LogoutRequestDto = LogoutRequestDto()
     ): Response<Unit>
-    // DELETE with a body: password step-up for password accounts (the
-    // backend ignores it for social-only accounts without a password hash).
     @HTTP(method = "DELETE", path = "api/v1/auth/account", hasBody = true)
     suspend fun deleteAccount(@Body request: DeleteAccountRequestDto): Response<Unit>
     @GET("api/v1/auth/check-email")

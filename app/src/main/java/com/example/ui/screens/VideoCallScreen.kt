@@ -76,8 +76,6 @@ fun VideoCallScreen(
     var showControls by remember { mutableStateOf(true) }
     var finished by remember { mutableStateOf(false) }
     var permissionReady by remember { mutableStateOf(false) }
-    // Token fetch and RTC creation are single-flight. A call can be signalled
-    // as accepted and permissions can complete nearly simultaneously.
     var joinInProgress by remember { mutableStateOf(false) }
     var agoraManager by remember { mutableStateOf<AgoraCallManager?>(null) }
     var remoteUid by remember { mutableStateOf<Int?>(null) }
@@ -97,11 +95,6 @@ fun VideoCallScreen(
         agoraManager?.leave()
         CallSessionManager.clear()
         dismissCallNotification(context, callId)
-        // Do the backend/service cleanup BEFORE leaving the screen:
-        // onEndCall() pops the destination, which cancels
-        // rememberCoroutineScope() and used to abort endCall() /
-        // stopCallForegroundService() mid-flight (the peer kept ringing).
-        // Bounded so a hung network cannot freeze the call screen.
         scope.launch {
             kotlinx.coroutines.withTimeoutOrNull(3_000) {
                 if (notifyBackend && callId != null && callId > 0) {
@@ -112,23 +105,16 @@ fun VideoCallScreen(
             onEndCall()
         }
     }
-    // Without this, system back popped the destination and left the Agora
-    // channel, the foreground service and the ringing timeout running.
     BackHandler(enabled = true) {
-        // Confirm before ending: system back used to kill the call instantly.
         showEndConfirm = true
     }
     fun startJoin() {
-        // Read from the source-of-truth session, not a potentially older UI
-        // snapshot held by a long-lived event collector.
         val s = CallSessionManager.session.value ?: return
         if (finished || joinInProgress || agoraManager != null) return
         joinInProgress = true
         scope.launch {
             try {
                 val tokenInfo = CallRepository.fetchAgoraToken(s.channel)
-                // The user can end/switch calls while token issuance is in flight.
-                // Do not create an RTC engine for a session that no longer exists.
                 if (finished || CallSessionManager.session.value?.callId != s.callId) {
                     joinInProgress = false
                     return@launch
@@ -160,10 +146,6 @@ fun VideoCallScreen(
                             remoteUid = uid
                         }
                         override fun onRemoteUserOffline(uid: Int) {
-                            // A voice<->video switch leaves and rejoins with
-                            // a new uid: wait briefly for a rejoin instead of
-                            // ending the call. A real hangup also arrives as a
-                            // PeerEnded WS event.
                             if (remoteUid == uid) remoteUid = null
                             scope.launch {
                                 delay(6_000)
@@ -173,9 +155,6 @@ fun VideoCallScreen(
                             }
                         }
                         override fun onError(code: Int) {
-                            // Agora may invoke this from its worker thread;
-                            // the teardown touches UI state, Toasts and
-                            // navigation, so marshal it to the main thread.
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
                                 endCallLocally(true, "خطأ في المكالمة ($code)")
                             }
@@ -208,22 +187,17 @@ fun VideoCallScreen(
             val s = CallSessionManager.session.value
             if (s != null && (!s.isOutgoing || CallSessionManager.state.value == CallSessionManager.State.CONNECTED)) startJoin()
         } else if (audioOk && !cameraOk) {
-            // Mic-only downgrade: continue as a voice call instead of
-            // killing a call the user was willing to take.
             isCameraOn = false
             agoraManager?.setCameraEnabled(false)
             Toast.makeText(context, "تم رفض الكاميرا — ستستمر المكالمة صوتية", Toast.LENGTH_LONG).show()
             val s = CallSessionManager.session.value
             if (s != null && (!s.isOutgoing || CallSessionManager.state.value == CallSessionManager.State.CONNECTED)) startJoin()
         } else {
-            // No mic: rationale (retry/settings) before giving up.
             showPermissionRationale = true
         }
     }
     fun ensurePermissions() {
         if (permissionReady) {
-            // Already granted (or mic-only downgrade accepted): don't
-            // re-prompt on every re-entry.
             val s = CallSessionManager.session.value
             if (s != null && (!s.isOutgoing || CallSessionManager.state.value == CallSessionManager.State.CONNECTED)) startJoin()
             return
@@ -246,8 +220,6 @@ fun VideoCallScreen(
         }
         val existing = CallSessionManager.session.value
         if (existing != null) {
-            // Switching from the voice screen: already accepted, so no
-            // PeerAccepted event will arrive again.
             if (CallSessionManager.state.value == CallSessionManager.State.CONNECTED) isCallConnected = true
             ensurePermissions()
         } else {
@@ -275,8 +247,6 @@ fun VideoCallScreen(
     DisposableEffect(agoraManager) {
         val managerToLeave = agoraManager
         onDispose {
-            // Do not destroy the shared Agora engine or clear the session while
-            // switching to the voice screen.
             if (!CallSessionManager.isHandoffActive()) {
                 try { managerToLeave?.leave() } catch (_: Exception) {}
                 if (managerToLeave != null) {
@@ -286,8 +256,6 @@ fun VideoCallScreen(
             @Suppress("UNUSED_EXPRESSION") latestVideoManager
         }
     }
-    // A Unit-keyed collector outlives recompositions; always invoke the latest
-    // permission state and latest join callback from that collector.
     val latestPermissionReady by rememberUpdatedState(permissionReady)
     val latestStartJoin by rememberUpdatedState(newValue = { startJoin() })
     LaunchedEffect(Unit) {
@@ -312,8 +280,6 @@ fun VideoCallScreen(
                     }
                 }
                 is CallSignalEvent.CallFailed -> {
-                    // Guard like every other event: a stale failure for another
-                    // call must not tear down the active one.
                     if (event.callId == CallSessionManager.session.value?.callId) {
                         endCallLocally(true, "فشلت المكالمة")
                     }
@@ -346,8 +312,6 @@ fun VideoCallScreen(
         }
     }
     LaunchedEffect(showControls, controlsTick) {
-        // Auto-hide only once connected, and restart the countdown on any
-        // control interaction (mute/camera/speaker/flip bump controlsTick).
         if (showControls && isCallConnected) {
             delay(4000)
             showControls = false
@@ -416,7 +380,6 @@ fun VideoCallScreen(
     val seconds = callDuration % 60
     val durationText = "%02d:%02d".format(minutes, seconds)
     val infiniteTransition = rememberInfiniteTransition(label = "connecting_pulse")
-    // Connecting-state animations only tick while actually connecting.
     val pulse: State<Float> = if (!isCallConnected) {
         infiniteTransition.animateFloat(
             initialValue = 1f,
@@ -526,11 +489,6 @@ fun VideoCallScreen(
                             if (uid > 0) agoraManager?.setupRemoteVideo(uid, view)
                         }
                     },
-                    // Binding is driven by LaunchedEffect(agoraManager,
-                    // remoteUid, remoteSurface) above, so a manager that
-                    // arrives after the view (or a uid that changes) rebinds
-                    // exactly once — the old update block missed the
-                    // manager-arrives-late case and stayed black.
                     update = { },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -613,9 +571,6 @@ fun VideoCallScreen(
                             agoraManager?.setupLocalVideo(view)
                         }
                     },
-                    // No state writes / re-setup in update: factory runs once
-                    // per view, and LaunchedEffect(agoraManager, localSurface)
-                    // below binds whenever either side arrives/changes.
                     update = { },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -705,9 +660,6 @@ fun VideoCallScreen(
                             fontWeight = FontWeight.Medium
                         )
                     }
-                    // Single flip-camera affordance lives on the local
-                    // preview (PiP) — the duplicate top-bar button was
-                    // removed to avoid two competing tap targets.
                 }
             }
         }
@@ -765,8 +717,6 @@ fun VideoCallScreen(
                             activeColor = BrandLight,
                             enabled = onSwitchToVoice != null,
                             onClick = {
-                                // Callback check FIRST: previously the camera
-                                // was disabled even when no switch happened.
                                 if (onSwitchToVoice != null) {
                                     controlsTick++
                                     isCameraOn = false

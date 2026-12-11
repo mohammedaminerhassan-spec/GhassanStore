@@ -115,10 +115,6 @@ BEGIN
     END IF;
     RAISE NOTICE '24_conversation_seq_backfill: batched=% final_moves=% remaining_lag=%', v_fixed, v_moved, v_lag;
 END $$;
-
--- Renumber positive sequence numbers that collide within a conversation (a
--- legacy writer could issue the same conversation_seq twice); otherwise the
--- unique index below aborts and the whole migration chain stops.
 DO $$
 BEGIN
   WITH colliding AS (

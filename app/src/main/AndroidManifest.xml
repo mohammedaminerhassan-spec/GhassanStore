@@ -74,10 +74,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-
-            <!-- FCM notification taps are delivered with the server-side
-                 click_action as the intent action; without a matching
-                 filter the tap cannot resolve to this activity. -->
             <intent-filter>
                 <action android:name="OPEN_CHAT" />
                 <action android:name="OPEN_FOLLOW" />
@@ -162,11 +158,6 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
-
-        <!-- Without these, every notification rendered while the app is in the
-             background used the coloured adaptive launcher icon (and its
-             tinted background) instead of the monochrome status-bar glyph, and
-             notifications always posted to the "Miscellaneous" channel. -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_icon"
             android:resource="@drawable/ic_notification" />
@@ -181,13 +172,6 @@
             android:name=".data.calls.CallForegroundService"
             android:foregroundServiceType="microphone|camera"
             android:exported="false" />
-
-        <!-- WorkManager's expedited/foreground workers (reel uploads) call
-             startForeground with the dataSync type. The library manifest
-             element carries no foregroundServiceType, which crashes the
-             whole process on Android 14+ ("foregroundServiceType 0x1 is
-             not a subset of ... 0x0", live-verified in logcat repeatedly).
-             Declare the type here so the merged service accepts it. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync" />

@@ -1,5 +1,5 @@
 #include "WorkerPools.h"
-#include "Config.h"  // strictEnvInt: single strict env parser (H-8/H-10)
+#include "Config.h"
 #include <cstdlib>
 #include <algorithm>
 #include <cmath>
@@ -26,16 +26,13 @@ AsyncWorker& WorkerPools::analyticsPool() { static AsyncWorker analyticsWorker; 
 AsyncWorker& WorkerPools::metricsPool() { static AsyncWorker metricsWorker; return metricsWorker; }
 namespace {
 int envThreads(const char* name, int fallback, int ceiling) {
-    // strictEnvInt rejects junk/negatives to fallback and clamps+logs.
     return static_cast<int>(strictEnvInt(name, fallback, 1, ceiling));
 }
 std::size_t readCap(const char* name, std::size_t fallback, std::size_t ceiling) {
-    // Previously std::stoull("-1") wrapped to a huge size_t; strict parser
-    // rejects negatives to fallback.
     return static_cast<std::size_t>(strictEnvInt(name, static_cast<long long>(fallback), 1,
                                                   static_cast<long long>(ceiling)));
 }
-}  // namespace
+}
 double cgroupCpuQuota() {
     {
         std::ifstream v2("/sys/fs/cgroup/cpu.max");
@@ -76,15 +73,7 @@ void WorkerPools::startAll() {
     }
     if (effCores > 16) effCores = 16;
     const int poolCeiling = std::max(2, static_cast<int>(effCores) * 4);
-    // Reserve a small, explicit thread budget for the host. Each logical pool
-    // retains one worker for isolation, while lower-priority queues give up extra
-    // threads first when a small VM cannot support the configured totals.
     const int totalBudget = std::max(24, static_cast<int>(effCores) * 8);
-    // The read pool is the only pool whose throughput is bounded by the
-    // DATABASE connection pool: every cache miss performs a blocking
-    // execSqlSync, so a read thread can only ever have one query in flight.
-    // Sizing it below the number of database connections leaves connections
-    // idle and the read path artificially serialised.
     const int dbSlots = dbConnSlots();
     const int readDefault = std::max(2, std::min(dbSlots, 8));
     int t[16] = {
@@ -104,18 +93,11 @@ void WorkerPools::startAll() {
         envThreads("METRICS_THREADS", 1, poolCeiling),
         envThreads("VERIFY_THREADS", 1, poolCeiling),
     };
-    // I/O-wait pools (notif/media/webhook/moderation/ai: indices 7,8,9,10,11)
-    // spend their threads blocked on provider/DB HTTP, not burning CPU, so
-    // they are EXEMPT from the aggregate budget and keep configured sizes
-    // (with floors below). Counting them forced every such pool to 1 thread
-    // on the 2-OCPU VM, serializing all Gemini/NVIDIA/FCM calls process-wide.
-    t[7] = std::max(t[7], 2);   // notif
-    t[8] = std::max(t[8], 2);   // media
-    t[9] = std::max(t[9], 1);   // webhook (floor: payment/call signaling)
-    t[10] = std::max(t[10], 3); // moderation
-    t[11] = std::max(t[11], 2); // ai
-    // Exempt pools are still bounded in aggregate: env misconfiguration must
-    // not be able to spawn 5x poolCeiling provider-waiting threads.
+    t[7] = std::max(t[7], 2);
+    t[8] = std::max(t[8], 2);
+    t[9] = std::max(t[9], 1);
+    t[10] = std::max(t[10], 3);
+    t[11] = std::max(t[11], 2);
     {
         constexpr int kExemptIdx[] = {11, 10, 8, 7, 9, 15};
         constexpr int kExemptFloor[] = {2, 3, 2, 2, 1, 1};
@@ -129,8 +111,6 @@ void WorkerPools::startAll() {
             }
         }
     }
-    // Keep one worker per logical queue and bound aggregate threads. Forcing
-    // two in every pool created 30+ workers even on the 2-vCPU free VM.
     int total = 0;
     for (int i = 0; i < 16; ++i) {
         if (i == 7 || i == 8 || i == 9 || i == 10 || i == 11 || i == 15) continue;
@@ -140,8 +120,6 @@ void WorkerPools::startAll() {
         LOG_WARN << "[WorkerPools] worker thread total " << total
                  << " exceeds budget " << totalBudget << " for " << hw
                  << " cores; scaling low-priority pools first";
-        // Reduce low-priority pools first; protect cpu (PBKDF2 hashing would
-        // serialize at 1 thread) and read (DB-connection-bound) until last.
         constexpr int kReductionOrder[] = {14, 13, 4, 3, 2, 6, 1, 12, 0, 5};
         while (total > totalBudget) {
             bool reduced = false;
@@ -184,16 +162,10 @@ void WorkerPools::startAll() {
     metricsPool().start(t[14], readCap("METRICS_QUEUE_CAPACITY", 64, 8192));
 }
 void WorkerPools::stopAll() {
-    // Use a shared base deadline for fast pools, but give auth/critical more time
-    // because PBKDF2 password hashing takes 200ms+ per call.
     const auto base = std::chrono::steady_clock::now();
-    // Fast I/O-bound pools: 1s each
     const auto fastDl    = base + std::chrono::milliseconds(1000);
-    // CPU-bound or transactional pools: 2s
     const auto normalDl  = base + std::chrono::milliseconds(2000);
-    // Auth pool does PBKDF2 (200ms+): needs longer drain
     const auto authDl    = base + std::chrono::milliseconds(4000);
-    // Critical pool does DB transactions: 3s
     const auto criticalDl = base + std::chrono::milliseconds(3000);
 
     cpuPool().stop(normalDl);

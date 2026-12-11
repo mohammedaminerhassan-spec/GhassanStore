@@ -56,8 +56,6 @@ class SyncManager(private val context: Context) {
             )
             .addTag("manual_sync")
             .build()
-        // G-25: ONE unique name for every immediate flush; KEEP never
-        // restarts a running flush (SyncStore also mutex-guards internally).
         workManager.enqueueUniqueWork(
             UNIQUE_SYNC_FLUSH,
             ExistingWorkPolicy.KEEP,

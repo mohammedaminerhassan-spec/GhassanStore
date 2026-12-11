@@ -4,8 +4,6 @@ import com.squareup.moshi.Moshi
 import org.junit.Assert.*
 import org.junit.Test
 class DtoParsingTest {
-    // Mirror the production Moshi (NetworkModule): codegen adapters only, no
-    // KotlinJsonAdapterFactory, so this exercises the adapters shipped in the APK.
     private val moshi: Moshi = Moshi.Builder()
         .add(FlexibleStringAdapter())
         .build()

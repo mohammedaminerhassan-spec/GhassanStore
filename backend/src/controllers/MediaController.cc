@@ -40,9 +40,6 @@ bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long window
         std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lk(g_rlMutex);
     constexpr std::size_t kMaxLocalBuckets = 25000;
-    // FIX #4: sweep expired entries on every 64th call regardless of map size.
-    // The old guard (size >= 20000) meant servers with < 20k uploaders never evicted
-    // expired rate-limit buckets, leaking RSS memory indefinitely.
     if ((++g_rlSweepTicks % 64U) == 0U) {
         for (auto it = g_rlBuckets.begin(); it != g_rlBuckets.end();) {
             if (now - it->second.windowStart > windowSec * 4) it = g_rlBuckets.erase(it);
@@ -50,8 +47,6 @@ bool allowUploadBurst(const std::string& uid, int maxPerWindow, long long window
         }
     }
     if (g_rlBuckets.find(uid) == g_rlBuckets.end() && g_rlBuckets.size() >= kMaxLocalBuckets) {
-        // At cap: sweep expired windows, then evict the stalest bucket
-        // instead of failing closed for every new uploader until restart.
         for (auto it = g_rlBuckets.begin(); it != g_rlBuckets.end();) {
             if (now - it->second.windowStart > windowSec * 4) it = g_rlBuckets.erase(it);
             else ++it;
@@ -99,9 +94,6 @@ std::string safeExtFrom(const std::string& originalName) {
     for (const char* a : kAllowed) if (ext == a) return ext;
     return "";
 }
-// The extension that goes with a content type. The client sends the content
-// type of the bytes it is about to upload and the backend derives the
-// extension from it, so a client cannot claim a video and store a script.
 std::string extForContentType(const std::string& contentType) {
     std::string ct = contentType;
     const auto semi = ct.find(';');
@@ -120,13 +112,10 @@ std::string extForContentType(const std::string& contentType) {
     for (const auto& row : kMap) if (ct == row[0]) return row[1];
     return "";
 }
-// The kind of asset, validated against the column check constraint.
 bool assetKindOk(const std::string& kind) {
     return kind == "product" || kind == "reel" || kind == "private" ||
            kind == "comment" || kind == "avatar" || kind == "chat";
 }
-// The object key of a public media object. The date keeps the bucket
-// browsable and the uuid makes the key unguessable.
 std::string publicObjectKey(const std::string& ext) {
     const std::time_t now = std::time(nullptr);
     std::tm tmUtc{};
@@ -135,17 +124,11 @@ std::string publicObjectKey(const std::string& ext) {
     std::strftime(buf, sizeof(buf), "%Y/%m", &tmUtc);
     return std::string("media/public/") + buf + "/" + drogon::utils::getUuid() + ext;
 }
-// Non-throwing upload-file removal with failure logging (the throwing
-// std::filesystem::remove overload could escape mid-cleanup paths).
 void removeUploadFile(const std::string& path) {
     std::error_code ec;
     std::filesystem::remove(path, ec);
     if (ec) LOG_WARN << "media: failed to remove rejected upload file: " << ec.message();
 }
-// Migration 62 §14: cap-enforcing reserve_upload_bytes raises SQLSTATE
-// 53400 ('quota_exceeded…') and reserves nothing. Drogon surfaces the
-// Postgres message in the exception text (no sqlstate accessor in-repo),
-// so match both the code and the message token.
 bool isQuotaExceededError(const std::exception& e) {
     const std::string w = e.what();
     return w.find("53400") != std::string::npos || w.find("quota_exceeded") != std::string::npos;
@@ -216,9 +199,6 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     if (!assetKindOk(typeParam)) {
         auto r = ::utils::jsonError("invalid media type"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    // Chat attachments use the private media route too. Treating "chat"
-    // as public stored the bytes under /uploads/products and returned a
-    // publicly reachable URL even though the asset registry said kind=chat.
     const bool isPrivate = (typeParam == "private" || typeParam == "chat");
     ::utils::AssetKind assetKind = ::utils::AssetKind::Product;
     if (typeParam == "reel") assetKind = ::utils::AssetKind::Reel;
@@ -333,9 +313,6 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
                     if (overQuota) { try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(delta)); } catch (...) { LOG_WARN << "media: quota release failed uid=" << uid << " bytes=" << delta; } }
                     else { reservedBytes = byteSize; }
                 } catch (const std::exception& e) {
-                    // 53400 (cap) and any store failure fail closed: the
-                    // overQuota branch below answers 429 quota_exceeded and
-                    // releases the initial reservation.
                     if (!isQuotaExceededError(e)) LOG_WARN << "media: delta quota reserve failed uid=" << uid << ": " << e.what();
                     overQuota = true;
                 } catch (...) { overQuota = true; }
@@ -385,8 +362,6 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
     auto& presigner = ::utils::Presigner::instance();
     if (!presigner.enabled()) {
-        // The direct path is optional. The device falls back to the upload
-        // endpoint, which still works.
         auto r = ::utils::jsonError("direct_upload_not_available");
         r->setStatusCode(k501NotImplemented);
         cb(r);
@@ -412,8 +387,6 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
                value == "avatar" || value == "comment";
     };
     if (!isPublicKind(type)) {
-        // Private/chat attachments must pass through the backend's private
-        // path, where each download is authorized against conversation membership.
         auto r = ::utils::jsonError("unsupported_type");
         r->setStatusCode(k400BadRequest);
         cb(r);
@@ -421,8 +394,6 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     }
     const std::string kind = (*j).get("kind", type).asString();
     if (!isPublicKind(kind)) {
-        // A presigned URL always targets the public object base, so it must
-        // never be issued for a private/chat media asset.
         auto r = ::utils::jsonError("unsupported_media_kind");
         r->setStatusCode(k400BadRequest);
         cb(r);
@@ -464,9 +435,6 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         cb(r);
         return;
     }
-    // The quota is reserved here, before the bytes are uploaded: the
-    // reservation is what stops a client from signing a thousand uploads it
-    // never intends to send.
     const long long quotaMb = envQuotaMb();
     try {
         auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint,$3::bigint) AS total", uid,
@@ -517,9 +485,6 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         cb(r);
         return;
     }
-    // The asset is registered before the bytes are sent, so a completed
-    // upload is already tracked and the purge job can clean up an upload
-    // that was signed and never finished.
     bool assetRegistered = false;
     try {
         quotaDb->execSqlSync(
@@ -550,8 +515,6 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     cb(r);
 }
 void MediaController::completeUpload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // Dedicated verify pool: completion makes 3-5 signed HTTP calls and must
-    // not starve media uploads sharing mediaPool.
     ::utils::offloadCallback(::utils::WorkerPools::verifyPool(),
         [req](auto&& workerCb) { completeBlocking(req, std::move(workerCb)); },
         std::move(cb),
@@ -594,8 +557,6 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         cb(r);
         return;
     }
-    // The key has to be one this backend signed, and it has to belong to
-    // the caller.
     if (presigner.keyFromPublicUrl(presigner.publicUrl(objectKey)) != objectKey) {
         auto r = ::utils::jsonError("invalid_object_key");
         r->setStatusCode(k400BadRequest);
@@ -623,8 +584,6 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
     }
     const std::string publicUrl = presigner.publicUrl(objectKey);
     try {
-        // The pre-sign row binds the object key and the exact size reserved
-        // before the client received its signed URL.
         auto res = db->execSqlSync(
             "SELECT id, byte_size FROM media_assets WHERE storage_kind='object' AND object_key=$1 AND owner_id=$2 AND deleted_at IS NULL",
             objectKey, uid);
@@ -642,9 +601,6 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             cb(r);
             return;
         }
-
-        // Retire/refund only a terminally failed upload that is still unattached.
-        // This avoids both quota leakage and deleting media already linked to content.
         auto releaseUnattachedReservation = [&]() {
             try {
                 const auto retired = db->execSqlSync(
@@ -656,9 +612,6 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
                     db->execSqlSync(
                         "SELECT release_upload_bytes($1,$2::bigint)",
                         uid, std::to_string(reservedSize));
-                    // Rejected bytes must leave the bucket now, not at the
-                    // 7-day sweep: quota was already refunded above, so
-                    // presign/upload cycles could otherwise fill storage.
                     try {
                         std::string deleteUrl;
                         std::string signError;
@@ -681,11 +634,6 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
                 LOG_WARN << "media complete: could not release failed upload reservation: unknown error";
             }
         };
-
-        // The completion callback is untrusted: HEAD the signed object URL
-        // and compare the provider's actual Content-Length with the reserved
-        // size. Missing or mismatched objects must not look like successful
-        // uploads to the app.
         std::string headUrl;
         std::string signError;
         if (!presigner.presignHead(objectKey, headUrl, signError)) {
@@ -707,7 +655,6 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             cb(r);
             return;
         }
-        // Missing Content-Length is inconclusive, so keep the reservation for retry.
         if (remote.contentLength < 0) {
             LOG_WARN << "media complete: signed HEAD without Content-Length key=" << objectKey
                      << " ct=" << remote.contentType;
@@ -720,12 +667,6 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             cb(r);
             return;
         }
-
-        // The presigned PUT is bound to the declared length + content type
-        // (Presign.cc), and completion re-verifies the stored object's
-        // Content-Type (from the HEAD above) against the mime type reserved
-        // for its extension â€” an HTML polyglot under a trusted media URL is
-        // rejected here even if it somehow reached the bucket.
         {
             const std::string ext0 = ::utils::MediaCleanup::extensionOf(objectKey);
             const std::string expectedCt = ::utils::MediaCleanup::mimeForExtension(ext0);
@@ -745,10 +686,6 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
                 auto r = ::utils::jsonError("content_type_mismatch"); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
             }
         }
-
-        // Content-Length and Content-Type are client-controlled at upload time.
-        // Verify a small signed GET range so bogus extensions cannot bypass
-        // local-upload signature checks; the full media body never enters RAM.
         std::string getUrl;
         if (!presigner.presignGet(objectKey, getUrl, signError)) {
             auto r = ::utils::jsonError("storage_signature_check_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
@@ -777,26 +714,16 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             tailBytes = tailRange.body;
         }
         if (!::utils::MediaCleanup::validateRemoteFileSignature(ext, size, headerRange.body, tailBytes)) {
-            // Never mark attached media deleted from a delayed completion callback.
             releaseUnattachedReservation();
             auto r = ::utils::jsonError("invalid_file_signature"); r->setStatusCode(k415UnsupportedMediaType); cb(r); return;
         }
-        // The URL is handed to every viewer (and to the moderation provider),
-        // so it must answer an UNSIGNED request. A private bucket used to
-        // produce a "successful" upload whose images 403 for everyone.
         {
             ::utils::HttpClient probe;
             auto anon = probe.head(publicUrl, 3);
-            // Many CDNs/WAFs answer HEAD with 403/405 while serving GET
-            // normally, so a HEAD-only probe rejected perfectly good uploads.
             if (anon.code == 403 || anon.code == 405) {
                 anon = probe.getRange(publicUrl, 0, 0, 3);
             }
             if (anon.code == 0) {
-                // Transport failure fails CLOSED: an unverifiable public URL
-                // must not be acknowledged as a completed upload. The
-                // reservation is kept (no release) so completion can be
-                // retried once the CDN is reachable again.
                 LOG_WARN << "media complete: public URL probe transport failure for key=" << objectKey
                          << " err=" << anon.error;
                 auto r = ::utils::jsonError("storage_verification_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
@@ -821,8 +748,6 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             LOG_WARN << "media complete: could not update the asset: unknown error";
         }
         if (!assetUpdated) {
-            // The upload reservation belongs to this user. Releasing it is safe
-            // when we cannot reattach the completed object to its registry row.
             try { db->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size)); } catch (...) { LOG_WARN << "media complete: quota release failed uid=" << uid << " bytes=" << size; }
             auto r = ::utils::jsonError("asset_registration_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
@@ -861,15 +786,11 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
     const std::string mediaUrl = ::utils::MediaCleanup::privateUrlFor(filename);
     const std::string filePath = ::utils::MediaCleanup::uploadBase() + "/private/" + relative;
     ::utils::offloadResponse(::utils::WorkerPools::mediaPool(), [uid, mediaUrl, filePath, filename, relative]() {
-        // Ban check does Redis/DB work: keep it off the I/O loop (like every
-        // other controller) instead of blocking the event loop here.
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto db = ::utils::resolveDb();
         if (!db) {
             auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
-        // Authorization first, uniform 404: neither file existence nor
-        // conversation membership is leaked to non-participants.
         try {
             auto access = db->execSqlSync(
                 "SELECT 1 FROM messages m JOIN conversations c ON c.id=m.conversation_id "

@@ -16,9 +16,6 @@ class DashboardAnalyticsRepositoryImpl @Inject constructor(
     private val aiApiService: AiApiService
 ) : IDashboardAnalyticsRepository {
     override suspend fun getOverview(period: String): Result<DashboardOverview> {
-        // Converted to core Result to match IDashboardAnalyticsRepository
-        // (F). HTTP code preserved via AppError.Network.ServerError (the
-        // same mapping RepositoryImpls uses); empty 200 body is Unknown.
         return try {
             val response = aiApiService.getDashboardOverview(period)
             val body = response.body()

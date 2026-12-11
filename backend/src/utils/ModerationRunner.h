@@ -49,8 +49,6 @@ inline services::ModerationResult moderateOnPool(const std::string& title,
         return out;
     }
     auto slot = std::make_shared<services::ModerationResult>();
-    // Capture a shared_ptr copy so a shutdown/reset of g_ai between enqueue
-    // and execution cannot null-deref on the moderation thread.
     auto ai = g_ai;
     const bool done = runOnModerationPool(
         [title, category, description, language, providerTimeoutSeconds, slot, ai]() {
@@ -63,27 +61,6 @@ inline services::ModerationResult moderateOnPool(const std::string& title,
     out.reason = "moderation pool unavailable or timed out";
     return out;
 }
-
-// FIX #1 -- non-blocking async moderation for callers that MUST NOT block their
-// calling thread (e.g. chatPool handlers).
-//
-// The old pattern was:
-//   chatPool lambda -> moderateOnPool -> wait_for(5s) -> chatPool thread blocked
-//
-// With this helper the pattern becomes:
-//   chatPool lambda -> moderateOnPoolAsync(cb) -> returns immediately
-//   moderationPool  -> does AI call -> cb(result)  [on moderationPool thread]
-//   cb enqueues next step back to chatPool (or criticalPool) as needed
-//
-// Usage: call from a chatPool lambda. In your callback, avoid calling back
-// into chatPool synchronously to prevent priority inversion.
-//
-// Contract: when a valid callback is supplied it is invoked EXACTLY ONCE --
-// on the moderationPool thread normally, or inline on the calling thread
-// when g_ai is null or the pool is saturated (with providerFailed=true).
-// Callers must NOT also handle saturation themselves: doing so invoked the
-// callback twice (double HTTP responses / duplicate persisted rows).
-// Returns false only when no callback was supplied.
 inline bool moderateOnPoolAsync(
     const std::string& title,
     const std::string& category,
@@ -97,17 +74,11 @@ inline bool moderateOnPoolAsync(
         services::ModerationResult out;
         out.providerFailed = true;
         out.reason = "moderation provider unavailable";
-        // g_ai == nullptr is a startup misconfiguration, not a runtime
-        // latency concern -- deliver the result inline.
         try { callback(std::move(out)); } catch (...) {}
         return true;
     }
     auto cbPtr = std::make_shared<std::function<void(services::ModerationResult)>>(std::move(callback));
     auto ai = g_ai;
-    // Governor Heavy admission for the provider wait (shard B disposition):
-    // without it this enqueue bypassed admission control entirely (bounded
-    // only by the moderation pool queue). Refusal delivers the same
-    // providerFailed callback inline, exactly once, like saturation below.
     auto ticket = std::make_shared<Governor::Ticket>(Governor::Class::Heavy);
     if (!ticket->admitted()) {
         services::ModerationResult out;
@@ -138,8 +109,6 @@ inline bool moderateOnPoolAsync(
         out.providerFailed = true;
         out.reason = "moderation pool saturated";
         try { if (*cbPtr) (*cbPtr)(std::move(out)); } catch (...) {}
-        // Callback already delivered exactly once (above); report handled,
-        // like the g_ai-null path, so callers do not answer a second time.
         return true;
     }
     return true;

@@ -1,6 +1,6 @@
 #include "Cache.h"
-#include "Config.h"  // strictEnvInt for LRU_CACHE_MB / REDIS_POOL_SIZE clamps
-#include <openssl/sha.h>  // SHA1 for Lua script cache (M-12)
+#include "Config.h"
+#include <openssl/sha.h>
 #include <exception>
 #include <algorithm>
 #include <chrono>
@@ -84,8 +84,6 @@ static bool redisAuthIfNeeded(redisContext* c) {
             if (password.empty() || password == "dev_only_change_me" || (password == "replace_me" && redisUrlHasCredentials()))
                 password = decodeRedisUrlCredential(userinfo.substr(colon + 1));
         } else if (!userinfo.empty() && (password.empty() || password == "dev_only_change_me" || (password == "replace_me" && redisUrlHasCredentials()))) {
-            // redis-plus-plus also accepts redis://password@host for the
-            // default user, even though ACL URLs usually spell default:pass.
             password = decodeRedisUrlCredential(userinfo);
         }
     }
@@ -131,11 +129,6 @@ bool LruCache::Shard::isExpired(const LruNode& e) const {
 void LruCache::Shard::evictIfNeeded() {
     const size_t perShardMax = 10000 / kShards + 50;
     static const size_t PER_SHARD_BYTES = []() {
-        // 40 MB total was the original budget. A silent drop to 20 MB halved
-        // the hot working set (the byte limit binds before the entry-count
-        // limit for the ~20-50 KB product-feed JSON entries) and started
-        // evicting entries that were still going to be hits.
-        // Clamp+log via the strict parser (junk/negative -> 40MB fallback).
         const size_t totalMb = static_cast<size_t>(strictEnvInt("LRU_CACHE_MB", 40, 5, 512));
         return (totalMb * 1024 * 1024) / kShards;
     }();
@@ -174,7 +167,6 @@ std::shared_ptr<const std::string> LruCache::getSharedAllowExpired(const std::st
             s.map.erase(it);
             return nullptr;
         }
-        // Within grace: serve stale without splicing or extending TTL.
         return it->second.value;
     }
     s.lru.splice(s.lru.begin(), s.lru, lruIt);
@@ -205,7 +197,7 @@ void LruCache::put(const std::string& key, const std::string& value, int ttlSec)
 void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
     constexpr size_t MAX_ENTRY_BYTES = 256*1024;
     if (value.size() > MAX_ENTRY_BYTES) {
-        oversizedRejects_.fetch_add(1, std::memory_order_relaxed);  // M-6 metric
+        oversizedRejects_.fetch_add(1, std::memory_order_relaxed);
         static std::atomic<long long> lastWarnSec{0};
         const long long now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -215,10 +207,6 @@ void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
         }
         return;
     }
-    // Allocate the shared buffer BEFORE taking the shard lock. Feed payloads
-    // are tens of kilobytes, and copying them while the shard mutex is held
-    // serialised every reader of that shard (including the event-loop fast
-    // path) behind the copy.
     const size_t entryBytes = value.size() + key.size();
     auto shared = std::make_shared<const std::string>(std::move(value));
     size_t idx = shardFor(key);
@@ -250,7 +238,7 @@ void LruCache::del(const std::string& key) {
 namespace {
 #ifdef HAVE_HIREDIS
 constexpr size_t kRedisPoolSize = 16;
-constexpr long kRedisProbeIntervalSec = 3;  // H-3: was 30s — recovery lag hid Redis return for half a minute
+constexpr long kRedisProbeIntervalSec = 3;
 std::string resolveRedisUsername() {
     if (const char* url = std::getenv("REDIS_URL")) {
         const std::string u = url;
@@ -280,7 +268,7 @@ std::string resolveRedisPassword() {
         const auto slash = rest.find('/');
         if (at != std::string::npos && (slash == std::string::npos || at < slash)) {
             const std::string creds = rest.substr(0, at);
-            const auto colon = creds.find(':');  // first colon: password may contain ':'
+            const auto colon = creds.find(':');
             const std::string pass = colon == std::string::npos ? creds : creds.substr(colon + 1);
             if (!pass.empty()) return decodeRedisUrlCredential(pass);
         }
@@ -313,27 +301,12 @@ struct RedisCache::Pool {
         connOpts.socket_timeout = std::chrono::milliseconds(600);
         conns = std::make_shared<sw::redis::ConnectionPool>(poolOpts, connOpts);
     }
-    // A borrowed connection that goes back to the pool when it goes out of
-    // scope.
-    //
-    // fetch() takes a connection OUT of the pool. Without a matching
-    // returnConnection() every single Redis operation permanently removed
-    // one connection: after REDIS_POOL_SIZE operations the pool was
-    // empty, every later call waited for the 500 ms wait_timeout and then
-    // threw, and the Redis L2 tier stayed dead for the rest of the
-    // process lifetime. The health probe then reported "degraded" while
-    // Redis was perfectly fine, and every request that touched the cache
-    // paid the timeout.
     class Lease {
     public:
         explicit Lease(std::shared_ptr<sw::redis::ConnectionPool> pool,
                        std::atomic<unsigned long long>* timeoutCtr = nullptr)
             : pool_(std::move(pool)), conn_(fetchCounted(pool_, timeoutCtr)) {}
         ~Lease() {
-            // M-5: no redis++ discard API is evidenced anywhere in this
-            // codebase (grep: zero discard hits), so on exception the
-            // connection is destroyed (socket close) instead of released —
-            // a desynchronized connection must never re-enter the pool.
             if (std::uncaught_exceptions() > 0) return;
             try { pool_->release(std::move(conn_)); } catch (...) {}
         }
@@ -342,9 +315,6 @@ struct RedisCache::Pool {
             try {
                 return pool->fetch();
             } catch (...) {
-                // H-3: pool-wait timeouts are contention, not Redis failure.
-                // Count separately; callers must not recordFailure() for a
-                // borrow that never happened (borrowed stays false there).
                 if (ctr) ctr->fetch_add(1, std::memory_order_relaxed);
                 throw;
             }
@@ -358,9 +328,6 @@ struct RedisCache::Pool {
     };
     bool alive() {
         if (!conns) return false;
-        // Per-thread health connection. The old shared context did the PING
-        // while holding a mutex, so one stalled Redis serialized every worker
-        // behind a network read. No lock is held across I/O now.
         struct HealthCtx {
             redisContext* ctx{nullptr};
             ~HealthCtx() { if (ctx) redisFree(ctx); }
@@ -391,9 +358,6 @@ struct RedisCache::Pool {
             }
             if (tls.ctx->err) { redisFree(tls.ctx); tls.ctx = nullptr; }
         }
-        // Fallback to pool-based check. A borrow timeout here means the pool
-        // is busy, not that Redis is dead: report alive so probe() does not
-        // reset a healthy pool under load (H-3).
         const unsigned long long before = timeoutCtr ? timeoutCtr->load(std::memory_order_relaxed) : 0;
         try {
             Lease lease(conns, timeoutCtr);
@@ -406,11 +370,6 @@ struct RedisCache::Pool {
         }
     }
 };
-
-// M-12: EVALSHA with NOSCRIPT reload. Script SHA-1s are cached by body text;
-// on NOSCRIPT (cold server / SCRIPT FLUSH) the script is SCRIPT LOADed once
-// and the EVALSHA retried. Falls back to the caller's EVAL path on any other
-// error reply (reply is returned to the caller untouched in that case).
 static auto evalScript(sw::redis::Connection& conn, const std::string& script,
                        const std::vector<std::string>& keys, const std::vector<std::string>& args) {
     static std::mutex shaMtx;
@@ -455,14 +414,11 @@ RedisCache::RedisCache(){
     std::string u = url?url:"redis://redis:6379";
     auto p = u.find("://");
     std::string hp = (p==std::string::npos)?u:u.substr(p+3);
-    // Strip optional URI credentials before parsing host:port. Without this,
-    // redis://user:password@host:6379 was incorrectly parsed with host="user".
     const auto at = hp.rfind('@');
     if (at != std::string::npos) hp = hp.substr(at + 1);
     const auto slash = hp.find('/');
     std::string h;
     if (!hp.empty() && hp[0] == '[') {
-        // IPv6 literal authority: [addr]:port
         const auto rb = hp.find(']');
         if (rb != std::string::npos) {
             h = hp.substr(1, rb - 1);
@@ -484,7 +440,6 @@ RedisCache::RedisCache(){
 #ifdef HAVE_HIREDIS
     username_ = resolveRedisUsername();
     password_ = resolveRedisPassword();
-    // Clamp+log via strict parser (junk/negative -> default 16).
     poolSize_ = static_cast<size_t>(strictEnvInt("REDIS_POOL_SIZE", kRedisPoolSize, 4, 32));
     LOG_INFO << "[RedisCache] effective pool size=" << poolSize_.load();
 #endif
@@ -510,10 +465,8 @@ bool RedisCache::initPool(){
         available_.store(false, std::memory_order_release);
         return false;
     }
-    // CAS-install: first healthy candidate wins; losers discard theirs.
     std::shared_ptr<Pool> expected = nullptr;
     if (!pool_.compare_exchange_strong(expected, candidate, std::memory_order_acq_rel)) {
-        // Another thread installed a pool meanwhile; healthy either way.
         if (!expected) return false;
     }
     consecFails_.store(0);
@@ -531,10 +484,6 @@ void RedisCache::recordSuccess(){
         healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
 }
 void RedisCache::recordFailure(){
-    // Durable sequence repair must observe every Redis command failure: even
-    // one lost reply can coincide with a Redis restart/AOF rollback. The
-    // reconciler tolerates concurrent epoch changes by scheduling another pass
-    // instead of rejecting a successful compare-and-raise operation.
     healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
     const int failures = consecFails_.fetch_add(1, std::memory_order_relaxed) + 1;
     if (failures >= 2) available_.store(false, std::memory_order_release);
@@ -557,7 +506,6 @@ bool RedisCache::probe(){
     if (available_.exchange(false, std::memory_order_acq_rel))
         healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
     {
-        // Clear only if still the same (now-dead) pool we probed.
         std::shared_ptr<Pool> expected = livePool;
         pool_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
     }
@@ -591,8 +539,6 @@ bool RedisCache::get(const std::string& key, std::string& out){
             misses_.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        // ERROR (LOADING/OOM/...) or unexpected reply is not a cache miss:
-        // counting it as success hid Redis outages from health/probe logic.
         if (borrowed) recordFailure();
         misses_.fetch_add(1, std::memory_order_relaxed);
         return false;
@@ -704,9 +650,6 @@ bool RedisCache::incrByCapped(const std::string& key, long long delta, long long
     if (!livePool) return false;
     bool borrowed = false;
     try {
-        // M-13: one atomic check-and-charge. Over-cap charges roll back
-        // inside the same script, so no partial/double charge is possible
-        // and a lost reply never falls through to a local counter.
         static const std::string kChargeLua =
             "local n = redis.call('INCRBY', KEYS[1], ARGV[1]) "
             "if n > tonumber(ARGV[2]) then redis.call('DECRBY', KEYS[1], ARGV[1]); return -1 end "
@@ -722,7 +665,7 @@ bool RedisCache::incrByCapped(const std::string& key, long long delta, long long
             recordFailure();
             return false;
         }
-        out = reply->integer;  // -1 = would exceed cap (not charged)
+        out = reply->integer;
         recordSuccess();
         return true;
     } catch (...) {
@@ -737,9 +680,6 @@ bool RedisCache::incrByCapped(const std::string& key, long long delta, long long
 
 bool RedisCache::incrLocalWithTtl(const std::string& key, int ttlSec, long long& out) {
     if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
-    // H-4: 16 shards (one mutex+map each) instead of a single global lock;
-    // sweeps are time/entry budgeted and expire entries at their OWN ttl
-    // (previously ttl*3 kept dead windows resident 3x too long).
     struct LocalWindow {
         std::chrono::steady_clock::time_point start;
         long long count = 0;
@@ -756,8 +696,6 @@ bool RedisCache::incrLocalWithTtl(const std::string& key, int ttlSec, long long&
     const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lk(sh.mtx);
     const auto sweepExpired = [&]() {
-        // Budgeted sweep: at most ~512 entries per call so a huge stale
-        // shard cannot stall a request holding the shard lock.
         std::size_t budget = 512;
         for (auto it = sh.buckets.begin(); it != sh.buckets.end() && budget-- > 0;) {
             if (now - it->second.start > std::chrono::seconds(it->second.ttlSec)) it = sh.buckets.erase(it);
@@ -768,8 +706,6 @@ bool RedisCache::incrLocalWithTtl(const std::string& key, int ttlSec, long long&
     auto it = sh.buckets.find(key);
     if (it == sh.buckets.end()) {
         if (sh.buckets.size() >= kPerShardCap) {
-            // Refusal is the moment a sweep matters most: reclaim expired
-            // windows before failing closed on this new key.
             sweepExpired();
             if (sh.buckets.size() >= kPerShardCap) return false;
         }
@@ -837,8 +773,6 @@ ReelViewRecordResult RedisCache::recordReelViewIfNew(
         return ReelViewRecordResult::Indeterminate;
     } catch (...) {
         if (commandAttempted) {
-            // The server may have committed the script before the reply was lost.
-            // Never apply a second SQL increment when that outcome is uncertain.
             recordFailure();
             return ReelViewRecordResult::Indeterminate;
         }
@@ -1050,7 +984,6 @@ bool RedisCache::acknowledgePendingReelViews(
 
 long long RedisCache::pendingReelViewCount() {
 #ifdef HAVE_HIREDIS
-    // Keep metrics scrape latency bounded; don't trigger reconnect backoff here.
     if (!available_.load()) return -1;
     auto livePool = snapshotPool();
     if (!livePool) return -1;
@@ -1139,10 +1072,6 @@ void RedisCache::subscribeLoop(const std::string& channel, SubCallback cb){
                 if (rep->type != REDIS_REPLY_ARRAY || rep->elements != 3){ awaitingPong = 0; continue; }
                 redisReply* kind = rep->element[0];
                 if (!kind || kind->type != REDIS_REPLY_STRING) continue;
-                // Any well-formed pub/sub reply (pong/subscribe/message)
-                // proves liveness: reset the keepalive-stall counter here,
-                // not only on message delivery, or an idle-but-healthy
-                // subscriber "stalls" and reconnects every ~2 cycles.
                 awaitingPong = 0;
                 if (std::string((const char*)kind->str, kind->len) != "message") continue;
                 redisReply* ch = rep->element[1];

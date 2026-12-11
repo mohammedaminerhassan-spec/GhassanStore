@@ -1,27 +1,16 @@
 package com.example.data.ai.dto
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
-// D-2: RankingSignal/RankedFeed DTOs deleted (only callers were the
-// deleted SearchRankingRepositoryImpl + its AiApiService endpoints).
-// D-2: Search/Suggestion DTOs deleted (only callers were the deleted
-// SemanticSearchRepositoryImpl + its AiApiService endpoints).
-// D-2: Recommendation + Vision DTOs deleted (only callers were the
-// deleted RecommendationRepositoryImpl / VisionAiRepositoryImpl and the
-// deleted AiApiService.getRecommendations/analyzeImage endpoints).
 @JsonClass(generateAdapter = true)
 data class ContentModerationResponseDto(
-    // Fail closed: an empty/malformed payload must not read as "safe".
     val is_safe: Boolean = false,
     val reason: String = "",
     val violations: List<String> = emptyList(),
     val generated_description: String = "",
     val confidence_score: Float = 0.5f,
-    // evaluated=false + verdict="unavailable" is how the backend signals that the
-    // moderation provider itself failed (not that the content was rejected).
     val evaluated: Boolean = false,
     val verdict: String = ""
 ) {
-    /** True when the provider was unreachable, i.e. a retry may succeed. */
     val providerUnavailable: Boolean get() = !evaluated || verdict == "unavailable"
 }
 @JsonClass(generateAdapter = true)
@@ -31,8 +20,6 @@ data class ImageAnalysisResponseDto(
     val violations: List<String> = emptyList(),
     val generated_description: String = "",
     val confidence_score: Float = 0.5f,
-    // Reported by POST /api/v1/ai/analyze-images. Without them the repository
-    // could not tell "the provider analysed nothing" apart from "safe".
     @Json(name = "images_analyzed") val imagesAnalyzed: Boolean = false,
     @Json(name = "image_count") val imageCount: Int = 0
 )
@@ -219,18 +206,13 @@ data class ProductSyncDto(
     @Json(name = "whatsapp_number") val whatsappNumber: String = "",
     @Json(name = "merchant_phone") val merchantPhone: String = "",
     @Json(name = "likes") val likes: Int = 0,
-    // 0 = unrated (never fabricate a rating the server did not send).
     @Json(name = "rating") val rating: Float = 0f,
     @Json(name = "date_added") val dateAdded: Long = 0,
     @Json(name = "barcode_value") val barcodeValue: String = "",
     @Json(name = "barcode_image_uri") val barcodeImageUri: String = "",
     @Json(name = "barcode_type") val barcodeType: String = "",
     @Json(name = "created_at") val createdAt: String = "",
-    // The feed endpoint truncates the marketing description to keep the page
-    // small and flags it here. The detail endpoint returns the full text.
     @Json(name = "description_truncated") val descriptionTruncated: Boolean = false,
-    // Nullable on purpose: the client must not overwrite a locally known
-    // visibility/moderation state with a default when the server omits them.
     @Json(name = "is_visible") val isVisible: Boolean? = null,
     @Json(name = "moderation_status") val moderationStatus: String? = null
 )
@@ -247,8 +229,6 @@ data class ReelSyncDto(
     @Json(name = "merchant_id") val merchantId: String = "",
     @Json(name = "merchant_name") val merchantName: String = "",
     @Json(name = "merchant_avatar") val merchantAvatar: String = "",
-    // Nullable like ProductSyncDto: a missing field must not overwrite a
-    // locally known visibility with a hardcoded default (false hid reels).
     @Json(name = "is_visible") val isVisible: Boolean? = null,
     @Json(name = "date_added") val dateAdded: Long = 0,
     @Json(name = "created_at") val createdAt: String = ""
@@ -285,8 +265,6 @@ data class MerchantSyncDto(
     @Json(name = "reels_count") val reelsCount: Int = 0,
     @Json(name = "is_verified") val isVerified: Boolean = false,
     @Json(name = "has_subscription") val hasSubscription: Boolean = false,
-    // Backend SocialController listMerchants sends these (SELECT lines
-    // 899-901, strField 922-924); previously dropped by this DTO.
     @Json(name = "account_type") val accountType: String = "",
     @Json(name = "store_description") val storeDescription: String = "",
     @Json(name = "store_address") val storeAddress: String = "",

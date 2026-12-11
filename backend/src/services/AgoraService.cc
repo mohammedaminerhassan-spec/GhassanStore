@@ -31,8 +31,6 @@ static std::string packString(const std::string &s){ return packUint16((uint16_t
 static bool isHex(char c){
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
-// Agora ids are 32 hex chars, but operators routinely paste the hyphenated
-// 36-char UUID form; normalize that to the wire form instead of failing.
 static bool normalizeHexId(const std::string& s, std::string& out){
     if (s.size() == 32){
         for (char c : s) if (!isHex(c)) return false;
@@ -61,10 +59,6 @@ std::string AgoraService::buildToken(const std::string& appId, const std::string
         LOG_WARN << "Agora buildToken: invalid channel (len=" << channel.size() << ")";
         return "";
     }
-    // Reject non-positive uids outright: uid==0 used to mint an empty-uid
-    // (wildcard) token that Agora accepts for ANY uid — a leaked token could
-    // join calls as arbitrary users. Every legitimate caller has a real
-    // positive account id.
     if (uid <= 0) {
         LOG_WARN << "Agora buildToken: invalid uid (must be > 0)";
         return "";
@@ -73,9 +67,6 @@ std::string AgoraService::buildToken(const std::string& appId, const std::string
     uint32_t now = (uint32_t)std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     uint32_t ts = (uint32_t)expireTs;
-    // Fail closed on an already-expired timestamp: silently extending it to
-    // now+3600 masked caller clock/contract bugs and minted live tokens
-    // for calls that were meant to be dead.
     if (ts <= now) {
         LOG_WARN << "Agora buildToken: expireTs not in the future";
         return "";

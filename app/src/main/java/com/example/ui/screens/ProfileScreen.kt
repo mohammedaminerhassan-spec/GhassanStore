@@ -87,7 +87,6 @@ fun ProfileScreen(
             reelViewModel.clearMerchantReels()
             profileViewModel.clearVisitingProfile()
         } else {
-            // Keep recent local/offline items reactive, while a cursor fetches older server pages.
             productViewModel.loadMerchantProducts(id)
             reelViewModel.loadReelsByMerchant(id)
             profileViewModel.visitMerchantProfile(id)
@@ -125,10 +124,6 @@ fun ProfileScreen(
                 info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
             }.distinctUntilChanged().collect { nearEnd ->
                 if (!nearEnd) return@collect
-                // Bounded retry: a page that adds no NEW distinct item leaves
-                // the grid size (and therefore this effect's keys) unchanged,
-                // so the nearEnd trigger would stay latched and paging would
-                // stall. loadMoreVisitingProducts() is a no-op when hasMore=false.
                 var attempts = 0
                 while (attempts < 3) {
                     profileViewModel.loadMoreVisitingProducts()
@@ -149,7 +144,6 @@ fun ProfileScreen(
                 info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 5
             }.distinctUntilChanged().collect { nearEnd ->
                 if (!nearEnd) return@collect
-                // Same bounded retry as the products grid above.
                 var attempts = 0
                 while (attempts < 3) {
                     profileViewModel.loadMoreVisitingReels()
@@ -164,13 +158,7 @@ fun ProfileScreen(
     }
     var showEditSheet by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    // TODO(backend): response_time / payment_info merchant fields do not exist
-    // yet. They used to be stored in device-local SharedPreferences, which
-    // only ever worked on the merchant's own device and misled visitors.
-    // Re-add the response-time/payment cards once the server exposes them.
     val verifiedMerchantName = user?.name ?: "حسابك"
-    // Badge only for actual premium subscribers — labelling every free
-    // account "بائع معتمد" fabricated a trust signal.
     val merchantBadgeText = if (isPremium) {
         if (subscriptionTier.isGold) "✦ بائع ذهبي" else "✓ بائع مميز"
     } else null
@@ -191,8 +179,6 @@ fun ProfileScreen(
                 .padding(top = 20.dp, bottom = 16.dp)
         ) {
             Column {
-                // Cover band: gives the profile a storefront identity header
-                // instead of starting straight from the avatar on black.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -262,8 +248,6 @@ fun ProfileScreen(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        // Server counts only: falling back to the bounded
-                        // local cache silently undercounted large catalogues.
                         ProfileStatBig(user?.productsCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
                         ProfileStatBig(user?.followersCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
                         ProfileStatBig(user?.reelsCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
@@ -293,8 +277,6 @@ fun ProfileScreen(
                         color = Success
                     )
                 }
-                // Real server field only — the previous fallback slogan
-                // claimed every merchant was "trusted" with no basis.
                 val savedBio = user?.storeDescription?.takeIf { it.isNotBlank() }
                 if (savedBio != null) {
                     Text(
@@ -485,9 +467,6 @@ fun ProfileScreen(
             currentPaymentInfo = user?.storePaymentInfo ?: "",
             onDismiss = { showEditSheet = false },
             onSave = { name, phone, responseTime, paymentInfo ->
-                // Await the VM result: previously the sheet closed and
-                // claimed success before any save happened (a failed save
-                // still showed ✓ and lost the user's edits).
                 profileViewModel.updateProfile(
                     name, phone, user?.avatarUri ?: "", user?.coverUri ?: "", responseTime, paymentInfo,
                     onDone = { ok ->

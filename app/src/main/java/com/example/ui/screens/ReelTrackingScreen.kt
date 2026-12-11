@@ -52,9 +52,6 @@ fun ReelTrackingScreen(
 ) {
     val context = LocalContext.current
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
-    // remember(): observeReelById creates a NEW Room Flow per call, so
-    // collecting it unremembered restarted the query on every recomposition
-    // (the same bug already fixed in ExploreScreen).
     val directReel by remember(reelId) { viewModel.observeReelById(reelId) }.collectAsStateWithLifecycle(initialValue = null)
     val reels by reelViewModel.reels.collectAsStateWithLifecycle()
     val reel = remember(directReel, reels, reelId) { directReel ?: reels.find { it.id == reelId } }
@@ -71,7 +68,6 @@ var editTitle by rememberSaveable { mutableStateOf("") }
     var showDiscardConfirm by remember { mutableStateOf(false) }
     LaunchedEffect(reelId, reel?.id, reel?.description) {
         val current = reel ?: return@LaunchedEffect
-        // The stored description is "<title>\n<description>\n<hashtags>".
         val parts = current.description.split("\n")
         val hasHashtags = parts.size >= 2 && parts.last().trimStart().startsWith("#")
         val body = if (hasHashtags) parts.dropLast(1) else parts
@@ -79,9 +75,6 @@ var editTitle by rememberSaveable { mutableStateOf("") }
         val firstLine = body.firstOrNull()?.trim().orEmpty()
         val remainder = body.drop(1).joinToString("\n").trim()
         if (initializedFor == reelId) {
-            // Re-init only fields the user hasn't touched, so a fresher
-            // server copy arriving after first load refreshes untouched
-            // fields instead of being silently overwritten on next save.
             if (!titleEdited) editTitle = firstLine
             if (!descEdited) editDesc = remainder
             if (!hashtagsEdited) editHashtags = parsedHashtags
@@ -95,11 +88,7 @@ var editTitle by rememberSaveable { mutableStateOf("") }
     val hasRemoteVideo = remember(reel) {
         reel?.videoUri?.startsWith("http://") == true || reel?.videoUri?.startsWith("https://") == true
     }
-    // Upload state is a single global flow: ignore states belonging to a
-    // different reel (previously reel B could show reel A's failure).
     val scopedUploadState = reelUploadState?.takeIf { it.reelId == reelId }
-    // The upload state is cleared once the worker finishes, which used to make
-    // the progress card flip back to 0% two seconds after a successful upload.
     var uploadCompleted by rememberSaveable(reelId) { mutableStateOf(false) }
     LaunchedEffect(scopedUploadState?.isDone) {
         if (scopedUploadState?.isDone == true) uploadCompleted = true
@@ -235,8 +224,6 @@ var editTitle by rememberSaveable { mutableStateOf("") }
 }
 @Composable
 private fun UploadingDot() {
-    // Created only while an upload is actually in progress, so no animation
-    // keeps running when the screen is idle or the upload finished/failed.
     val pulse by rememberInfiniteTransition(label = "pulse").animateFloat(
         initialValue = 0.5f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulsed"

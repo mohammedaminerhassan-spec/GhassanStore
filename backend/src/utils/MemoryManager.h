@@ -14,9 +14,6 @@ namespace utils {
 
 class MemoryManager {
 public:
-    /// Forces OS reclamation of unused heap pages from memory pools/arenas.
-    /// Under mimalloc, invokes mi_collect(force).
-    /// Under standard glibc, invokes malloc_trim(0).
     static void trim(bool force = false) {
 #ifdef USE_MIMALLOC
         mi_collect(force);
@@ -28,4 +25,4 @@ public:
     }
 };
 
-} // namespace utils
+}

@@ -1065,9 +1065,6 @@ object Localization {
     fun getString(key: String, language: AppLanguage): String {
         val value = translations[language]?.get(key) ?: translations[AppLanguage.ARABIC]?.get(key)
         if (value == null) {
-            // F-60: a missing key renders the raw key to the user. Loud in
-            // debug builds so typos/missing translations surface in QA
-            // instead of in production.
             if (BuildConfig.DEBUG) {
                 Log.w("Localization", "missing translation key='$key' lang=$language")
             }

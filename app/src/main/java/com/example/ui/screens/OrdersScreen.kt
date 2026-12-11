@@ -59,7 +59,6 @@ fun OrdersScreen(
             val isOfflineNow by com.example.ui.components.rememberIsOffline()
             com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { ordersViewModel.refresh() })
             if (isLoading && orders.isEmpty()) {
-                // Skeleton rows instead of a bare spinner.
                 com.example.ui.components.ShimmerEffectHost {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
@@ -110,10 +109,6 @@ fun OrdersScreen(
                     ) {
                         items(orders, key = { it.id }) { order ->
                             OrderCard(order = order, onProductClick = onProductClick, onRemove = {
-                                // Server orders go through a real cancel (restock +
-                                // cross-device sync); only never-sent local orders
-                                // are removed locally. (Was: local-only filter that
-                                // resurrected on every refresh.)
                                 if (order.status == "pending_sync") ordersViewModel.removeOrder(order.id)
                                 else pendingCancelOrder = order
                             })
@@ -167,7 +162,6 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
     Surface(
         shape = RoundedCornerShape(AppRadius.md),
         color = LocalAppColors.current.surfaceVariant,
-        // Full-card clickable (was: only image + text column bypassed).
         modifier = Modifier.fillMaxWidth().clickable { onProductClick(order.product.id) }
     ) {
         Row(
@@ -225,16 +219,12 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
                     )
                 }
             }
-            // Cancel is only meaningful before fulfillment; delivered,
-            // shipped and already-cancelled orders offer no destructive action.
             if (order.status == "confirmed" || order.status == "pending_sync") {
                 TextButton(
                     onClick = onRemove,
                     colors = ButtonDefaults.textButtonColors(contentColor = Error),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    // Label matches the action: a server order is CANCELLED
-                    // (restocked), only a never-sent local order is deleted.
                     Text(
                         text = if (order.status == "pending_sync") "حذف" else "إلغاء الطلب",
                         style = MaterialTheme.typography.labelSmall,

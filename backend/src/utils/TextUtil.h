@@ -3,11 +3,6 @@
 #include <string>
 namespace utils {
 inline size_t utf8SafeCut(const std::string& s, size_t maxBytes) {
-    // Validates UTF-8 sequence structure (lead ranges, continuation bytes,
-    // overlong/surrogate/out-of-range code points) and returns the longest
-    // valid prefix within maxBytes. For valid input this is exactly the old
-    // continuation-backoff result; invalid input is cut at the first bad
-    // sequence instead of passing through still-invalid bytes.
     const size_t limit = maxBytes < s.size() ? maxBytes : s.size();
     size_t i = 0;
     size_t lastGood = 0;
@@ -25,15 +20,12 @@ inline size_t utf8SafeCut(const std::string& s, size_t maxBytes) {
             len = 3;
             cp = c & 0x0F;
         } else if ((c & 0xF0) == 0xF0 && c < 0xF5) {
-            // 4-byte lead is 11110xxx (0xF0..0xF7 by mask); 0xF5..0xF7 encode
-            // code points above U+10FFFF and are rejected up front instead of
-            // relying on the range check below catching them after the fact.
             len = 4;
             cp = c & 0x07;
         } else {
-            break;  // stray continuation or invalid lead (0xF8-0xFF)
+            break;
         }
-        if (i + len > limit) break;  // sequence straddles the cut
+        if (i + len > limit) break;
         bool ok = true;
         for (size_t k = 1; k < len; ++k) {
             const unsigned char cc = static_cast<unsigned char>(s[i + k]);

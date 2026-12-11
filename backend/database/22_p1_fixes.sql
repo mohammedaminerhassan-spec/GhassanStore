@@ -1,10 +1,3 @@
--- =============================================================================
--- 22_p1_fixes.sql
---
--- 1) Call ringing timeout: adds ring_expires_at to detect missed/expired calls.
--- 2) Reel moderation: adds moderation_status column and index to filter unapproved reels.
--- =============================================================================
-
 ALTER TABLE calls
     ADD COLUMN IF NOT EXISTS ring_expires_at TIMESTAMPTZ;
 

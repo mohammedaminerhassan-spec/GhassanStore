@@ -27,14 +27,6 @@ object MediaStorage {
             else -> getReelMediaDir(context)
         }
         val destFile = File(dir, fileName)
-        // M-16: write to a temp sibling and rename into place. The old
-        // direct write left a truncated file at the final path if the
-        // process died or the copy threw mid-stream — and the returned
-        // path (when the failure was silent) pointed handlers at corrupt
-        // media. Same-dir rename is atomic on this filesystem.
-        // Signature deliberately unchanged (String): G's ProductStore
-        // callers expect the existing fallback-to-source-URI contract;
-        // only the write atomicity changes here.
         val tmpFile = File(dir, "$fileName.tmp.${java.util.UUID.randomUUID().toString().take(8)}")
         try {
             val inputStream = context.contentResolver.openInputStream(sourceUri)
@@ -116,15 +108,9 @@ object MediaStorage {
             }
         }
     }
-    // L-6: clearCache() deleted — zero callers in app/src/main (grep-proof).
-    // trimAgedCache() below is the retained cache-aging path.
     fun trimAgedCache(context: Context, maxAgeDays: Int = 3) {
         try {
             val cutoff = System.currentTimeMillis() - maxAgeDays * 24L * 60L * 60L * 1000L
-            // Product/reel media may still be referenced by offline drafts or
-            // upload outbox rows. A generic age-based sweeper cannot tell which
-            // files are still live, so expire only disposable caches here.
-            // Persistent media needs reference-aware cleanup.
             listOf(
                 getTempDir(context),
                 getThumbnailsDir(context)
@@ -133,12 +119,6 @@ object MediaStorage {
                     try { it.delete() } catch (_: Exception) {}
                 }
             }
-            // M-16: sweep orphaned copy temps (process death mid-copy
-            // leaves "*.tmp.*" behind forever). Only temp artifacts are
-            // swept here — reference-aware sweeping of persistent
-            // product/reel media stays with the outbox owners (G).
-            // 1-hour grace so an in-flight copy is never deleted under
-            // its writer.
             val tmpCutoff = System.currentTimeMillis() - 60L * 60L * 1000L
             listOf(getTempDir(context), getProductMediaDir(context), getReelMediaDir(context))
                 .forEach { dir ->
@@ -148,9 +128,6 @@ object MediaStorage {
                 }
         } catch (_: Exception) {}
     }
-    // L-6: totalUsedBytes() deleted — zero callers in app/src/main
-    // (grep-proof). deleteRecursive() was only used by the deleted
-    // clearCache(), so it goes with it.
     private fun getOrCreate(dir: File): File {
         if (!dir.exists()) dir.mkdirs()
         return dir

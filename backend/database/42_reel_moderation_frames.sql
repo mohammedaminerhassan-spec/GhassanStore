@@ -1,5 +1,3 @@
--- Persist a small, owner-uploaded sample of frames for async Reel visual moderation.
--- The public video stays hidden until text and sampled-frame checks pass.
 ALTER TABLE reels
     ADD COLUMN IF NOT EXISTS moderation_frame_urls JSONB NOT NULL DEFAULT '[]'::jsonb;
 

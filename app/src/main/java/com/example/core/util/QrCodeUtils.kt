@@ -7,10 +7,6 @@ import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 object QrCodeUtils {
-    // F-59: encoding + a size×size bitmap allocation/loop is CPU work —
-    // suspends on IO instead of running on the caller's (usually main)
-    // thread. Caller (ProductDetailsScreen, shard I) must wrap in
-    // remember/produceState: `val bmp by produceState(qrValue) { value = generateQrBitmap(qrValue, 600) }`.
     suspend fun generateQrBitmap(content: String, size: Int = 512): Bitmap? =
         withContext(Dispatchers.IO) { generateQrBitmapBlocking(content, size) }
     private fun generateQrBitmapBlocking(content: String, size: Int = 512): Bitmap? {

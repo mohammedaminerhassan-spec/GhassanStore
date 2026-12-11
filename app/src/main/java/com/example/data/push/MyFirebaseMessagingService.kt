@@ -33,13 +33,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 @AndroidEntryPoint
 class MyFirebaseMessagingService : FirebaseMessagingService() {
-    // The Hilt singleton (was: a fresh SecureStorage per onNewToken call —
-    // separate secureBroken/memFallback state, so a Keystore hiccup there
-    // silently lost the pending token while the app's own instance worked).
     @Inject lateinit var secureStorage: SecureStorage
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    /** M-16: persist every push to local_notifications (owner-scoped, capped by trim). */
     private fun persistPushNotification(data: Map<String, String>, title: String, body: String, type: String) {
         val serverId = data["notification_id"] ?: data["id"] ?: data["message_id"]
         serviceScope.launch {
@@ -77,8 +72,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         const val EXTRA_AUTO_ACCEPT = "auto_accept"
         const val ACTION_DECLINE = "com.example.action.DECLINE_CALL"
         fun callTag(callId: Long): String = "call_$callId"
-        // Avatar URLs arrive in a push payload, so they are untrusted input.
-        // Production only ever serves avatars from these first-party hosts.
         private val RELEASE_AVATAR_HOSTS = setOf(
             "ghassanstore.ma", "api.ghassanstore.ma", "cdn.ghassanstore.ma"
         )
@@ -86,8 +79,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             host in RELEASE_AVATAR_HOSTS || host.endsWith(".ghassanstore.ma")
         private fun isLocalDebugHttpHost(host: String): Boolean {
             if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
-            // Real private IPv4 literal only: a prefix check accepted
-            // 192.168.evil.com as a local host.
             val octets = host.split('.')
             if (octets.size != 4) return false
             val nums = octets.map { it.toIntOrNull() }
@@ -97,8 +88,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             return a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
         }
         fun ensureChannels(context: Context) {
-            // F-10: getSystemService can return null (service disabled);
-            // an unchecked cast here would crash MainActivity.onCreate.
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 manager.createNotificationChannel(
@@ -156,13 +145,9 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         super.onNewToken(token)
         try {
             secureStorage.putString(StorageKeys.PENDING_FCM_TOKEN, token)
-            // Keep the currently registered token so logout can unregister this
-            // device server-side instead of leaving it subscribed to push.
             secureStorage.putString(StorageKeys.ACTIVE_FCM_TOKEN, token)
         } catch (_: Exception) {}
         serviceScope.launch {
-            // M-22: clear PENDING on success here too (SyncWorker previously
-            // re-registered the same token every 15 min until it ran).
             val ok = try { CallRepository.registerPushToken(token) } catch (_: Exception) { false }
             if (ok) {
                 try { secureStorage.remove(StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
@@ -175,10 +160,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-        // G-22: never notify for a logged-out/previous account. Gate on the
-        // volatile memory token first (no Keystore IPC on the FCM thread);
-        // a storage *exception* fails OPEN for call_incoming only (a lost
-        // call must never depend on Keystore health), closed for everything.
         val pushType = (message.data["type"] ?: "").lowercase()
         val memoryToken = com.example.core.security.TokenStore.getToken()
         val gate: Boolean = when {
@@ -193,9 +174,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             android.util.Log.w("FCM", "Dropped push: no active session token")
             return
         }
-        // A push can arrive before the user ever opened the app: the channels
-        // used to be created only by MainActivity, so those notifications
-        // were silently dropped.
         try { ensureChannels(this) } catch (_: Exception) {}
         val data = message.data
         when ((data["type"] ?: "").lowercase()) {
@@ -308,8 +286,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         manager.notify(pushKey(data, reelId + type + actorId).hashCode() and 0x7FFFFFFF, builder.build())
     }
     private fun handleChatMessage(data: Map<String, String>) {
-        // G-22: while foregrounded the WS/sync path persists the message;
-        // a tray duplicate for the open app is pure noise.
         if (com.example.data.calls.AppForeground.isForeground) return
         val senderName = data["actor_name"] ?: data["sender_name"] ?: data["title"] ?: "رسالة جديدة"
         val text = data["body"] ?: data["text"] ?: "📎 مرفق"
@@ -380,8 +356,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setCategory(NotificationCompat.CATEGORY_SOCIAL)
             .setAutoCancel(true)
             .setContentIntent(pending)
-        // Stable id per (type,target): repeat pushes for the same product/
-        // reel update one notification instead of stacking new ones.
         persistPushNotification(data, "$merchantName نشر ${if (isReel) "ريلز" else "منتجاً"}", body, type)
         manager.notify(pushKey(data, type + ":" + targetId).hashCode() and 0x7FFFFFFF, builder.build())
     }
@@ -434,7 +408,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             peerInitial = peerName.firstOrNull()?.toString() ?: "?"
         )
         if (!CallSessionManager.startIncoming(session)) {
-            // Busy: do not ring or offer Accept for a call that cannot start.
             return
         }
         showCallNotification(callId, channel, callType, peerId, peerName, peerAvatar)
@@ -523,8 +496,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
     private suspend fun fetchAvatar(url: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank() || url.length > 2048) return@withContext null
-        // Parse the URL instead of trusting a string prefix: an attacker can
-        // otherwise smuggle a scheme/host past a naive startsWith() check.
         val parsed = try { java.net.URI(url) } catch (_: Exception) { return@withContext null }
         val scheme = parsed.scheme?.lowercase()
         val host = parsed.host?.lowercase()
@@ -533,10 +504,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         val isHttp = scheme == "http"
         if (!isHttps && !isHttp) return@withContext null
         if (BuildConfig.DEBUG) {
-            // Debug: https is unrestricted, http is only for local/dev servers.
             if (isHttp && !isLocalDebugHttpHost(host)) return@withContext null
         } else {
-            // Release: https only, and only for the first-party avatar hosts.
             if (!isHttps || !isAllowedReleaseAvatarHost(host)) return@withContext null
         }
         var conn: HttpURLConnection? = null
@@ -549,8 +518,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             val len = conn.contentLength
             if (len > 1_048_576) return@withContext null
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
-            // Re-check the FINAL URL: a first-party https URL may redirect to an
-            // arbitrary host, which would bypass the allowlist above.
             val finalUrl = conn.url
             val finalScheme = finalUrl.protocol?.lowercase()
             val finalHost = finalUrl.host?.lowercase()

@@ -19,9 +19,6 @@ class CallActionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         receiverScope.launch {
             try {
-                // M-24: only tear down local ringing state when the server
-                // confirmed the decline; on failure keep the call visible so
-                // the user can still answer / the ring timeout governs it.
                 val declined = try {
                     CallRepository.respond(callId, accept = false)
                 } catch (_: Exception) { false }

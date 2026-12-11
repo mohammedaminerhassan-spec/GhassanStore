@@ -25,15 +25,6 @@ import com.example.data.database.ProductEntity
 import com.example.data.database.ReelEntity
 import com.example.ui.theme.GoldLight
 import com.example.ui.theme.LocalAppColors
-
-/**
- * Shared profile-grid components (previously copy-pasted, diverged, in
- * ProfileScreen and MerchantProfileScreen).
- *
- * Thumbnail rule (C5): a blank reel thumbnail shows the placeholder icon.
- * NEVER fall back to `videoUri` — Coil would download/decode an mp4 as an
- * image.
- */
 @Composable
 fun ProductProfileThumbnail(
     product: ProductEntity,

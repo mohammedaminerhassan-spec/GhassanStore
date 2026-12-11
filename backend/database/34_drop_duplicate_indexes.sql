@@ -16,9 +16,6 @@ DROP INDEX CONCURRENTLY IF EXISTS idx_messages_idempotency_lookup;
 DROP INDEX CONCURRENTLY IF EXISTS idx_messages_conversation_unread;
 DROP INDEX CONCURRENTLY IF EXISTS idx_comments_reel;
 DROP INDEX CONCURRENTLY IF EXISTS idx_reel_likes_reel;
--- idx_reel_likes_user is NOT a duplicate: it is the only index leading with
--- user_id, and reel_likes.user_id is an ON DELETE CASCADE FK to merchants.
--- Dropping it made every merchant deletion sequentially scan the table.
 DROP INDEX CONCURRENTLY IF EXISTS idx_push_tokens_user_id;
 DROP INDEX CONCURRENTLY IF EXISTS idx_push_tokens_token;
 DROP INDEX CONCURRENTLY IF EXISTS idx_auth_identities_provider;
@@ -35,18 +32,12 @@ DROP INDEX CONCURRENTLY IF EXISTS idx_orders_buyer;
 DROP INDEX CONCURRENTLY IF EXISTS idx_orders_merchant;
 DROP INDEX CONCURRENTLY IF EXISTS idx_orders_merchant_time;
 DROP INDEX CONCURRENTLY IF EXISTS idx_orders_status;
--- idx_analytics_events_user_time is NOT a duplicate either: it is the only index
--- leading with user_id, and analytics_events.user_id is an ON DELETE SET NULL FK
--- to merchants. Without it, deleting a merchant sequentially scans the single
--- largest table in the schema from inside the delete transaction.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_analytics_events_user_time ON analytics_events(user_id, event_at DESC) WHERE user_id IS NOT NULL;
 DROP INDEX CONCURRENTLY IF EXISTS idx_analytics_events_time_type;
 DROP INDEX CONCURRENTLY IF EXISTS idx_media_assets_alive;
 DROP INDEX CONCURRENTLY IF EXISTS idx_media_assets_sweep;
 DROP INDEX CONCURRENTLY IF EXISTS idx_conversation_reads_conv_user;
 DROP INDEX CONCURRENTLY IF EXISTS idx_password_reset_lookup;
-
--- Restore the reel_likes FK index dropped by an earlier run of this file.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_reel_likes_user ON reel_likes(user_id);
 
 DO $$

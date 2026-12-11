@@ -41,8 +41,6 @@
 #include <cstring>
 #include <openssl/crypto.h>
 static bool envFlag(const char* name) {
-    // Presence is not truth: "0"/"false" used to count as enabled (RENDER /
-    // ORACLE_CLOUD prod detection, PAYPAL_FAKE_MODE guards). Parse strictly.
     return ::utils::strictEnvBool(name);
 }
 static constexpr int kMaxDbConns = 32;
@@ -109,14 +107,6 @@ static std::string urlDecodeUserinfo(const std::string& v) {
     return o;
 }
 namespace {
-// Buffered stdout writer.
-//
-// The previous implementation issued one write(2) plus one flush per log
-// line. Under load that turns the logging path into the dominant syscall
-// source (a busy feed produces several lines per request) and every one of
-// those syscalls also crosses the Docker json-file log driver. Lines are now
-// accumulated in a bounded buffer and written out in 32 KB chunks; a periodic
-// flush bounds how much a crash can lose.
 class LogSink {
 public:
     void write(const char* data, std::size_t len) {
@@ -144,15 +134,6 @@ LogSink& logSink() {
     static LogSink sink;
     return sink;
 }
-
-// Removes expired rows in small batches.
-//
-// A single `DELETE FROM t WHERE ts < ...` over a large table holds one long
-// transaction open, writes every dead tuple to the WAL and leaves the table
-// bloated until autovacuum manages to catch up. On a small instance that is
-// exactly the kind of thing that shows up as a CPU and memory spike while
-// the API is serving traffic. The rows are removed in batches of a few
-// thousand with a short pause in between, so the database can keep breathing.
 void batchedPrune(const drogon::orm::DbClientPtr& db, const char* table, const char* tsCol,
                   const char* interval, int batchSize, int maxBatches) {
     if (!db) return;
@@ -172,31 +153,19 @@ void batchedPrune(const drogon::orm::DbClientPtr& db, const char* table, const c
         }
         removed += affected;
         if (affected < batchSize) break;
-        // Give the database room to vacuum between batches.
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }
     if (removed > 0) LOG_INFO << "pruned " << removed << " expired rows from " << table;
 }
 }
 int main() {
-    // stdout is fully buffered so LogSink's manual 32KB batching actually
-    // batches (line buffering flushed at every embedded newline and
-    // defeated it); stderr stays line-buffered for immediate diagnostics.
     setvbuf(stdout, nullptr, _IOFBF, 0);
     setvbuf(stderr, nullptr, _IOLBF, 0);
     {
-        // Fast log flood guard with thread-local state to avoid mutex contention.
-        // Each thread tracks its own last line hash and duplicate count.
-        // Global suppression summary is emitted periodically without per-line locking.
         thread_local size_t threadLastHash = 0;
         thread_local unsigned long long threadDupes = 0;
         thread_local std::chrono::steady_clock::time_point threadLastAt;
-        // No global last-line copy: the suppressed-summary below carries only
-        // the count. (The previous per-line excerpt under a global mutex
-        // cost a lock + copy on every distinct line for cosmetic value.)
-        
         auto writeSuppressed = [&](unsigned long long count) {
-            // LogSink serializes internally; no extra lock needed here.
             char buf[128];
             const int n = std::snprintf(buf, sizeof(buf),
                           "[flood-guard] %llu identical lines suppressed\n", count);
@@ -205,11 +174,6 @@ int main() {
         
         trantor::Logger::setOutputFunction(
             [&](const char* msg, const uint64_t len) {
-                // FULL-line hash: capping at 256 bytes made distinct long
-                // lines sharing a 256-byte prefix collide and get suppressed
-                // as "duplicates" (silent log loss for error lines, which are
-                // exactly the long ones). FNV-1a over the whole line is O(len)
-                // with no allocation — cheaper than the write itself.
                 size_t hash = 14695981039346656037ULL;
                 for (uint64_t i = 0; i < len; ++i) {
                     hash ^= static_cast<unsigned char>(msg[i]);
@@ -224,8 +188,6 @@ int main() {
                     writeSuppressed(threadDupes);
                     threadDupes = 0;
                     threadLastAt = now;
-                    // The window expired: this occurrence is a fresh line,
-                    // not a suppressed duplicate — emit it exactly once.
                     logSink().write(msg, static_cast<std::size_t>(len));
                     return;
                 }
@@ -242,18 +204,10 @@ int main() {
             },
             []() { logSink().flush(); });
     }
-    // Config is the single source of truth for startup settings. loadFromEnv()
-    // only reads environment variables and never throws. validate() failures
-    // are FATAL in prod-like environments (a silently degraded prod — no
-    // moderation key, no DB/Redis password — is worse than a refused start
-    // with a clear log line), and advisory in dev/staging where optional
-    // integrations may legitimately be omitted. The inline JWT checks below
-    // remain authoritative regardless.
     ::utils::Config::instance().loadFromEnv();
     try {
         ::utils::Config::instance().validate();
     } catch (const std::exception& e) {
-        // Exception text names variables and rules only, never secret values.
         const char* envValV = std::getenv("ENV");
         const std::string envStrV = envValV ? envValV : "prod";
         const bool prodLike = (envStrV != "dev" && envStrV != "staging") || envFlag("RENDER") || envFlag("ORACLE_CLOUD");
@@ -263,11 +217,6 @@ int main() {
         }
         LOG_WARN << "Config validation note: " << e.what();
     }
-    // MODERATION_PERMISSIVE_WITHOUT_KEY is a safety escape hatch, not a free
-    // text field. Parse it strictly once here and normalise the variable so
-    // every reader (including controllers that compare against "1" directly)
-    // shares the same decision. An unrecognised value is ignored, logged by
-    // variable name only, and forced to "0" so moderation fails closed.
     {
         bool ignoredValue = false;
         const bool permissive =
@@ -311,10 +260,6 @@ int main() {
         LOG_FATAL << "JWT_SECRET missing or <32 chars — aborting (set 64 hex: openssl rand -hex 32)";
         return 1;
     }
-    // PAYPAL_FAKE_MODE completes checkouts with no charge (dev/test unlock
-    // flow). It is allowed ONLY when ENV is exactly "dev" or "staging"
-    // (unset ENV defaults to "prod" above and refuses). Live PayPal mode
-    // and managed-cloud markers refuse even then, as defense in depth.
     {
         const char* fakeVal = std::getenv("PAYPAL_FAKE_MODE");
         const std::string fakeStr = fakeVal ? fakeVal : "";
@@ -332,20 +277,12 @@ int main() {
                         "Dev/test only; NEVER deploy with this on";
         }
     }
-    // AI providers: NVIDIA for assistant chat, Gemini for all moderation.
-    // (Groq was removed: its models failed too often in production.)
-    // Only variable names are logged, never values.
     if (const char* e = std::getenv("NVIDIA_API_KEY"); !e || !*e)
         LOG_WARN << "NVIDIA_API_KEY not set — AI assistant chat is disabled";
     if (const char* e = std::getenv("GEMINI_API_KEY"); !e || !*e)
         LOG_WARN << "GEMINI_API_KEY not set — content moderation unavailable (fail-closed unless MODERATION_PERMISSIVE_WITHOUT_KEY=1)";
     if (const char* e = std::getenv("FCM_PROJECT_ID"); !e || !*e)
         LOG_WARN << "FCM_PROJECT_ID not set — push notifications disabled";
-    // STORAGE_MODE is accepted as local/object/s3 for compatibility, but this
-    // build always writes media bytes locally. Direct-to-object uploads are a
-    // separate, optional path that is enabled only by the STORAGE_UPLOAD_*
-    // credentials — not by STORAGE_MODE. Keep configureFromEnv() as the single
-    // source of truth for that decision and make the logs state it explicitly.
     const std::string storageMode = ::utils::MediaCleanup::storageMode();
     if (storageMode != "local" && storageMode != "object" && storageMode != "s3") {
         LOG_FATAL << "STORAGE_MODE=" << storageMode
@@ -396,12 +333,6 @@ int main() {
     if (fcmProject.empty()) {
         LOG_WARN << "FCM_PROJECT_ID not set — push notifications and Firebase login will be disabled";
     } else if (!fcmJson.empty()) {
-        // Parse the service account instead of searching for a literal
-        // "project_id":" substring. Firebase's own service-account files are
-        // written in the compact form, so a literal search for the spaced form
-        // was the only one that ever matched - meaning the mismatch check was
-        // skipped for exactly the files it was meant to protect.
-        // The variable may hold either the JSON itself or a path to it.
         std::shared_ptr<::utils::JsonIn> svc = ::utils::JsonIn::parse(fcmJson);
         bool haveServiceAccount = false;
         if (svc && svc->isObject()) {
@@ -448,8 +379,6 @@ int main() {
     g_jwt = std::make_shared<::utils::JwtUtil>(jwtSecret,
         ::utils::Config::instance().get().jwt.issuer,
         ::utils::Config::instance().get().jwt.audience);
-    // The JwtUtil copy is the only long-lived secret copy we control: scrub
-    // this stack copy now instead of leaving it in memory for process life.
     if (!jwtSecret.empty()) OPENSSL_cleanse(jwtSecret.data(), jwtSecret.size());
     g_ai = std::make_shared<services::AiService>();
     g_agora = std::make_shared<services::AgoraService>(agoraId, agoraCert);
@@ -535,11 +464,6 @@ int main() {
             }
             if (isNeon) sslMode = "require";
             if (sslMode.empty()) {
-                // libpq defaults to "prefer", which silently falls back to
-                // plaintext on a MITM. Require TLS for anything that is not a
-                // local/docker/private address; local Postgres has no cert.
-                // 172.16.0.0/12 only (172.16-172.31): a bare "172." prefix
-                // also matched public 172.32+ addresses and dropped TLS.
                 auto is172Private = [](const std::string& h) {
                     if (h.rfind("172.", 0) != 0) return false;
                     const auto dot = h.find('.', 4);
@@ -576,10 +500,6 @@ int main() {
             LOG_WARN << "DATABASE_URL missing: using development-only local database credentials from POSTGRES_PASSWORD";
         }
         try {
-            // Config owns DB_CONNS and already clamps it to 1..32 — the same
-            // bound as kMaxDbConns — so consume that value instead of parsing
-            // the variable a second time. The raw value is only inspected to
-            // keep the explanatory warning when an operator oversubscribes.
             const int dbConns = ::utils::Config::instance().get().database.maxConnections;
             if (const char* envConns = std::getenv("DB_CONNS")) {
                 try {
@@ -605,23 +525,17 @@ int main() {
     if (!g_db) { LOG_FATAL << "DB client null after newPgClient"; return 1; }
     g_authService = std::make_shared<services::AuthService>(g_db, g_jwt);
     if (std::getenv("DROGON_THREADS")) {
-        // Config owns DROGON_THREADS and clamps it to 1..32; when the variable
-        // is absent we keep the hardware-aware default below.
         drogon::app().setThreadNum(::utils::Config::instance().get().server.drogonThreads);
     } else {
-        // For Oracle Cloud Free Tier (2 vCPU): 2 I/O threads is optimal.
-        // Drogon I/O threads should match physical cores, not over-subscribe.
         unsigned hc = std::thread::hardware_concurrency();
         if (hc >= 8) drogon::app().setThreadNum(6);
         else if (hc >= 4) drogon::app().setThreadNum(4);
-        else drogon::app().setThreadNum(2); // 1-3 cores (e.g., Oracle Free Tier: 2 vCPU)
+        else drogon::app().setThreadNum(2);
     }
     try {
         drogon::app().setClientMaxBodySize(17u * 1024u * 1024u);
         drogon::app().setClientMaxMemoryBodySize(1u * 1024u * 1024u);
     } catch (const std::exception& e) {
-        // Startup-fail: silently keeping Drogon's default body limits would
-        // invalidate every memory bound the Governor/queues rely on.
         LOG_FATAL << "Failed to set client body size limits: " << e.what();
         return 1;
     } catch (...) {
@@ -632,7 +546,6 @@ int main() {
     ::utils::WorkerPools::startAll();
     drogon::app().registerBeginningAdvice([]() {
         try {
-            // Bound how much buffered log output a crash can lose.
             drogon::app().getLoop()->runEvery(1, [] { logSink().flush(); });
             drogon::app().getLoop()->runEvery(300, [] {
                 if (!::utils::WorkerPools::analyticsPool().enqueue([] {
@@ -651,46 +564,27 @@ int main() {
             drogon::app().getLoop()->runEvery(30, [] {
                 if (!::utils::WorkerPools::callPool().enqueue([] { CallController::expireStaleRingingCalls(); }))
                     LOG_WARN << "main: call expiry sweep skipped (call queue full)";
-                // malloc_trim scans arenas: keep it off the main loop like
-                // every sibling job in these timers.
                 if (!::utils::WorkerPools::analyticsPool().enqueue([] { ::utils::MemoryManager::trim(false); }))
                     LOG_WARN << "main: memory trim skipped (analytics queue full)";
             });
-            // Durable Redis view counter -> PostgreSQL. Redis keeps both pending
-            // and in-flight deltas; each SQL update is guarded by a globally
-            // monotonic batch sequence so duplicate/stale workers cannot apply
-            // the same delta twice, even if an old worker resumes late.
-            // Adaptive interval: 1s when busy (items pending), 5s when idle.
-            // This reduces Redis load by ~80% during idle periods (~86k calls/day -> ~17k).
             static std::atomic<double> viewFlushIntervalSec{1.0};
             static std::chrono::steady_clock::time_point lastViewFlushCheck;
-            // Use fixed 1s interval but skip work when idle to achieve adaptive behavior
             drogon::app().getLoop()->runEvery(1.0, [] {
                 static std::atomic<bool> flushQueued{false};
-                // Redis AOF can legitimately roll back its last fsync window.
-                // Reconcile the global sequence against PostgreSQL whenever a
-                // Redis failure/recovery is observed, not only when the key is
-                // missing. This prevents existing-but-stale sequence keys from
-                // causing every future batch to be rejected as an old replay.
                 static std::atomic<unsigned long long> reconciledRedisHealthEpoch{0};
                 bool expected = false;
                 if (!flushQueued.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
                 const bool accepted = ::utils::WorkerPools::analyticsPool().enqueue([] {
-                    // RAII: release the single-flight flag on EVERY exit path.
-                    // The manual stores below missed any exception thrown
-                    // outside the inner try (e.g. pendingReelViewCount), which
-                    // wedged durable flushing for the process lifetime.
                     struct FlushGuard {
                         std::atomic<bool>& flag;
                         ~FlushGuard() { flag.store(false, std::memory_order_release); }
                     };
                     [[maybe_unused]] FlushGuard guard{flushQueued};
-                    // Adaptive: skip when no pending views to reduce Redis load (~80% reduction when idle)
                     auto& redis = ::utils::RedisCache::instance();
                     if (redis.isAvailable()) {
                         long long pending = redis.pendingReelViewCount();
                         if (pending <= 0) {
-                            return; // idle - skip this cycle (FlushGuard releases the flag)
+                            return;
                         }
                     }
                     try {
@@ -713,11 +607,6 @@ int main() {
                             if (!redis.isAvailable()) {
                                 throw std::runtime_error("Redis became unavailable during Reel sequence reconciliation");
                             }
-                            // Another pooled command may report a Redis error
-                            // concurrently with our successful sequence repair.
-                            // Store the epoch observed before repair, not the
-                            // latest value: if it changed, the next flush sees
-                            // the mismatch and performs another safe reconciliation.
                             reconciledRedisHealthEpoch.store(observedHealthEpoch, std::memory_order_release);
                         }
 
@@ -750,10 +639,6 @@ int main() {
                             }
                             payloadB.endArr();
                             const std::string payload = payloadB.take();
-                            // One bounded SQL update for up to 200 Reels. The
-                            // per-Reel sequence predicate makes replay safe even
-                            // if a previous commit succeeded but its Redis ack
-                            // was interrupted.
                             db->execSqlSync(
                                 "WITH deltas AS ("
                                 "SELECT reel_id,delta,batch_sequence "
@@ -787,38 +672,25 @@ int main() {
                     LOG_WARN << "main: media cleanup skipped (media queue full)";
             });
             drogon::app().getLoop()->runEvery(21600, [] {
-                // Retention prunes are bulk DB work: shed them under overload
-                // instead of crowding the analytics pool with request work.
                 auto bulk = std::make_shared<::utils::Governor::Ticket>(::utils::Governor::Class::Bulk);
                 if (!bulk->admitted()) {
                     LOG_WARN << "main: 6h retention job skipped (bulk governor saturated)";
                     return;
                 }
                 if (!::utils::WorkerPools::analyticsPool().enqueue([bulk] {
-                        // Batched: a single statement over a multi million row
-                        // table blocks vacuum and floods the WAL.
                         batchedPrune(g_db, "analytics_events", "event_at", "18 months", 10000, 60);
                         batchedPrune(g_db, "calls", "created_at", "180 days", 5000, 20);
-                        // analytics_events_daily was dropped in migration 31_drop_dead_objects.sql
                     }))
                     LOG_WARN << "main: 6h retention job skipped (analytics queue full)";
             });
-            // Resume a bounded batch of pending moderation jobs left by a restart.
             drogon::app().getLoop()->runAfter(2.0, [] {
                 ReelController::recoverPendingModeration();
                 ProductController::recoverPendingModeration();
             });
-            // Re-scan periodically so a large backlog and transient provider/pool
-            // failures recover without requiring another process restart. Database
-            // leases prevent duplicate provider work across overlapping scans.
             drogon::app().getLoop()->runEvery(60.0, [] {
                 ReelController::recoverPendingModeration();
                 ProductController::recoverPendingModeration();
             });
-            // DB maintenance jobs (refresh-token cleanup, subscription expiry,
-            // counter reconciliation) were seeded in migration 26 but nothing
-            // ever invoked the dispatcher — merchants.has_subscription never
-            // expired. Tick hourly; per-job intervals are enforced in SQL.
             auto runMaintenanceJobs = [] {
                 auto bulk = std::make_shared<::utils::Governor::Ticket>(::utils::Governor::Class::Bulk);
                 if (!bulk->admitted()) {
@@ -836,8 +708,6 @@ int main() {
             };
             drogon::app().getLoop()->runAfter(30.0, runMaintenanceJobs);
             drogon::app().getLoop()->runEvery(3600, runMaintenanceJobs);
-            // Expire pending orders older than 24h so their stock reservation
-            // cannot park a product's inventory forever (restock inside).
             drogon::app().getLoop()->runAfter(60.0, [] { OrderController::expireStalePendingOrders(); });
             drogon::app().getLoop()->runEvery(900.0, [] { OrderController::expireStalePendingOrders(); });
         } catch (...) {}
@@ -857,8 +727,6 @@ int main() {
     {
         const int pbkdf2Iters = services::PasswordService::configuredIterations();
 #ifdef HAVE_ARGON2
-        // New hashes are Argon2id; PBKDF2 only verifies legacy rows, so the
-        // iteration warning (and its CPU rationale) would be misleading.
         LOG_INFO << "Argon2id password hashing enabled (legacy PBKDF2 iterations=" << pbkdf2Iters << ")";
 #else
         if (pbkdf2Iters < 600000) {
@@ -881,10 +749,6 @@ int main() {
         LOG_INFO << "SIGTERM received — stopping worker pools";
         logSink().flush();
         ::utils::WorkerPools::stopAll();
-        // Do not run static destructors: AsyncWorker detaches tasks that
-        // exceeded the drain deadline, and those still reference g_db,
-        // g_ai, the logger etc. Exiting here avoids a use-after-free at
-        // shutdown (the DB rolls back any in-flight transaction).
         std::_Exit(0);
     });
     drogon::app().setIntSignalHandler([]{

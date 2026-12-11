@@ -9,28 +9,12 @@
 
 namespace utils
 {
-// Direct-to-buffer JSON serialiser for database rows.
-//
-// The product and reel feeds used to be built by copying every column of
-// every row into a value tree and then serialising that tree with a tree
-// writer. A 50 item page allocated roughly 4500 value-tree
-// nodes (one map entry plus one string copy per field) and then walked the
-// tree a second time to write it out. Writing straight from the row into the
-// response buffer removes the tree entirely.
-//
-// The output is equivalent JSON, not necessarily byte identical: floating
-// point values are written with the shortest round-trippable representation
-// instead of jsoncpp's "%.17g", which is the same number written shorter.
 class RowJson
 {
   public:
     explicit RowJson(std::string &out) : out_(out)
     {
     }
-
-    // Separator state is a stack (like JsonBuilder): a nested begin/end
-    // must restore the outer container's first-flag, otherwise an outer
-    // key after a nested object loses its comma and corrupts the JSON.
     void beginArray()
     {
         out_.push_back('[');
@@ -51,7 +35,6 @@ class RowJson
         out_.push_back('}');
         if (!fieldStack_.empty()) fieldStack_.pop_back();
     }
-    // Separator between two array elements.
     void nextItem()
     {
         if (!itemStack_.empty())
@@ -115,14 +98,6 @@ class RowJson
         else
             out_.append("false", 5);
     }
-
-    // --- null aware column helpers -------------------------------------
-    // Every helper resolves the column exactly once: the previous code did
-    // row["x"].isNull() and then row["x"].as<...>(), which was two map
-    // lookups per field.
-
-    // Text column. A NULL becomes an empty string, matching the old
-    // `row["x"].isNull() ? "" : row["x"].as<std::string>()` behaviour.
     void strField(const char *k, const drogon::orm::Row &r, const char *col)
     {
         const auto &f = r[col];
@@ -140,16 +115,10 @@ class RowJson
         }
         catch (...)
         {
-            // A column that cannot be read as text must not take the whole
-            // feed page down: emit an empty string instead.
             out_.push_back('"');
             out_.push_back('"');
         }
     }
-
-    // Serialise a UTF-8 string up to a byte limit without allocating a
-    // temporary std::string or substring. Returns true when the source field
-    // was longer than maxBytes (matching the feed's truncation flag).
     bool strFieldTruncated(const char *k, const drogon::orm::Row &r,
                            const char *col, std::size_t maxBytes)
     {
@@ -168,8 +137,6 @@ class RowJson
             if (truncated)
             {
                 bytes = maxBytes;
-                // Back up over UTF-8 continuation bytes so the JSON contains
-                // valid UTF-8 and never splits a multi-byte code point.
                 while (bytes > 0 &&
                        (static_cast<unsigned char>(v[bytes]) & 0xC0u) == 0x80u)
                     --bytes;
@@ -183,9 +150,6 @@ class RowJson
             return false;
         }
     }
-
-    // Text column with a non empty fallback, used for the few columns that
-    // carry a default (for example the currency).
     void strField(const char *k, const drogon::orm::Row &r, const char *col, const char *fallback)
     {
         const auto &f = r[col];
@@ -205,18 +169,11 @@ class RowJson
             detail::appendEscaped(out_, fallback, std::strlen(fallback));
         }
     }
-
-    // Text column that is only emitted when it is present. The old code did
-    // `if (!row["x"].isNull()) pp["x"] = ...`, so the key was simply absent
-    // for a NULL value.
     void optStrField(const char *k, const drogon::orm::Row &r, const char *col)
     {
         const auto &f = r[col];
         if (f.isNull())
             return;
-        // Convert before emitting the key (mirrors optI64Field): a failed
-        // conversion (e.g. numeric column) omits the field instead of
-        // throwing and killing the whole feed page.
         std::string v;
         try
         {
@@ -229,11 +186,6 @@ class RowJson
         key(k);
         detail::appendEscaped(out_, v.data(), v.size());
     }
-
-    // The old code emitted the key only when the column was present, so a
-    // missing date_added produced an object without that key at all. The
-    // value is read before the key is written, so a failed conversion leaves
-    // the object untouched instead of producing invalid JSON.
     void optI64Field(const char *k, const drogon::orm::Row &r, const char *col)
     {
         const auto &f = r[col];
@@ -308,10 +260,6 @@ class RowJson
             detail::appendInteger(out_, fallback);
         }
     }
-
-    // Insert a database jsonb text value verbatim (it is already JSON).
-    // Only for columns declared jsonb in the schema — never for free-text
-    // input. Falls back when absent or not object/array shaped.
     void rawJsonField(const char *k, const drogon::orm::Row &r, const char *col, const char *fallbackJson)
     {
         const auto &f = r[col];
@@ -349,9 +297,6 @@ class RowJson
         }
         value(v);
     }
-
-    // The old code emitted the key only when the column was present, so a
-    // missing date_added produced an object without that key at all.
     void boolField(const char *k, bool v)
     {
         key(k);
@@ -365,4 +310,4 @@ class RowJson
     std::vector<char> itemStack_;
     std::vector<char> fieldStack_;
 };
-}  // namespace utils
+}

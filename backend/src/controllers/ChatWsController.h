@@ -22,22 +22,14 @@ public:
     struct WsCtx {
         std::string userId;
         bool analytics = false;
-        // Access-token exp (epoch seconds) captured at handshake; heartbeat
-        // closes the connection once past it (0 = unknown, no expiry check).
         long long tokenExpSec{0};
-        // The connection's own I/O loop: every send/close must be posted
-        // here, never executed on arbitrary worker/main threads.
         trantor::EventLoop* loop{nullptr};
-        // Bytes queued to this connection's loop but not yet sent
-        // (backpressure accounting in sendToUser).
         std::atomic<std::size_t> queuedBytes{0};
     };
     void handleNewMessage(const WebSocketConnectionPtr& wsConn, std::string&& message, const WebSocketMessageType& type) override;
     void handleConnectionClosed(const WebSocketConnectionPtr& wsConn) override;
     void handleNewConnection(const HttpRequestPtr& req, const WebSocketConnectionPtr& wsConn) override;
     static bool sendToUser(const std::string& userId, const std::string& rawJson);
-    // Local-only delivery (no Redis fan-out re-publish): used when delivering
-    // a message that arrived FROM another instance via Redis.
     static bool sendToUserLocal(const std::string& userId, const std::string& rawJson);
     static bool sendToUserImpl(const std::string& userId, const std::string& rawJson, bool publishRemote);
     static bool isUserConnected(const std::string& userId);

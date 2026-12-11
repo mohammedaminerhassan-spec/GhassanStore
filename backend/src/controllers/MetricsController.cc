@@ -40,10 +40,6 @@ bool metricsPeerAllowed(const std::string& ip) {
 bool forwardedAllPrivate(const drogon::HttpRequestPtr& req) {
     const std::string xff = req->getHeader("x-forwarded-for");
     if (xff.empty()) {
-        // No forwarded chain: trust only a directly-local scraper. A
-        // private-RFC1918 peer *without* XFF means the front proxy stripped
-        // it — any internet client reaching that proxy would then pass the
-        // peer check, so refuse. (nginx sets XFF on /metrics, line 170.)
         const std::string peer = req->peerAddr().toIp();
         return peer == "::1" || peer == "127.0.0.1" || peer.rfind("127.", 0) == 0;
     }
@@ -57,10 +53,6 @@ bool forwardedAllPrivate(const drogon::HttpRequestPtr& req) {
         size_t e = part.find_last_not_of(" \t");
         if (e == std::string::npos) e = part.size() ? part.size() - 1 : part.size();
         part = part.substr(b, e >= b ? e - b + 1 : 0);
-        // Empty entries reject (not skip): a chain of only separators/spaces
-        // previously passed vacuously — every entry was skipped and the
-        // function returned true. nginx-generated chains never contain
-        // empty entries.
         if (part.empty()) return false;
         if (!metricsPeerAllowed(part)) return false;
         if (comma == std::string::npos) break;
@@ -100,11 +92,6 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         [](auto&& workerCb) {
             const auto uptime = std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::steady_clock::now() - kStartTime).count();
-    // A plain string builder instead of std::ostringstream: the metrics
-    // endpoint is scraped every few seconds and ostringstream allocates a
-    // locale-facet-heavy stream object on every call. The emitted text is
-    // byte-for-byte the same as before, so existing dashboards and alert
-    // rules keep working.
     std::string out;
     out.reserve(3072);
     auto line = [&out](const std::string& text) {
@@ -141,9 +128,6 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
     line("# HELP ghassanstore_db_configured 1 when a DB client exists (liveness, not a ping).");
     line("# TYPE ghassanstore_db_configured gauge");
     line(std::string("ghassanstore_db_configured ") + (g_db ? "1" : "0"));
-    // Cache occupancy and hit ratio. A low L1 hit ratio means the working
-    // set does not fit in the in-process cache and every request pays for a
-    // Redis round trip plus a database query.
     {
         const auto l1 = ::utils::LruCache::instance().stats();
         line("# HELP ghassanstore_l1_hits_total In-process cache hits.");
@@ -167,9 +151,6 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         line("# TYPE ghassanstore_redis_misses_total counter");
         line("ghassanstore_redis_misses_total " + std::to_string(rMisses));
     }
-    // Request counters. "fast" is a request that never occupied a worker
-    // thread; "offloaded" is a request that did; "rejected" is a request that
-    // hit a full worker queue and was answered with 503.
     {
         const auto& st = ::utils::RequestStats::instance();
         const auto total = st.total.load(std::memory_order_relaxed);
@@ -197,9 +178,6 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         line("# TYPE ghassanstore_request_duration_micros_max gauge");
         line("ghassanstore_request_duration_micros_max " + std::to_string(maxMicros));
     }
-    // Admission control. The rejected counter is the number of requests
-    // that were refused instead of being queued, which is what keeps the
-    // resident set flat when the load is above what the machine can serve.
     {
         const auto g = ::utils::Governor::instance().stats();
         line("# HELP ghassanstore_governor_admitted_total Requests that were admitted.");
@@ -216,8 +194,6 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
                  std::to_string(g.inFlight[i]));
         }
     }
-    // Request coalescing: how many identical concurrent requests were
-    // collapsed into a single execution.
     {
         line("# HELP ghassanstore_coalescer_in_flight Identical requests currently being collapsed.");
         line("# TYPE ghassanstore_coalescer_in_flight gauge");
@@ -230,7 +206,6 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
     line("# TYPE ghassanstore_reel_view_pending gauge");
     line("ghassanstore_reel_view_pending " +
          std::to_string(::utils::RedisCache::instance().pendingReelViewCount()));
-    // Direct object storage uploads;
     {
         line("# HELP ghassanstore_direct_upload_enabled 1 when the backend signs uploads to an object store.");
         line("# TYPE ghassanstore_direct_upload_enabled gauge");
@@ -243,7 +218,6 @@ void MetricsController::metrics(const drogon::HttpRequestPtr& req, std::function
         line("# TYPE ghassanstore_max_rss_kb gauge");
         line("ghassanstore_max_rss_kb " + std::to_string(rss));
     }
-    // mimalloc stats
     if (::utils::MimallocStats::isEnabled()) {
         ::utils::MimallocStats::appendToMetrics(out);
     }

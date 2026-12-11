@@ -1,4 +1,3 @@
-# 3.18 is required for find_library(... REQUIRED) used below for simdjson.
 cmake_minimum_required(VERSION 3.18)
 project(ghassanstore_backend CXX)
 set(CMAKE_CXX_STANDARD 20)
@@ -41,8 +40,6 @@ endif()
 find_package(Drogon CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FMT REQUIRED fmt)
-# HttpClient uses the libcurl easy API directly (streaming byte caps during
-# transfer); libcurl4-openssl-dev is installed in the Dockerfile builder.
 pkg_check_modules(CURL REQUIRED libcurl)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
@@ -69,8 +66,6 @@ else()
 endif()
 find_library(SIMDJSON_LIB simdjson REQUIRED)
 find_path(SIMDJSON_INCLUDE_DIR simdjson.h REQUIRED)
-# simdjson is now the request parser (utils/JsonIn.h), so it is a hard
-# dependency rather than an optional accelerator.
 add_compile_definitions(GS_HAVE_SIMDJSON)
 message(STATUS "simdjson: ${SIMDJSON_LIB} -> request JSON parsing")
 find_library(PQ_LIB pq REQUIRED)
@@ -120,11 +115,6 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
     ${CONFIG_JSON_SRC} $<TARGET_FILE_DIR:${PROJECT_NAME}>/config.json
 )
-# NOTE: compile_commands.json is intentionally NOT copied into the source
-# tree (read-only checkouts / containers must build cleanly).
-
-# Utility unit tests are opt-in so normal production builds stay lean.
-# Skipped automatically when the test source is not part of the checkout.
 option(GS_BUILD_TESTS "Build backend unit tests" OFF)
 if(GS_BUILD_TESTS AND NOT EXISTS ${CMAKE_SOURCE_DIR}/tests/BackendUnitTests.cc)
     message(WARNING "GS_BUILD_TESTS=ON but tests/BackendUnitTests.cc is missing; skipping unit tests")

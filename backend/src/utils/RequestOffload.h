@@ -11,12 +11,6 @@
 #include "../utils/JsonWrite.h"
 #include "JsonIn.h"
 namespace utils {
-// Request counters, exposed through /metrics.
-//
-// "The backend is slow" is not actionable on its own. These numbers answer
-// the two questions that actually matter: how much traffic the process is
-// serving, and how much of it is being served without touching a worker
-// thread, a Redis round trip or the database.
 struct RequestStats {
     std::atomic<unsigned long long> total{0};
     std::atomic<unsigned long long> fastPath{0};
@@ -83,9 +77,6 @@ inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::Htt
         response = ::utils::jsonError("internal_error");
         response->setStatusCode(drogon::k500InternalServerError);
     }
-    // Offloaded workers call this from pool threads: hop back onto the
-    // reactor loop before invoking the Drogon callback instead of running
-    // it on the worker thread.
     if (auto* loop = reactorLoop()) {
         loop->queueInLoop([responseCb, response]() {
             try {
@@ -100,8 +91,6 @@ inline void queueToLoopSafe(std::shared_ptr<std::function<void(const drogon::Htt
         });
         return;
     }
-    // No loop available (pre-start/shutdown): fall back to a direct invoke
-    // so the request is never dropped silently.
     try {
         if (responseCb && *responseCb) {
             (*responseCb)(response);
@@ -128,9 +117,6 @@ inline drogon::HttpResponsePtr makeError(const char* code, drogon::HttpStatusCod
     response->setStatusCode(status);
     return response;
 }
-// H-7 class-aware Retry-After with jitter: heavier classes back off longer;
-// jitter (splitmix over an atomic counter + time, no syscall RNG) spreads
-// thundering-herd retries. Replaces the flat "2" everywhere offload rejects.
 inline std::string retryAfterFor(Governor::Class cls) {
     static std::atomic<unsigned long long> seq{0};
     long long base = 2;
@@ -157,9 +143,6 @@ inline void offloadResponse(Worker& worker,
     Governor::Ticket ticket(cls);
     offloadResponse(worker, std::forward<Fn>(operation), std::move(cb), std::move(ticket));
 }
-// Pre-admission overload: the caller acquires the ticket at handler entry
-// (before any parse/verify work on the I/O thread) and hands it over here;
-// the slot is held across queue + execution exactly as with `cls`.
 template <typename Worker, typename Fn>
 inline void offloadResponse(Worker& worker,
                             Fn&& operation,
@@ -167,10 +150,6 @@ inline void offloadResponse(Worker& worker,
                             Governor::Ticket&& admission) {
     auto responseCb = std::make_shared<std::function<void(const drogon::HttpResponsePtr&)>>(std::move(cb));
     auto once = std::make_shared<OnceResponder>();
-    // Admission happens before the task is queued. A queued task holds its
-    // request, its captured state and - for an upload - up to a megabyte of
-    // body buffer in memory, so refusing now is what keeps the resident set
-    // flat when the load is above what this machine can serve.
     auto ticket = std::make_shared<Governor::Ticket>(std::move(admission));
     if (!ticket->admitted()) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
@@ -188,8 +167,6 @@ inline void offloadResponse(Worker& worker,
             try {
                 response = op();
             } catch (const ::utils::JsonInTypeError& e) {
-                // M-4: type-mismatched payloads are client errors (400), not
-                // server faults — mirrors offloadCallback below.
                 LOG_WARN << "offload invalid payload: " << e.what();
                 response = makeError("invalid_payload", drogon::k400BadRequest);
             } catch (const std::exception& e) {
@@ -214,19 +191,6 @@ inline void offloadResponse(Worker& worker,
         RequestStats::recordRejected();
     }
 }
-// Serves a response produced by `fastFn` without ever occupying a worker-pool
-// thread, and falls back to `slowFn` when the fast path cannot answer.
-//
-// Why this exists: every read endpoint used to be routed through a worker pool
-// *before* the cache was consulted. A request that is answered entirely from
-// the in-process L1 map therefore still had to acquire one of the (very few)
-// pool threads, which capped the whole read path at READ_THREADS concurrent
-// requests regardless of how cheap the work actually was. The L1 lookup is a
-// hash lookup behind a sharded mutex, so it is safe and cheap to perform
-// directly on the Drogon I/O thread.
-//
-// `fastFn` must return std::nullopt when it cannot answer. It must not perform
-// any blocking I/O (no Redis round-trip, no database call).
 template <typename FastFn, typename SlowFn>
 inline void serveFastOrOffload(FastFn&& fastFn,
                                SlowFn&& slowFn,
@@ -247,7 +211,6 @@ inline void serveFastOrOffload(FastFn&& fastFn,
         RequestStats::recordFast(nowMicros() - startedAt);
         return;
     }
-    // The slow path is counted by the offload helper it ends up in.
     slowFn(std::move(cb));
 }
 template <typename Worker, typename Fn>
@@ -258,8 +221,6 @@ inline void offloadCallback(Worker& worker,
     Governor::Ticket ticket(cls);
     offloadCallback(worker, std::forward<Fn>(operation), std::move(cb), std::move(ticket));
 }
-// Pre-admission overload (see offloadResponse): ticket acquired by the
-// caller at handler entry, held across queue + execution.
 template <typename Worker, typename Fn>
 inline void offloadCallback(Worker& worker,
                             Fn&& operation,
@@ -283,8 +244,6 @@ inline void offloadCallback(Worker& worker,
         auto recorded = std::make_shared<std::atomic<bool>>(false);
         auto safeCb = [responseCb, once, startedAt, recorded](const drogon::HttpResponsePtr& response) {
             once->send(responseCb, response);
-            // Duration recorded at callback completion, not op() return,
-            // so async operations are measured end-to-end (exactly once).
             if (!recorded->exchange(true, std::memory_order_acq_rel))
                 RequestStats::recordOffloaded(nowMicros() - startedAt);
         };

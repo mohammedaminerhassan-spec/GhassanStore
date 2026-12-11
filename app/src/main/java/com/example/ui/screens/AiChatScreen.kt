@@ -52,8 +52,6 @@ import java.util.Date
 import java.util.Locale
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-
-/** Minimal markdown-marker stripper for assistant plain-text replies. */
 private fun cleanMarkdownText(raw: String): String {
     var s = raw
     s = Regex("```[a-zA-Z]*\\n?").replace(s, "")
@@ -77,8 +75,6 @@ fun AiChatScreen(
     onBack: () -> Unit,
     onApplySuggestion: ((String) -> Unit)? = null
 ) {
-    // Single premium source: the shared ShopViewModel PayPal controller
-    // (same one Settings reads), refreshed from the server on entry.
     val isPremium by shopViewModel.isPremium.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { shopViewModel.checkSubscriptionStatus() }
     val messages by aiViewModel.coachMessages.collectAsStateWithLifecycle()
@@ -87,11 +83,6 @@ fun AiChatScreen(
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val appLanguage by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    // Context payload: the full catalogue flows are no longer collected at
-    // the screen root (any catalogue change recomposed the whole chat).
-    // Cross-note (I): assemble the capped context inside AIViewModel and
-    // drop these params; until then the backend enriches context from the
-    // DB server-side, so empty context is sent rather than a stale snapshot.
     val userProducts = remember { emptyList<ProductContextDto>() }
     val userReels = remember { emptyList<ReelContextDto>() }
     val totalViews = 0
@@ -123,8 +114,6 @@ fun AiChatScreen(
     LaunchedEffect(aiError) {
         aiError?.let { msg ->
             localError = msg
-            // Restore the failed draft so the user can edit/retry instead of
-            // retyping; the error card below offers one-tap retry.
             if (inputText.isBlank()) inputText = lastPrompt
             aiViewModel.clearError()
         }
@@ -183,8 +172,6 @@ fun AiChatScreen(
                 actions = {
                     if (messages.isNotEmpty() && messages.last().first == "assistant") {
                         IconButton(onClick = {
-                            // File/MediaStore IO off the main thread (was a
-                            // synchronous write in the click handler).
                             scope.launch {
                                 val markdown = messages.last().second
                                 val saved = try {
@@ -234,10 +221,6 @@ fun AiChatScreen(
             )
         }
     ) { padding ->
-        // AI assistant unlocked (owner request, to test the NVIDIA model
-        // against his real store): the premium lock was client-only — the
-        // backend salescoach endpoint serves any authenticated user
-        // (quota-limited) and enriches context from the DB server-side.
         run {
             Column(
                 modifier = Modifier
@@ -257,8 +240,6 @@ fun AiChatScreen(
                             WelcomeCard()
                         }
                     }
-                    // The coach history is append-only, so the index is a stable
-                    // key here and already delivered messages are never recomposed.
                     itemsIndexed(messages, key = { index, _ -> index }) { _, (role, content) ->
                         ChatBubble(
                             role = role,
@@ -298,8 +279,6 @@ fun AiChatScreen(
                         }
                     }
                 }
-                // Suggestions stay until the first assistant reply lands,
-                // not just until the first user message is sent.
                 AnimatedVisibility(
                     visible = messages.none { it.first == "assistant" },
                     enter = fadeIn(),
@@ -364,7 +343,7 @@ private fun WelcomeCard() {
     }
 }
 @Composable
-@Suppress("DEPRECATION") // LocalClipboardManager still functional; LocalClipboard migration needs suspend clipboard API.
+@Suppress("DEPRECATION")
 private fun ChatBubble(role: String, content: String, onApply: (() -> Unit)? = null) {
     val appColors = LocalAppColors.current
     val isUser = role == "user"
@@ -405,9 +384,6 @@ private fun ChatBubble(role: String, content: String, onApply: (() -> Unit)? = n
             ) {
                 val messageTextColor = if (isUser) MaterialTheme.colorScheme.onPrimary else appColors.onSurface
                 SelectionContainer {
-                    // Plain-text rendering (markdown library removed): strip the
-                    // common markdown markers the assistant emits so replies read
-                    // cleanly without a dedicated renderer dependency.
                     Text(
                         text = cleaned,
                         color = messageTextColor,
@@ -454,8 +430,6 @@ private fun ChatBubble(role: String, content: String, onApply: (() -> Unit)? = n
 }
 @Composable
 private fun TypingIndicator() {
-    // Static dots (no frame-pushing animation on low-end devices) plus an
-    // elapsed-seconds readout so a long generation doesn't read as frozen.
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -506,7 +480,6 @@ private fun TypingIndicator() {
 }
 @Composable
 private fun QuickSuggestionsRow(onSuggestion: (String) -> Unit) {
-    // Plain labels with meaningful icons — no decorative emoji.
     val suggestions = listOf(
         "حلل متجري" to Icons.AutoMirrored.Filled.TrendingUp,
         "نصائح الريلز" to Icons.Default.Videocam,

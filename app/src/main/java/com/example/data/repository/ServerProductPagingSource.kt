@@ -23,8 +23,6 @@ class ServerProductPagingSource(
                 merchantId = merchantId
             )
             if (!res.isSuccessful) {
-                // Surface the backend's shed hint in the error so Paging
-                // retry/UI copy can back off instead of instant-retrying (H1).
                 val retryAfter = parseRetryAfterSeconds(res.headers())
                 return LoadResult.Error(
                     Exception("Server ${res.code()}" + if (retryAfter != null) " retry-after=${retryAfter}s" else "")

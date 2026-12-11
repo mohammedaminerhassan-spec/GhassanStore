@@ -16,8 +16,6 @@ class EmailVerificationViewModel @Inject constructor(
         catch (_: Exception) { false }
     }
     suspend fun resendCode(email: String): Boolean {
-        // By design: the backend treats an empty code on /verify-email as a
-        // resend request (AuthController::verifyEmail queues a fresh code).
         return try {
             val resp = aiApiService.verifyEmail(VerifyEmailRequestDto(email, ""))
             resp.isSuccessful

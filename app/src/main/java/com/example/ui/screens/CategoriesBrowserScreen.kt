@@ -70,9 +70,6 @@ fun CategoriesBrowserScreen(
     var isFetching by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var retryTick by remember { mutableIntStateOf(0) }
-
-    // Single shared category source (CategoryConstants); unknown local
-    // categories are appended dynamically below.
     val baseCategories = com.example.ui.state.CategoryConstants.ALL
 
     val allCategories = remember(localProducts, baseCategories) {
@@ -102,14 +99,10 @@ fun CategoriesBrowserScreen(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
-            // Keep whatever local matches exist; the empty state offers retry.
         } finally {
             isFetching = false
         }
     }
-
-    // Merge/filter runs off the main thread (VM-owned pure function),
-    // keyed on its inputs via produceState.
     val displayedProducts by produceState(
         initialValue = emptyList<ProductEntity>(),
         remoteProducts, localProducts, selectedCategory, searchQuery
@@ -118,9 +111,6 @@ fun CategoriesBrowserScreen(
             productViewModel.mergeCatalogProducts(remoteProducts, localProducts, selectedCategory, searchQuery)
         }
     }
-
-    // Prefetch-on-scroll replaces the manual "load more" button (kept as a
-    // fallback item below): fires when the grid nears its end.
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     val nearGridEnd by androidx.compose.runtime.remember {
         derivedStateOf {
@@ -149,7 +139,6 @@ fun CategoriesBrowserScreen(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Keep cursor/rows; scrolling again retries.
             } finally {
                 isLoadingMore = false
             }
@@ -205,8 +194,6 @@ fun CategoriesBrowserScreen(
                             )
                         }
                     }
-
-                    // Professional Search Bar
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -250,8 +237,6 @@ fun CategoriesBrowserScreen(
                             unfocusedBorderColor = colors.border
                         )
                     )
-
-                    // VS Code-style Horizontal Tab Bar for Categories
                     HorizontalDivider(color = colors.border, thickness = 1.dp)
                     LazyRow(
                         modifier = Modifier
@@ -271,7 +256,6 @@ fun CategoriesBrowserScreen(
                                     modifier = Modifier.fillMaxHeight(),
                                     verticalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    // Top active accent bar like VS Code active editor tab
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -327,7 +311,6 @@ fun CategoriesBrowserScreen(
                 .padding(innerPadding)
         ) {
             if (displayedProducts.isEmpty() && isFetching) {
-                // Skeleton grid while the first page is in flight (was: blank).
                 com.example.ui.components.ShimmerEffectHost {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
@@ -417,8 +400,6 @@ fun CategoriesBrowserScreen(
                             ) {
                                 OutlinedButton(
                                     enabled = !isLoadingMore,
-                                    // Fallback only: scroll prefetch (above)
-                                    // normally loads the next page first.
                                     onClick = { loadMoreCatalog() }
                                 ) {
                                     if (isLoadingMore) {

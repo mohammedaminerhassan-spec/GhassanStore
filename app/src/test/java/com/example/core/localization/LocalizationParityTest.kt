@@ -3,12 +3,6 @@ package com.example.core.localization
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-
-/**
- * F-60: all four language maps must carry identical key sets, and keys
- * referenced from UI code (e.g. no_mail_app) must resolve in every language
- * instead of rendering the raw key.
- */
 class LocalizationParityTest {
     @Suppress("UNCHECKED_CAST")
     private fun translations(): Map<AppLanguage, Map<String, String>> {

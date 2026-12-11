@@ -1,44 +1,3 @@
--- =============================================================================
--- 62_db_integrity_corrective.sql
---
--- Corrective integrity pass for every still-open-at-61 finding from the
--- 02-30 audit that is fixable in SQL alone. Prod is at 61 (filename ledger);
--- this file is append-only history, safe to re-run (every section is
--- idempotent or data-dependent-guarded). Runs BEFORE 63 (perf shard):
--- counters reconcile for reel likes lives in 63 by design; the likes
--- TRIGGER below is installed here so counts stay correct from deploy on.
---
--- COORDINATION (app shard, same release or counts/quota misbehave):
---   * SocialController.cc likeReelBlocking currently increments/decrements
---     reels.likes_count itself (the +/-1 UPDATEs keyed off the reel_likes
---     CTE). With the trigger installed in section 8 that becomes a double
---     increment. The app increments MUST be removed in the same deploy.
---   * MediaController calls reserve_upload_bytes(uid, bytes) with the OLD
---     2-arg shape and compares the returned total to UPLOAD_DAILY_QUOTA_MB
---     afterwards (post-check race, section 14). The new 3-arg overload
---     (cap as 3rd arg, default -1 = legacy unlimited) is drop-in compatible
---     for 2-arg callers; the app must pass the cap and map SQLSTATE 53400
---     to 429 to fully close the race. Until then fail-closed behaviour is
---     unchanged for existing callers.
---   * Messages with idempotency_key='' get no dedup (section 4 note): the
---     client must always send a key; that is app-side.
---
--- Patterns deliberately copied from in-repo precedents: \gexec concurrent
--- builds (47), v2-build-then-swap in DO (53), dedup-keep-earliest/newest
--- before uniques (53), NOT VALID -> fix -> VALIDATE (30/36),
--- indisvalid verification + ledger inserts (56/61).
--- No global transaction: CREATE/DROP INDEX CONCURRENTLY cannot run in one.
--- =============================================================================
-
--- ---------------------------------------------------------------------------
--- 1. C-1: subscriptions.paypal_order_id was never unique (17 created a plain
---    index). One PayPal order could activate subscriptions for DIFFERENT
---    users. Dedup per order: keep the best row (active first, then pending,
---    then earliest created_at/id); loser active/pending rows are cancelled
---    (status enum verified in 36: pending/active/cancelled/expired) and
---    detached (paypal_order_id=NULL); already-cancelled/expired losers are
---    merely detached so history is preserved.
--- ---------------------------------------------------------------------------
 UPDATE subscriptions s
    SET status = CASE WHEN s.status IN ('active','pending') THEN 'cancelled' ELSE s.status END,
        paypal_order_id = NULL
@@ -53,8 +12,6 @@ UPDATE subscriptions s
          WHERE paypal_order_id IS NOT NULL
        ) r
  WHERE s.id = r.id AND r.rn > 1;
-
--- Rebuild our arbiter name if a previous partial run left it invalid.
 SELECT 'DROP INDEX CONCURRENTLY IF EXISTS ux_subscriptions_paypal_order'
  WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
                 WHERE c.relname = 'ux_subscriptions_paypal_order' AND NOT i.indisvalid);
@@ -67,17 +24,6 @@ SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_subscriptions_paypal_o
                      AND a.attname = 'paypal_order_id')
    AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_subscriptions_paypal_order');
 \gexec
-
--- ---------------------------------------------------------------------------
--- 2. C-2 (dedup half): payments duplicate paypal_order_id rows. Baseline
---    inline UNIQUEs (schema.sql) prevent these on fresh DBs, but legacy DBs
---    without them may carry duplicate 'completed' captures for one order
---    (30 only warned). Keep the earliest completed row per order (else the
---    earliest row), detach losers (paypal_order_id=NULL, row preserved for
---    audit). Same treatment for paypal_event_id webhook replays (47 pair).
---    Then (re)ensure single-column partial uniques correctly (indnatts=1).
---    Runs before 63; 47's conditional creates remain valid afterwards.
--- ---------------------------------------------------------------------------
 UPDATE payments p
    SET paypal_order_id = NULL
   FROM (
@@ -131,15 +77,6 @@ SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS payments_paypal_event_id_
                      AND a.attname = 'paypal_event_id')
    AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'payments_paypal_event_id_ux');
 \gexec
-
--- ---------------------------------------------------------------------------
--- 3. C-11: merchants plain email UNIQUE (schema.sql:43 inline UNIQUE ->
---    constraint merchants_email_key) forbids a second phone-only merchant
---    with email='', defeating the partial CI unique (03/schema) that
---    explicitly allows ''. Drop the plain single-column UNIQUE constraint
---    on merchants(email) if present (name resolved by lookup, 56 pattern);
---    ux_merchants_email_ci (lower(email) WHERE email<>'') remains the arbiter.
--- ---------------------------------------------------------------------------
 DO $$
 DECLARE
     r RECORD;
@@ -158,16 +95,6 @@ BEGIN
         RAISE NOTICE '62: dropped plain merchants email unique % (partial CI unique retained)', r.conname;
     END LOOP;
 END $$;
-
--- ---------------------------------------------------------------------------
--- 4. C-4: messages idempotency. Dedup (conversation_id, sender_id,
---    idempotency_key) keeping the earliest conversation_seq (then timestamp,
---    id); later retry copies are deleted (53-style ranked DELETE). Then
---    rebuild the scoped unique if the existing index is missing/invalid
---    (27 left an invalid index wedged on any pre-existing duplicate).
---    NOTE: idempotency_key='' rows are excluded from the arbiter by design;
---    clients that omit the key get no dedup (app-side duty, shard G).
--- ---------------------------------------------------------------------------
 DELETE FROM messages m
  USING (
         SELECT id,
@@ -189,19 +116,6 @@ SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_messages_conversation_
  WHERE NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
                     WHERE c.relname = 'ux_messages_conversation_idempotency' AND i.indisvalid AND i.indisunique);
 \gexec
-
--- ---------------------------------------------------------------------------
--- 5. H-6: phone normalization. phone_normalized mirrors PhoneUtils.kt
---    normalizeMoroccanPhone exactly (app/src/main/java/com/example/core/
---    util/PhoneUtils.kt:7-20): strip [\s\-()], +212 passthrough, 00212 -> +212,
---    bare 212 (len 12-13) -> +212.., 06/07 len-10 -> +212 + rest, bare
---    6/7 len-9 -> +212..; anything else returned cleaned-but-unchanged.
---    GENERATED STORED so it can never drift from phone. Dedup groups keep
---    the earliest account (created_at, id); losers get phone='' (both the
---    old plain/btrim unique and the new normalized unique then ignore them).
---    STORED generation rewrites merchants once under ACCESS EXCLUSIVE;
---    merchants is a small table vs products/reels.
--- ---------------------------------------------------------------------------
 ALTER TABLE merchants
     ADD COLUMN IF NOT EXISTS phone_normalized TEXT GENERATED ALWAYS AS (
         CASE
@@ -237,13 +151,6 @@ SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_merchants_phone_normal
  WHERE NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
                     WHERE c.relname = 'ux_merchants_phone_normalized' AND i.indisvalid AND i.indisunique);
 \gexec
-
--- ---------------------------------------------------------------------------
--- 6. C-8 (CHECK half): clamp negative counters to 0 first (data-dependent),
---    then NOT VALID -> VALIDATE. Views: written app-side atomically
---    (ReelController/main.cc LEAST-capped increments) so no DB trigger is
---    possible or needed; the CHECK + clamp is the DB-side guard.
--- ---------------------------------------------------------------------------
 BEGIN;
 
 UPDATE merchants
@@ -282,12 +189,6 @@ BEGIN
 END $$;
 
 COMMIT;
-
--- ---------------------------------------------------------------------------
--- 7. C-10 (part 1): composite-FK target. products(id) is PK-unique alone;
---    orders(product_id, merchant_id) needs a UNIQUE on exactly
---    (id, merchant_id). Build it concurrently (new name, 47 pattern).
--- ---------------------------------------------------------------------------
 SELECT 'DROP INDEX CONCURRENTLY IF EXISTS ux_products_id_merchant'
  WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
                 WHERE c.relname = 'ux_products_id_merchant' AND NOT i.indisvalid);
@@ -296,15 +197,6 @@ SELECT 'DROP INDEX CONCURRENTLY IF EXISTS ux_products_id_merchant'
 SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_products_id_merchant ON products(id, merchant_id)'
  WHERE NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_products_id_merchant');
 \gexec
-
--- ---------------------------------------------------------------------------
--- 8. C-8 (likes trigger): DB becomes the single writer path for
---    reels.likes_count from reel_likes rows (mirrors 35 incremental fns,
---    plus UPDATE OF reel_id handling the 35 comments/followers triggers
---    lack). WARNING: SocialController must stop doing its own +/-1 in the
---    same deploy (see header coordination) or counts double. Existing
---    drifted likes_count values are reconciled by 63, not here.
--- ---------------------------------------------------------------------------
 BEGIN;
 
 CREATE OR REPLACE FUNCTION sync_reel_likes_count() RETURNS trigger AS $$
@@ -329,26 +221,6 @@ CREATE TRIGGER trg_sync_reel_likes_count
     FOR EACH ROW EXECUTE FUNCTION sync_reel_likes_count();
 
 COMMIT;
-
--- ---------------------------------------------------------------------------
--- 9. C-10 (part 2): orders arithmetic + identity integrity.
---    Pre-fixes (autocommit, before any VALIDATE):
---      a) total_price := unit_price*quantity for non-cancelled rows whose
---         total disagrees (cancelled rows keep history; the CHECK exempts
---         them for exactly this reason).
---      b) merchant_id := products.merchant_id where the order's merchant
---         disagrees with the product's owning merchant (product is the
---         source of truth for the seller; makes the composite FK hold).
---    Then one BEGIN block swaps buyer/merchant FKs to ON DELETE RESTRICT
---    (financial history must survive merchant deletion), adds the composite
---    FK and both CHECKs NOT VALID, and validates. The buyer<>merchant
---    VALIDATE is sub-block-guarded (30 pattern): pre-existing self-orders
---    cannot be auto-fixed without falsifying/deleting financial rows, so
---    they leave the constraint NOT VALID (still enforced for NEW writes)
---    with a WARNING; delete those rows and VALIDATE manually. Everything
---    else in the block validates or the whole block rolls back atomically.
---    idempotency_key='' staying un-deduped is the client's duty (unchanged).
--- ---------------------------------------------------------------------------
 UPDATE orders o
    SET total_price = o.unit_price * o.quantity
   FROM orders x
@@ -419,14 +291,6 @@ BEGIN
 END $$;
 
 COMMIT;
-
--- ---------------------------------------------------------------------------
--- 10. H-5: one live verification/reset code per user. Mark every code but
---     the newest (per user, used_at IS NULL) as used FIRST (the partial
---     unique predicate is used_at IS NULL, so expired-but-unused rows must
---     also be retired or the build fails), then partial uniques.
---     Columns verified identical in both tables (02:86-101).
--- ---------------------------------------------------------------------------
 UPDATE email_verification_tokens t
    SET used_at = NOW()
   FROM (
@@ -465,15 +329,6 @@ SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_password_reset_one_liv
  WHERE NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
                     WHERE c.relname = 'ux_password_reset_one_live_user' AND i.indisvalid AND i.indisunique);
 \gexec
-
--- ---------------------------------------------------------------------------
--- 11. H-10: calls self-call CHECK + ring expiry defaulting.
---     Trigger sets ring_expires_at = created_at + 60s whenever a ringing
---     call lacks one (INSERT, or UPDATE that returns it to ringing with a
---     null expiry). Self-call CHECK follows the guarded-validate pattern:
---     legacy self-calls cannot be auto-fixed; constraint is enforced for
---     new writes immediately (NOT VALID still applies to INSERT/UPDATE).
--- ---------------------------------------------------------------------------
 BEGIN;
 
 CREATE OR REPLACE FUNCTION set_call_ring_expires_at() RETURNS trigger AS $$
@@ -504,16 +359,6 @@ BEGIN
 END $$;
 
 COMMIT;
-
--- ---------------------------------------------------------------------------
--- 12. H-17: media identity arbiter rebuilt as a PARTIAL unique over alive
---     rows (53 v2-swap pattern, new key suffix to avoid clobbering the 53
---     live index mid-flight). First soft-delete later alive duplicates
---     (keep earliest created_at/id per the 53 identity key incl. object_key;
---     note bucket is not in the 53 key, preserved as-is). Then build
---     ux_media_assets_identity_v3 concurrently, swap only if v3 is valid:
---     drop old arbiter and rename v3 into its place inside one DO tx.
--- ---------------------------------------------------------------------------
 UPDATE media_assets m
    SET deleted_at = NOW()
   FROM (
@@ -551,15 +396,6 @@ BEGIN
     DROP INDEX IF EXISTS public.ux_media_assets_identity;
     ALTER INDEX public.ux_media_assets_identity_v3 RENAME TO ux_media_assets_identity;
 END $$;
-
--- ---------------------------------------------------------------------------
--- 13. H-18: auth identities case-insensitive subject. Dedup
---     (provider, lower(provider_subject)) keeping earliest created_at/id,
---     build the expression unique concurrently FIRST (both arbiters live
---     during the build), then drop the old plain unique constraint only if
---     the new index is valid (53 swap logic). Old constraint resolved by
---     column lookup (contype 'u', exactly provider+provider_subject).
--- ---------------------------------------------------------------------------
 DELETE FROM auth_identities a
  USING (
         SELECT id,
@@ -608,21 +444,6 @@ BEGIN
         RAISE NOTICE '62: dropped plain auth identity unique % (CI expression unique retained)', r.conname;
     END LOOP;
 END $$;
-
--- ---------------------------------------------------------------------------
--- 14. M-4: reserve_upload_bytes becomes cap-enforcing AND atomic.
---     Verified callers: MediaController.cc (13 call sites, all 2-arg:
---     reserve_upload_bytes($1,$2::bigint), post-checks the returned total
---     against UPLOAD_DAILY_QUOTA_MB itself). The old 2-arg overload is
---     DROPPED and replaced by (text, bigint, bigint DEFAULT -1): 2-arg
---     calls keep working with legacy unlimited semantics, but the increment
---     is now a single conditional UPDATE..WHERE, so when the app passes
---     the cap as arg 3 the check-and-reserve is race-free (concurrent
---     uploads cannot both squeeze past the cap; the loser gets SQLSTATE
---     53400 'quota_exceeded' and NO bytes are reserved). First-row insert
---     over cap is rejected by the pre-check. Default -1 preserves the
---     current app contract until the app passes its env cap (header note).
--- ---------------------------------------------------------------------------
 BEGIN;
 
 DROP FUNCTION IF EXISTS reserve_upload_bytes(TEXT, BIGINT);
@@ -658,27 +479,6 @@ END;
 $$ LANGUAGE plpgsql;
 
 COMMIT;
-
--- ---------------------------------------------------------------------------
--- 15. M-10 safe subset (data-dependent pre-fixes, then NOT VALID->VALIDATE):
---     a) products.rating range: out-of-range/NaN ratings -> 0 (52/61
---        precedent: unrated is 0, never fabricated).
---     b) products.latitude/longitude ranges (columns verified in schema.sql,
---        guarded by information_schema so a leaner baseline skips cleanly):
---        out-of-range/NaN -> 0 (0,0 already means "no location" in schema).
---     c) products.quantity>=0: exists since 02 (chk_quantity_non_negative);
---        re-asserted ONLY if missing, and clamped first if so.
---     d) messages.duration_seconds/file_size bounds: clamp to the schema
---        bounds ([0,86400] / [0,16777216]) then CHECK. (Columns added by the
---        03 path carry no checks on legacy DBs.)
---     e) messages.product_json object-only: '' sentinel stays; non-object
---        text -> ''. Pre-fix is exception-safe: rows not starting with '{'
---        are cleared by regex, the remainder are cast row-by-row in a DO
---        loop with per-row exception handling (25 quarantine pattern) and
---        cleared on cast failure or non-object jsonb_typeof. The CHECK
---        itself then casts safely for validated rows; a NEW invalid row is
---        rejected by the cast error (fail-closed, acceptable).
--- ---------------------------------------------------------------------------
 BEGIN;
 
 UPDATE products
@@ -737,8 +537,6 @@ BEGIN
     END IF;
     ALTER TABLE messages VALIDATE CONSTRAINT chk_messages_file_size_bounds;
 END $$;
-
--- product_json pre-fix (own sub-blocks; exception per row, 25 pattern).
 UPDATE messages
    SET product_json = ''
  WHERE product_json <> '' AND product_json !~ '^\s*\{';
@@ -770,17 +568,6 @@ BEGIN
 END $$;
 
 COMMIT;
-
--- ---------------------------------------------------------------------------
--- 16. Ledger + verification (56/61 pattern). migration_ledger is the
---     filename ledger owned by migrate-prod.sh (its apply() inserts the
---     filename after a successful run); the guarded insert here mirrors
---     rollback-05's dual-ledger handling and is ON CONFLICT-safe if the
---     runner inserts again. Verification raises on any missing/invalid
---     arbiter index or unvalidated constraint EXCEPT the two guarded
---     legacy-row cases (chk_orders_buyer_not_seller, chk_calls_no_self_call),
---     which warn instead (see sections 9/11).
--- ---------------------------------------------------------------------------
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS schema_migrations (

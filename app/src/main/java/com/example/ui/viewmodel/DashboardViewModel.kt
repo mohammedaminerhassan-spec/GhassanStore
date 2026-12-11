@@ -36,14 +36,8 @@ class DashboardViewModel @Inject constructor(
     }
     private fun load(period: String, silent: Boolean = false) {
         if (!silent) _state.update { it.copy(isLoading = true, error = null) }
-        // Cancel the previous request and re-check the period before writing:
-        // a fast period switch used to let the older response land last and
-        // overwrite the newer period's data.
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            // Core Result (Success/Error): HTTP code survives via
-            // AppError.Network.ServerError, so userErrorString(AppError)
-            // keeps the 404-vs-offline distinction the UI contract needs.
             when (val result = repository.getOverview(period)) {
                 is Result.Success -> {
                     if (period != currentPeriod) return@launch

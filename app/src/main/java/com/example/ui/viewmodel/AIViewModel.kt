@@ -11,14 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import com.example.ui.state.userErrorString
-/**
- * Sales-coach chat only. The 9 dead use-case injections (analyzeProduct,
- * recommendations, semantic search, ranking, marketplace analytics, smart
- * notifications, vision, moderation, reel analysis, product images) and
- * their flows were deleted: grep showed zero callers — this VM exposed only
- * coach + price suggestion, and getPriceSuggestion itself had no UI caller.
- * (Domain implementations are deleted separately by the data/domain shard.)
- */
 @HiltViewModel
 class AIViewModel @Inject constructor(
     application: Application,
@@ -42,7 +34,7 @@ class AIViewModel @Inject constructor(
         totalViews: Int = 0,
         totalLikes: Int = 0
     ) {
-        if (_isCoachLoading.value) return // single-flight: suggestion chips stay tappable while loading
+        if (_isCoachLoading.value) return
         _error.value = null
         if (!com.example.core.util.ConnectivityUtil.isOnline(getApplication())) {
             _error.value = "لا يوجد اتصال بالإنترنت. حاول مرة أخرى."
@@ -75,7 +67,6 @@ class AIViewModel @Inject constructor(
                 updatedHistory.add("assistant" to responseText)
                 _coachMessages.value = updatedHistory
             } finally {
-                // A thrown use case used to leave the typing indicator on forever.
                 _isCoachLoading.value = false
             }
         }

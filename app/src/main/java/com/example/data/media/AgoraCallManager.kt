@@ -26,10 +26,6 @@ class AgoraCallManager(
     private val token: String,
     private val uid: Int = 0,
     private val isVideo: Boolean,
-    // M-5: speakerphone is now a caller decision instead of unconditional
-    // true (which blasted voice calls through the loudspeaker). Default
-    // preserves the old video-call behaviour; J screens can pass false
-    // for voice. Trailing defaulted param: existing constructions compile.
     private val speakerphoneEnabled: Boolean = isVideo
 ) {
     interface Listener {
@@ -41,12 +37,6 @@ class AgoraCallManager(
     private val appContext = context.applicationContext
     private var engine: RtcEngine? = null
     var listener: Listener? = null
-    // M8: token renewal. The backend token lives 3600s; without renewal a
-    // call past 1h silently loses media. The call screen wires this to
-    // CallRepository.fetchAgoraToken(channel)?.token (UI shard one-liner)
-    // and may call scheduleTokenRenewal(expires_in) right after join().
-    // The onTokenPrivilegeWillExpire handler below is the safety net when
-    // no proactive schedule was armed.
     var tokenRefresher: (suspend (String) -> String?)? = null
     private val renewalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var renewalJob: Job? = null
@@ -63,18 +53,10 @@ class AgoraCallManager(
         val waitMs = (expiresInSeconds - 300).coerceAtLeast(60) * 1000L
         renewalJob = renewalScope.launch {
             delay(waitMs)
-            // renewTokenNow re-arms scheduleTokenRenewal on success (M-6);
-            // the SDK handler remains the safety net if it ever drifts.
             renewTokenNow()
         }
     }
     suspend fun renewTokenNow() {
-        // M-6: single-flight (proactive schedule and the SDK handler can
-        // fire together), 3 attempts with 1s/2s backoff, and re-arm the
-        // proactive schedule after a successful renewal so the *next*
-        // expiry is covered proactively instead of depending solely on
-        // onTokenPrivilegeWillExpire. J screens wire tokenRefresher to
-        // CallRepository.fetchAgoraToken(channel)?.token (unchanged).
         if (!renewInProgress.compareAndSet(false, true)) return
         try {
             val refresher = tokenRefresher ?: run {
@@ -100,7 +82,6 @@ class AgoraCallManager(
             }
             val err = try { engine?.renewToken(fresh) } catch (e: Exception) { -1 }
             if (err == null || err == 0) {
-                // Re-arm for the next backend TTL (3600s per backend token).
                 scheduleTokenRenewal(TOKEN_TTL_SECONDS)
             } else {
                 android.util.Log.w("AgoraCallManager", "renewToken failed err=$err")
@@ -109,11 +90,6 @@ class AgoraCallManager(
             renewInProgress.set(false)
         }
     }
-
-    // M-6: call audio focus. MODE_IN_COMMUNICATION is set by Agora itself;
-    // we additionally claim transient focus so notifications/other audio
-    // duck out of the call instead of talking over it. Best-effort: a
-    // denied request still joins (logged), it must not block the call.
     private fun requestCallAudioFocus() {
         val manager = audioManager ?: return
         try {
@@ -160,12 +136,6 @@ class AgoraCallManager(
 
     companion object {
         const val TOKEN_TTL_SECONDS = 3600
-        // RtcEngine.create() is a process-wide singleton: the FIRST config's
-        // event handler wins and later handlers are ignored. Register ONE
-        // stable handler that always dispatches to the currently active
-        // call's listener instead of a fresh handler per manager that the
-        // engine silently discards (later calls' callbacks used to go to the
-        // first, already-disposed screen).
         @Volatile private var active: AgoraCallManager? = null
         private val sharedHandler = object : IRtcEngineEventHandler() {
             override fun onJoinChannelSuccess(channel: String, uid: Int, elapsed: Int) {
@@ -205,9 +175,6 @@ class AgoraCallManager(
             listener?.onError(Constants.ERR_INVALID_APP_ID)
             null
         } ?: return
-        // M-5: only become the shared-handler's active manager once engine
-        // creation actually succeeded; a failed create must not steal
-        // callbacks from a still-live previous call.
         active = this
         requestCallAudioFocus()
         engine?.enableAudio()
@@ -222,8 +189,6 @@ class AgoraCallManager(
                 )
             )
         } else {
-            // M-5: explicit disable so a voice call reusing the process
-            // singleton after a video call doesn't keep publishing camera.
             engine?.disableVideo()
         }
         engine?.setEnableSpeakerphone(speakerphoneEnabled)
@@ -258,10 +223,6 @@ class AgoraCallManager(
         engine?.switchCamera()
     }
     fun leave() {
-        // M-4: cancel the whole renewal scope (not just the current job —
-        // a job cancelled mid-delay could still be re-armed by the SDK
-        // handler) and detach listener/refresher first so late engine
-        // callbacks cannot dispatch into the dead screen.
         renewalJob?.cancel()
         renewalJob = null
         renewalScope.cancel()
@@ -278,10 +239,5 @@ class AgoraCallManager(
             eng.leaveChannel()
         } catch (_: Exception) {
         }
-        // Do NOT call RtcEngine.destroy() here. It is a process-wide singleton
-        // and, during a voice<->video handoff, the new screen may already have
-        // joined: destroying it killed the new call. The engine is created once
-        // and reused for the lifetime of the process (the Agora-recommended
-        // pattern); leaving the channel is what stops media.
     }
 }

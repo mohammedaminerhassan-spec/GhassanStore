@@ -8,8 +8,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
-
-/** Product-editor draft persisted by [DraftRepository] (was in the deleted ui/state/ShopUiState.kt). */
 data class DraftState(
     val title: String = "",
     val price: String = "",
@@ -22,16 +20,12 @@ data class DraftState(
 class DraftRepository @Inject constructor(
     private val secureStorage: SecureStorage
 ) {
-    // G-34: NO secure-storage IO in the constructor (singletons are first
-    // touched on the main thread). The persisted draft loads async on IO.
     private val _draftState = MutableStateFlow(DraftState())
     val draftState: StateFlow<DraftState> = _draftState.asStateFlow()
     private val persistScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
     private val persistLock = Any()
-    // G-36: writers capture the generation; clear() bumps it under the same
-    // lock, so an in-flight debounced write can never resurrect a cleared draft.
     private val generation = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var persistJob: kotlinx.coroutines.Job? = null
     @Volatile private var loaded = false
@@ -40,7 +34,6 @@ class DraftRepository @Inject constructor(
         persistScope.launch {
             val restored = loadDraft()
             synchronized(persistLock) {
-                // Don't clobber edit made before the load landed.
                 if (_draftState.value == DraftState()) _draftState.value = restored
                 loaded = true
             }
@@ -102,7 +95,6 @@ class DraftRepository @Inject constructor(
         persistJob?.cancel()
         persistJob = null
         _draftState.value = DraftState()
-        // Locked against schedulePersist/flush writes (G-36).
         try {
             synchronized(persistLock) {
                 secureStorage.remove(StorageKeys.DRAFT_TITLE)
@@ -113,9 +105,6 @@ class DraftRepository @Inject constructor(
             }
         } catch (_: Exception) {}
     }
-    // Suspending flush: cancels the debounced write and persists NOW on IO,
-    // so callers that must not lose the draft (app backgrounding, submit)
-    // can await completion instead of racing the 400ms debounce + launch.
     suspend fun flush() {
         persistJob?.cancel()
         persistJob = null

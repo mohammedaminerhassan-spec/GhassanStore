@@ -51,20 +51,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavigation() {
-    // Only AuthViewModel is created up-front (the session gate below needs
-    // sessionResolved; its init does no WS/fetch work). Chat (WS connect in
-    // init), Notification (fetch in init) and Shop (Room collectors + sync)
-    // VMs are created ONLY in the post-splash branch below, so none of their
-    // init work runs during splash/login. Product/Reel/AI/Profile/Orders
-    // VMs remain destination-owned via hiltViewModel() defaults.
     val authViewModel: AuthViewModel = hiltViewModel()
     val navController = rememberNavController()
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val isDarkTheme by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    // Intro-splash flag read off composition (IO produceState, was:
-    // SharedPreferences binder IPC inside remember during composition).
     val hasSeenIntro by produceState<Boolean?>(initialValue = null) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             context.getSharedPreferences("ghassan_intro_prefs", Context.MODE_PRIVATE)
@@ -74,12 +66,6 @@ fun AppNavigation() {
     var splashDismissed by rememberSaveable { mutableStateOf(false) }
     val showIntroSplash = hasSeenIntro == false && !splashDismissed
     val introPrefs = remember { context.getSharedPreferences("ghassan_intro_prefs", Context.MODE_PRIVATE) }
-    // Session gate (H8): currentUser starts null while the session restores
-    // async, so capturing startDestination on first composition flashed
-    // Login for returning users. Hold the splash surface until the data
-    // layer reports the persisted outcome (SessionState.sessionResolved —
-    // true for signed-in AND guest outcomes); a generous timeout remains
-    // only as a safety net if restore somehow never completes.
     val sessionResolved by authViewModel.sessionResolved.collectAsStateWithLifecycle()
     var settleTimedOut by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -103,9 +89,6 @@ fun AppNavigation() {
             }
         )
         } else {
-            // Session still restoring after the video splash: keep the splash
-            // surface (logo + text state) instead of a bare spinner, and
-            // never flash Login (H8).
             Box(
                 modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background),
                 contentAlignment = Alignment.Center
@@ -122,7 +105,6 @@ fun AppNavigation() {
             }
         }
     } else {
-        // Post-splash: session-wide VMs are created HERE only (see top note).
         val chatViewModel: ChatViewModel = hiltViewModel()
         val notificationViewModel: NotificationViewModel = hiltViewModel()
         val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
@@ -130,7 +112,6 @@ fun AppNavigation() {
         val unreadNotifCount by remember {
             derivedStateOf { notifications.count { !it.isRead } }
         }
-        // Central single-top navigation helper for AppNav lambdas.
         fun navigateSingle(route: String) {
             navController.navigate(route) { launchSingleTop = true }
         }
@@ -200,11 +181,6 @@ fun AppNavigation() {
                 if (showAddDialog) {
                     AddProductBottomSheet(navController = navController, onDismiss = { showAddDialog = false })
                 }
-                // Keyed on sessionResolved: this branch first composes only
-                // after the session settled, so reading `user` here is stable
-                // for the one-time NavHost graph build. (Re-keying later
-                // resets the graph on session flicker — the effect below
-                // owns subsequent login/logout routing.)
                 val startDestination = if (!sessionResolved) Screen.Login.route
                     else if (user == null) Screen.Login.route else Screen.Home.route
                 fun isPublicRoute(route: String?): Boolean {
@@ -233,8 +209,6 @@ LaunchedEffect(user, currentRoute) {
                 LaunchedEffect(user?.id) {
                     if (user == null) authViewModel.clearResults()
                 }
-                // The drawer/bottom-bar badge reads NotificationViewModel, so
-                // make sure its source is refreshed whenever the session changes.
                 LaunchedEffect(user?.id) {
                     if (user != null) notificationViewModel.fetchNotifications()
                 }
@@ -254,10 +228,6 @@ LaunchedEffect(user, currentRoute) {
                             is com.example.data.push.DeepLinkManager.Target.Product ->
                                 navigateSingle(Screen.ProductDetails.createRoute(target.productId))
                             is com.example.data.push.DeepLinkManager.Target.Chat ->
-                                // DeepLinkManager.Target.Chat carries only the
-                                // conversationId (no name/avatar fields), so
-                                // the Chat route resolves them from the
-                                // conversation list below — nothing to add here.
                                 navigateSingle(Screen.Chat.createRoute(target.conversationId))
                             is com.example.data.push.DeepLinkManager.Target.Orders ->
                                 navigateSingle(Screen.Orders.route)
@@ -267,8 +237,6 @@ LaunchedEffect(user, currentRoute) {
                         android.util.Log.e("AppNavigation", "Failed to navigate deep link: $target", e)
                         false
                     }
-                    // Keep the event pending when navigation failed so it can be
-                    // retried instead of being silently lost.
                     if (navigated) com.example.data.push.DeepLinkManager.consume()
                 }
                 val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
@@ -282,9 +250,6 @@ LaunchedEffect(user, currentRoute) {
                                 top = innerPadding.calculateTopPadding(),
                                 bottom = if (showBar) innerPadding.calculateBottomPadding() else 0.dp
                             ),
-                        // No scale: scaling full-screen video/chat layers was
-                        // costly and jarring. Media destinations below use
-                        // fade-only transitions.
                         enterTransition = {
                             slideInHorizontally(initialOffsetX = { dir * (it / 5) }, animationSpec = tween(180)) +
                             fadeIn(animationSpec = tween(150))
@@ -340,9 +305,6 @@ LaunchedEffect(user, currentRoute) {
                             }
                         )
                     ) { backStackEntry ->
-                        // Navigation already Uri-decodes route arguments. A
-                        // second URLDecoder pass turned '+' into a space and
-                        // corrupted emails such as user+tag@gmail.com.
                         val email = backStackEntry.arguments?.getString("email") ?: ""
                         ForgotPasswordScreen(
                             email = email,
@@ -552,12 +514,6 @@ LaunchedEffect(user, currentRoute) {
                             onBack = { navController.popBackStack() },
                             onNotificationClick = { notif ->
                                 notificationViewModel.markAsRead(notif.id)
-                                // Mapping (only where a route exists; unknown
-                                // types / missing ids no-op): order->Orders,
-                                // message/chat->Chat(cid) or Messages list,
-                                // follow->MerchantProfile(uid) or Merchants,
-                                // like/comment/reel->ReelView(rid),
-                                // product->ProductDetails(pid).
                                 when (notif.type.lowercase()) {
                                     "order" -> navigateSingle(Screen.Orders.route)
                                     "message", "chat", "new_message" -> {
@@ -630,7 +586,6 @@ LaunchedEffect(user, currentRoute) {
                     ) { backStackEntry ->
                         val convId = backStackEntry.arguments?.getString("conversationId") ?: ""
                         val argUserId = backStackEntry.arguments?.getString("otherUserId") ?: ""
-                        // Already Uri-decoded by Navigation: do not decode again.
                         val argUserName = backStackEntry.arguments?.getString("otherUserName") ?: ""
                         val argUserAvatar = backStackEntry.arguments?.getString("otherUserAvatar") ?: ""
                         val conversationList by chatViewModel.conversations.collectAsStateWithLifecycle()
@@ -670,7 +625,6 @@ LaunchedEffect(user, currentRoute) {
                         popEnterTransition = { fadeIn(animationSpec = tween(180)) },
                         popExitTransition = { fadeOut(animationSpec = tween(140)) }
                     ) { backStackEntry ->
-                        // Navigation already Uri-decoded this path argument.
                         val callName = backStackEntry.arguments?.getString("callerName") ?: "User"
                         val callInitial = backStackEntry.arguments?.getString("callerInitial") ?: "?"
                         val callUserId = backStackEntry.arguments?.getString("userId") ?: ""
@@ -694,7 +648,6 @@ LaunchedEffect(user, currentRoute) {
                         popEnterTransition = { fadeIn(animationSpec = tween(180)) },
                         popExitTransition = { fadeOut(animationSpec = tween(140)) }
                     ) { backStackEntry ->
-                        // Navigation already Uri-decoded this path argument.
                         val callName = backStackEntry.arguments?.getString("callerName") ?: "User"
                         val callInitial = backStackEntry.arguments?.getString("callerInitial") ?: "?"
                         val callUserId = backStackEntry.arguments?.getString("userId") ?: ""
@@ -712,7 +665,6 @@ LaunchedEffect(user, currentRoute) {
                         )
                     }
                     composable(Screen.EmailVerification.route) { backStackEntry ->
-                        // Already Uri-decoded by Navigation.
                         val email = backStackEntry.arguments?.getString("email") ?: ""
                         if (email.isBlank()) return@composable
                         EmailVerificationScreen(
@@ -776,8 +728,6 @@ LaunchedEffect(user, currentRoute) {
                             authViewModel = authViewModel,
                             shopViewModel = shopViewModel,
                             onBack = { navController.popBackStack() }
-                            // onNavigateToSubscription dropped: J removed the
-                            // param from AiChatScreen (premium now read-only there).
                         )
                     }
                     composable(Screen.CategoriesBrowser.route) {
@@ -879,10 +829,6 @@ fun AppBottomNavigation(
                 unselectedTextColor = LocalAppColors.current.onSurfaceMuted
             )
         )
-        // Stable 5-slot bar: Home | Explore | Add | Merchants-or-Dashboard |
-        // Profile. The 4th slot swaps Merchants/Dashboard IN PLACE by account
-        // type (was: 4 slots for personal, 5 for professional — the bar
-        // visibly reflowed on upgrade).
         NavigationBarItem(
             selected = false,
             onClick = onAddClick,
@@ -967,5 +913,3 @@ fun AppBottomNavigation(
         )
     }
 }
-// (Duplicate launchWhatsAppSupport copy removed — the live one used by the
-// drawer is DrawerContent.kt's, in the components package.)

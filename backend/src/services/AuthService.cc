@@ -27,9 +27,6 @@
 #include <future>
 namespace services {
 namespace {
-// Commits via Drogon's async commit and blocks the (worker) thread until
-// PostgreSQL confirms, so callers never receive tokens whose DB rotation did
-// not land (same pattern as OrderController). Bounded wait; false on failure.
 bool commitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
     auto done = std::make_shared<std::promise<bool>>();
     trx->setCommitCallback([done](bool ok) {
@@ -44,7 +41,7 @@ bool commitAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
         return false;
     }
 }
-}  // namespace
+}
 AuthService::AuthService(std::shared_ptr<drogon::orm::DbClient> db, std::shared_ptr<::utils::JwtUtil> jwt)
     : db_(std::move(db)), jwt_(std::move(jwt)) {}
 AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields& user, const char* provider) {
@@ -52,8 +49,6 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
     r.userId = userId;
     r.userEmail = user.email;
     if (!jwt_) return {false,"","","","session_persistence_failed",{},{}};
-    // Uniform user schema (same fields as /me's appendUserJson), serialized
-    // once here with JsonBuilder -- no value tree crosses to controllers.
     std::string name = user.name;
     std::string phone = user.phone;
     std::string avatar = user.avatarUri;
@@ -81,8 +76,6 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
                     try { return f.isNull() ? fb : f.template as<std::string>(); } catch (...) { return fb; }
                 };
                 const auto boolOr = [](const auto& f, bool fb) {
-                    // Single canonical parser (AuthGuard.h): string-first,
-                    // fail-visible via `known`. Never Field::as<bool>() first.
                     bool known = false;
                     const bool v = ::utils::parsePgBool(f, known);
                     return known ? v : fb;
@@ -126,10 +119,6 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
     if (r.accessToken.empty() || r.refreshToken.empty()) {
         return {false,"","","","session_persistence_failed",{}};
     }
-    // A DB failure while storing the refresh token FAILS the login: issuing
-    // an access token whose paired refresh token was never persisted would
-    // strand the client at access-token expiry with no way to rotate (and
-    // would silently desync the token family). Callers map this to a 503.
     if (!storeRefreshToken(userId, r.refreshToken)) {
         LOG_WARN << "auth: refresh-token persistence failed for user=" << userId
                  << "; failing login instead of issuing an unpaired access token";
@@ -143,9 +132,6 @@ static BanState accountBanState(const std::shared_ptr<drogon::orm::DbClient>& db
     if (!db || userId.empty()) return BanState::Indeterminate;
     try {
         auto ban = db->execSqlSync("SELECT is_banned FROM merchants WHERE id=$1 LIMIT 1", userId);
-        // A successful query without a matching merchant is not proof that the
-        // account is active: OAuth flows must not mint tokens for a vanished
-        // or concurrently deleted account.
         if (ban.empty() || ban[0]["is_banned"].isNull()) return BanState::Indeterminate;
         bool known = false;
         const bool banned = ::utils::parsePgBool(ban[0]["is_banned"], known);
@@ -162,9 +148,6 @@ static BanState accountBanState(const std::shared_ptr<drogon::orm::DbClient>& db
 static inline std::string normalizePhoneAuth(const std::string& in) {
     return ::utils::normalizePhone(in);
 }
-// OAuth avatar allowlist for Facebook/Firebase picture claims: the general
-// public-media allowlist (MediaCleanup) OR a known OAuth CDN host, https
-// only, no userinfo. Anything else is dropped by callers, never stored.
 static bool isAllowedOAuthAvatar(const std::string& url) {
     if (url.empty()) return true;
     if (::utils::MediaCleanup::isAllowedPublicMediaReference(url, false)) return true;
@@ -199,16 +182,10 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
             "ORDER BY (phone=NULLIF($2,'')) DESC, (lower(email)=$1) DESC, (phone=NULLIF($3,'')) DESC, id LIMIT 1",
             normEmail, normPhone, login);
         if (res.empty()) {
-            // Burn the same amount of CPU as a real verification so that a
-            // missing account cannot be told apart from a wrong password by
-            // timing. The dummy hash used to be rejected by the verifier
-            // before deriving anything, which made this path instant.
             try { services::PasswordService::verify("dummy-timing-burn-0123456789", services::PasswordService::dummyHash()); } catch (...) {}
             return {false,"","","","Invalid credentials",{}};
         }
         auto row = res[0];
-        // Unknown/malformed ban state fails closed (treated as banned, revealed
-        // only after a correct password below, like a real suspension).
         bool banned = true;
         {
             bool known = false;
@@ -224,14 +201,7 @@ AuthResult AuthService::loginNormal(const std::string& identifier, const std::st
         }
         const bool ok = services::PasswordService::verify(password, stored);
         if (!ok) return {false,"","","","Invalid credentials",{}};
-        // Suspension is revealed only after a correct password: answering
-        // before verification let anyone enumerate banned accounts.
         if (banned) return {false,"","","","Account suspended",{}};
-        // Upgrade a hash that was created with fewer iterations than the
-        // current policy. This is what makes it safe to lower
-        // PBKDF2_ITERATIONS on a small instance and raise it again later:
-        // nothing is lost while it is lowered, and every account is upgraded
-        // to the stronger setting on its next successful login.
         if (services::PasswordService::needsRehash(stored)) {
             try {
                 std::string upgraded;
@@ -271,9 +241,6 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
         normalizedEmail.erase(normalizedEmail.find_last_not_of(" \t\n\r") + 1);
         for (auto &c : normalizedEmail) c = std::tolower((unsigned char)c);
         const std::string normalizedPhone = normalizePhoneAuth(phone);
-        // Duplicate check BEFORE the (expensive) Argon2id hash: a repeat
-        // signup must not burn a full KDF derivation just to be rejected.
-        // The INSERT ... ON CONFLICT DO NOTHING below stays the race guard.
         try {
             auto dup = db_->execSqlSync("SELECT 1 FROM merchants WHERE lower(email)=$1", normalizedEmail);
             if (!dup.empty()) return {false,"","","","email_already_exists",{}};
@@ -296,9 +263,6 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
                 "VALUES ($1,$2,$3,$4,'','',$5) ON CONFLICT DO NOTHING RETURNING id",
                 id, name, phoneToStore, normalizedEmail, storedHash);
             if (res.empty()) {
-                // Race guard fired: distinguish email vs phone conflict by
-                // re-selecting (pre-checks passed moments ago, so this is a
-                // concurrent signup winning one of the unique keys).
                 bool emailTaken = false, phoneTaken = false;
                 try {
                     emailTaken = !db_->execSqlSync("SELECT 1 FROM merchants WHERE lower(email)=$1 LIMIT 1", normalizedEmail).empty();
@@ -347,10 +311,6 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
     if (verifiedEmail.empty() || verifiedEmail.size() > 200) {
         return {false,"","","","Invalid Google token: email claim",{}};
     }
-    // Prefer the VERIFIED token claims over client-supplied profile fields;
-    // the body values are only a fallback when Google sent no claim. The
-    // avatar must additionally pass the public-media allowlist (it is shown
-    // to other users), otherwise it is dropped rather than stored.
     const std::string effName = verifiedName.empty() ? name : verifiedName;
     std::string effAvatar = verifiedAvatar.empty() ? avatar : verifiedAvatar;
     if (effName.size() > 200) {
@@ -444,11 +404,6 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
     }
     static ::utils::CircuitBreaker fbBreaker(5, std::chrono::seconds(30));
     if (!fbBreaker.allow()) return {false,"","","","Facebook service unavailable",{}};
-    // Single terminal breaker note per login: the flow makes up to three
-    // Graph calls, and noting each outcome let a later 200 erase an earlier
-    // failure (and vice versa) while leaking the HalfOpen probe slot. The
-    // ProbeGuard is dismissed by the first terminal note; if no call reaches
-    // a terminal state the guard destructor simply frees the probe slot.
     ::utils::CircuitBreaker::ProbeGuard probeGuard(fbBreaker);
     bool fbNoted = false;
     auto noteFbResult = [&](long code) {
@@ -476,11 +431,8 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
         std::string url = "https://graph.facebook.com/v21.0/me?fields=id,name,email,picture.width(200).height(200)";
         auto resp = hc.getWithHeaders(url, fbAuth);
         noteFbResult(resp.code);
-        // SEC-01 FIX: verify app_id in BOTH the happy path (200) and the error/fallback path.
-        // Previously app_id was only checked in the fallback path, allowing tokens from other
-        // Facebook apps to be accepted when the /me endpoint returned 200.
         auto verifyAppId = [&](const std::string& inputToken) -> bool {
-            if (!hasFbCreds) return false; // without credentials, token ownership by this app cannot be verified
+            if (!hasFbCreds) return false;
             std::string appToken = urlEncode(fbAppId) + "|" + urlEncode(std::string(appSecret));
             std::string debugUrl = "https://graph.facebook.com/debug_token?input_token=" + urlEncode(inputToken);
             auto dbg = hc.getWithHeaders(debugUrl, {"Authorization: Bearer " + appToken});
@@ -513,7 +465,6 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
             noteFbResult(resp.code);
             if (resp.code != 200) return {false,"","","","Invalid Facebook token",{}};
         } else {
-            // Happy path: /me returned 200 — still must verify this token was issued for OUR app.
             if (!verifyAppId(accessToken)) {
                 return {false,"","","","Invalid Facebook token: wrong app",{}};
             }
@@ -684,8 +635,6 @@ struct CertCache {
     bool readIfFresh(long now) {
         return !body.empty() && (now - cachedAt) < 3600;
     }
-    // Hard TTL: a cached cert body older than this must never be served,
-    // even when refreshes keep failing (stale-forever masked key rotation).
     bool readUsable(long now) const {
         return !body.empty() && cachedAt != 0 && (now - cachedAt) < 86400;
     }
@@ -695,12 +644,8 @@ static std::string fetchGoogleCerts(bool forceRefresh) {
     static CertCache cache;
     static ::utils::CircuitBreaker breaker(5, std::chrono::seconds(60));
     const long now = epochSeconds();
-    // A random "kid" forces a refresh; without a floor every request would
-    // trigger an outbound fetch (worker-thread DoS). At most one per 30 s.
     static std::atomic<long> lastForcedFetch{0};
     if (forceRefresh) {
-        // CAS claim: load+store let every concurrent caller pass the 30s
-        // floor simultaneously and stampede the cert endpoint.
         long prev = lastForcedFetch.load(std::memory_order_relaxed);
         for (;;) {
             if (prev != 0 && now - prev < 30) {
@@ -771,8 +716,6 @@ static std::string fetchFirebaseCerts(bool forceRefresh) {
     const long now = epochSeconds();
     static std::atomic<long> lastForcedFetch{0};
     if (forceRefresh) {
-        // CAS claim: load+store let every concurrent caller pass the 30s
-        // floor simultaneously and stampede the cert endpoint.
         long prev = lastForcedFetch.load(std::memory_order_relaxed);
         for (;;) {
             if (prev != 0 && now - prev < 30) {
@@ -862,9 +805,6 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
         if (j.get("exp",0).asInt64() < now) { LOG_WARN << "firebase-verify: expired"; return false; }
         if (j.isMember("iat") && j["iat"].isNumeric() && j.get("iat",0).asInt64() > now + 60) { LOG_WARN << "firebase-verify: iat in future"; return false; }
         if (j.isMember("nbf") && j["nbf"].isNumeric() && j.get("nbf",0).asInt64() > now + 60) { LOG_WARN << "firebase-verify: nbf in future"; return false; }
-        // Firebase phone-only accounts have no email/email_verified claim.
-        // Rejecting them made "sign in with Google/phone" fail randomly
-        // depending on which provider the Firebase account used.
         const bool verifiedEmail = j.get("email_verified", false).asBool() &&
                                    !j.get("email", "").asString().empty();
         const std::string phoneClaim = j.get("phone_number", "").asString();
@@ -875,8 +815,6 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
         if (outEmailVerified) *outEmailVerified = verifiedEmail;
         if (outSubject) *outSubject = sub;
         if (outPhone) *outPhone = phoneClaim;
-        // Never surface an unverified address: callers may otherwise match it
-        // to an existing account (e.g. a Google sign-up with the same email).
         outEmail = verifiedEmail ? j.get("email","").asString() : std::string();
         outName = j.get("name","").asString();
         outAvatar = j.get("picture","").asString();
@@ -975,10 +913,6 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
                     id, name.empty() ? "Phone user" : name, phoneClaim, pseudo);
                 if (!ins.empty()) id = ins[0]["id"].as<std::string>();
                 else {
-                    // Pseudo-email collision without a linked firebase identity
-                    // (the identity lookup above missed) must never be claimed:
-                    // it is either a pre-created password account squatting the
-                    // address or a data corruption. Fail closed.
                     auto rr = db_->execSqlSync("SELECT id, COALESCE(password_hash,'') AS password_hash FROM merchants WHERE lower(email)=$1", pseudo);
                     if (rr.empty()) return {false,"","","","Database error",{}};
                     std::string ph;
@@ -1007,8 +941,6 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
         return buildSuccess(id, UserFields{email, name, "", avatar, false}, "firebase");
     } catch (...) { return {false,"","","","internal_error",{}}; }
 }
-// Same JWT_REFRESH_TTL_DAYS clamp as JwtUtil::refreshTtl(): the database row
-// and the signed token must expire together.
 static long long refreshTokenTtlDays() {
     static const long long days = [] {
         long long d = 7;
@@ -1028,10 +960,6 @@ static std::string sha256Hex(const std::string& s){
 }
 bool AuthService::hasRefreshFamilyColumn() {
     static std::atomic<int> cached{-1};
-    // Negative verdicts are cached for 60s too: re-querying information_schema
-    // (and re-logging the warning) on every refresh-store/rotate call turned
-    // a missing migration into a per-login query + log flood. Positive
-    // verdicts stay cached forever (schema only grows via migration 19).
     static std::atomic<long> nextNegativeCheck{0};
     const int cachedValue = cached.load(std::memory_order_relaxed);
     if (cachedValue == 1) return true;
@@ -1114,7 +1042,6 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
         {
             bool known = false;
             const bool banned = ::utils::parsePgBool(res[0]["is_banned"], known);
-            // NULL/malformed ban state is indeterminate: deny below.
             if (!known) {
                 LOG_WARN << "Refresh denied: ban state indeterminate for user " << userId;
                 return out;
@@ -1132,8 +1059,6 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             trx = db_->newTransaction();
             if (!trx) return out;
             try { trx->execSqlSync("SET LOCAL statement_timeout='10s'"); } catch (...) {}
-            // Advisory lock under a savepoint: a swallowed failure here would
-            // otherwise leave the transaction aborted for every later stmt.
             try {
                 trx->execSqlSync("SAVEPOINT lock_sp");
                 try {
@@ -1193,29 +1118,11 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                                     if (!tomb[0]["age"].isNull()) consumedAgeSec = tomb[0]["age"].as<long long>();
                                 }
                             } catch (...) {}
-                            // No unordered fallback family pick: LIMIT 1 with
-                            // no ORDER BY could revoke an unrelated family
-                            // (or none). Empty famId falls through to the
-                            // revoke-all branch below.
                         }
-                        // A retry or a second in-flight refresh reuses the same
-                        // token within seconds. Revoking the family there logs
-                        // the user out everywhere; keep the family for a short
-                        // grace window and revoke only a later replay.
                         constexpr long long kReuseGraceSec = 15;
                         if (consumedAgeSec >= 0 && consumedAgeSec <= kReuseGraceSec) {
                             LOG_WARN << "Refresh reuse within grace window (" << consumedAgeSec
                                      << "s) for user " << userId << " - rotating within family";
-                            // Grace rotation: the presented token was already
-                            // consumed; its successor may have been lost when
-                            // the client crashed before persisting it. A
-                            // plain failure here made the client retry the
-                            // dead token until the window lapsed and the
-                            // whole family was revoked (observed live).
-                            // Instead tombstone the family's current token
-                            // and issue a fresh pair in the same family; the
-                            // successor's holder receives the same grace
-                            // treatment on its next refresh.
                             if (!famId.empty() && famId.size() <= 128 && hasRefreshFamilyColumn()) {
                                 std::shared_ptr<drogon::orm::Transaction> gtrx;
                                 try {
@@ -1252,7 +1159,7 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                                     if (gtrx) { try { gtrx->rollback(); } catch (...) {} }
                                 }
                             }
-                            return out;  // grace failure must not revoke the family
+                            return out;
                         } else if (!famId.empty() && famId.size() <= 128) {
                             db_->execSqlSync(
                                 "DELETE FROM refresh_tokens WHERE user_id=$1 AND family_id=$2",
@@ -1260,10 +1167,6 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                             LOG_WARN << "Invalidated refresh family " << famId
                                      << " for user " << userId;
                         } else {
-                            // Unknown family (e.g. pre-migration tombstone
-                            // whose family_id was never backfilled): fail
-                            // safe and revoke every refresh token the user
-                            // has instead of revoking nothing.
                             db_->execSqlSync(
                                 "DELETE FROM refresh_tokens WHERE user_id=$1", userId);
                             LOG_WARN << "Refresh replay with unknown family; revoked all refresh tokens for user " << userId;
@@ -1276,8 +1179,6 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                 }
                 return out;
             }
-            // The stored row (found by token hash, FOR UPDATE) must belong to
-            // the JWT subject; a mismatch is tampering or data corruption.
             try {
                 if (locked[0]["user_id"].isNull() || locked[0]["user_id"].as<std::string>() != userId) {
                     LOG_WARN << "Refresh denied: token row user mismatch for user " << userId;
@@ -1298,9 +1199,6 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             const std::string familyId = !lockedFamily.empty()
                                              ? lockedFamily
                                              : (jti.empty() ? newHash.substr(0, 32) : jti);
-            // Tombstone insert under a savepoint: a swallowed schema error
-            // here would abort the transaction and silently fail the whole
-            // rotation at the refresh_tokens INSERT below.
             try {
                 trx->execSqlSync("SAVEPOINT reuse_sp");
                 try {
@@ -1352,11 +1250,6 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             out.ok = true;
             return out;
         } catch (...) {
-            // Explicit rollback: mid-rotation the old token row may already
-            // be deleted inside this transaction; rolling back restores it
-            // so the client can retry the same refresh token. (Relying on
-            // the destructor alone leaves an aborted transaction to async
-            // cleanup while the caller immediately retries.)
             if (trx) { try { trx->rollback(); } catch (...) {} }
             return out;
         }
@@ -1382,8 +1275,6 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         if (jh.get("alg","").asString() != "RS256") { LOG_WARN << "google-verify: alg=" << jh.get("alg","").asString(); return false; }
         outEmail = j.get("email","").asString();
         outSubject = j.get("sub","").asString();
-        // Verified profile claims (only trustworthy once the signature check
-        // at the end passes; callers must only use them on success).
         if (outName) *outName = j.isMember("name") && j["name"].isString() ? j["name"].asString() : std::string{};
         if (outAvatar) *outAvatar = j.isMember("picture") && j["picture"].isString() ? j["picture"].asString() : std::string{};
         if (outEmail.empty() || outSubject.empty()) { LOG_WARN << "google-verify: missing email/sub"; return false; }

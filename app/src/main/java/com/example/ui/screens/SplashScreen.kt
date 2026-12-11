@@ -17,10 +17,6 @@ fun SplashScreen(
     onVideoEnd: () -> Unit,
     onLoginClick: () -> Unit
 ) {
-    // Hard cap: the video must never block app entry indefinitely (a stuck
-    // decoder / slow first frame used to freeze first launch on the splash).
-    // Whichever comes first — video completion, error, skip tap, or 1500ms —
-    // dismisses the splash exactly once.
     var dismissed by remember { mutableStateOf(false) }
     fun dismissOnce() {
         if (!dismissed) {
@@ -38,9 +34,6 @@ fun SplashScreen(
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
-        // Poster frame behind the video: until the decoder produces its first
-        // frame the screen showed pure black. The lockup asset exists in
-        // drawable-nodpi (ic_launcher_lockup.png).
         Image(
             painter = painterResource(id = com.example.R.drawable.ic_launcher_lockup),
             contentDescription = null,

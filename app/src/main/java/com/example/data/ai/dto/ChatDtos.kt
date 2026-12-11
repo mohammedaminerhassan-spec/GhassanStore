@@ -56,10 +56,6 @@ data class ApiMessageDto(
     val thumbnailUrl: String = "",
     val conversationSeq: Long = 0L,
     val isRead: Boolean = false,
-    // No @FlexibleString: Moshi's KSP codegen crashes on the qualifier with
-    // this Kotlin/KSP version ($Proxy.value). The backend sends createdAt as
-    // an Int64 epoch, which Moshi's plain String adapter already reads via
-    // nextString() (it accepts NUMBER tokens).
     val createdAt: String? = null,
     val product: ApiProductShareDto? = null,
     val location: ApiLocationShareDto? = null
@@ -83,16 +79,11 @@ data class ApiProductShareDto(
 data class MessagesListResponseDto(
     val messages: List<ApiMessageDto>? = null,
     val hasMore: Boolean = false,
-    // Backend cursor pagination (ConversationController): next_cursor points
-    // at the oldest message of this page when more history exists.
     @Json(name = "next_cursor") val nextCursor: String? = null,
     @Json(name = "prev_cursor") val prevCursor: String? = null
 )
 @JsonClass(generateAdapter = true)
 data class SendMessageRequestDto(
-    // L-8: no default — every send must carry an explicit idempotency key
-    // (MessagingStore always passes one: caller key or a fresh UUID; a ""
-    // default previously allowed keyless sends that could duplicate on retry).
     @Json(name = "idempotency_key") val idempotencyKey: String,
     val text: String = "",
     val messageType: String = "text",
@@ -108,7 +99,6 @@ data class SendMessageRequestDto(
 @JsonClass(generateAdapter = true)
 data class SendMessageResponseDto(
     val id: String = "",
-    // Plain String for the same reason as ApiMessageDto.createdAt above.
     val createdAt: String? = null,
     val duplicate: Boolean = false
 )
@@ -127,9 +117,6 @@ data class FollowRequestDto(
 )
 @JsonClass(generateAdapter = true)
 data class ReelCommentRequestDto(
-    // Client-generated idempotency id: the backend stores the comment under
-    // this id and dedupes retries on it, so a lost response + resend cannot
-    // double-post. Empty means "server assigns".
     @Json(name = "id") val id: String = "",
     val text: String = "",
     val image_url: String = ""
@@ -141,20 +128,12 @@ data class ReelLikeRequestDto(
 @JsonClass(generateAdapter = true)
 data class ReelLikeResponseDto(
     @Json(name = "likes_count") val likesCount: Int = 0,
-    // M-27 (same class as following/ok): fail-closed default was `= true`
-    // survived no reader (grep: zero `.liked` readers in main).
     val liked: Boolean = false
 )
 @JsonClass(generateAdapter = true)
 data class MediaUploadResponseDto(
     val cdn_url: String = ""
 )
-// Direct to object storage.
-//
-// The backend signs a URL, the device uploads the bytes straight to the
-// object store and the backend never sees them. That is the difference
-// between a reel upload that costs the server 16 MB of memory and one that
-// costs it a single JSON document.
 @JsonClass(generateAdapter = true)
 data class PresignMediaRequestDto(
     val type: String = "product",

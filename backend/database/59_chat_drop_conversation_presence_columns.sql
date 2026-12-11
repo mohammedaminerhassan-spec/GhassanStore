@@ -1,12 +1,3 @@
--- 59_chat_drop_conversation_presence_columns.sql
---
--- conversations.is_online was never written by any code path (presence
--- comes from the live WebSocket registry), and other_user_name /
--- other_user_avatar were written at insert but never read (the list query
--- joins merchants for the peer's current name/avatar). The backend no
--- longer selects or writes these columns. Drop them.
--- Idempotent: DROP COLUMN IF EXISTS.
-
 ALTER TABLE conversations
     DROP COLUMN IF EXISTS is_online,
     DROP COLUMN IF EXISTS other_user_name,

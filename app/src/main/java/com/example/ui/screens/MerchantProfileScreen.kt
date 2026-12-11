@@ -55,8 +55,6 @@ fun MerchantProfileScreen(
     profileViewModel: ProfileViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     shopViewModel: com.example.ui.viewmodel.ShopViewModel,
     authViewModel: AuthViewModel,
-    // productViewModel param deleted: it was never referenced in this screen
-    // (grep-zero), but its hiltViewModel() default instantiated it anyway.
     reelViewModel: ReelViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     onBack: () -> Unit = {},
     onNavigateToMessage: (String, String, String, String) -> Unit = { _, _, _, _ -> },
@@ -114,8 +112,6 @@ fun MerchantProfileScreen(
     val cachedMerchantReels by remember(merchantId) {
         shopViewModel.recentReelsForMerchant(merchantId, limit = 100)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
-    // ProductEntity has no persisted moderation-visibility flag. For public stores,
-    // show only server-approved pages; never merge potentially pending local rows.
     val activeProducts = remember(visitingProductsState) {
         visitingProductsState.filter { it.merchantId == merchantId }
             .distinctBy { it.id }.sortedByDescending { it.dateAdded }
@@ -157,12 +153,7 @@ fun MerchantProfileScreen(
         }
     }
     val context = LocalContext.current
-    // TODO(backend): merchant response_time/payment_info fields do not exist
-    // yet; the response/payment rows used to read device-local prefs (always
-    // "غير محدد" on a visitor's device). Re-add when the server exposes them.
     val verifiedMerchantName = merchant?.name ?: "التاجر المغربي"
-    // Bind the badge to the merchant's real verification/subscription state
-    // instead of claiming every visited store is a certified seller.
     val isVerifiedMerchant = merchant?.isVerified == true
     val merchantBadgeText = when {
         isVerifiedMerchant -> if (lang == AppLanguage.ENGLISH) "Verified seller" else "بائع معتمد"
@@ -179,7 +170,6 @@ fun MerchantProfileScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
-        // Back affordance (was: no way back except system gesture).
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -248,8 +238,6 @@ fun MerchantProfileScreen(
             ) {
                 ProfileStat("${merchant?.productsCount ?: activeProducts.size}", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
                 ProfileStat("$liveFollowers", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
-                // MerchantEntity has no "following" count. Show the real reels
-                // count rather than a fabricated zero.
                 ProfileStat("${merchant?.reelsCount ?: activeReels.size}", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
             }
         }
@@ -266,8 +254,6 @@ fun MerchantProfileScreen(
                         modifier = Modifier
                             .size(16.dp)
                             .background(
-                                // The badge describes THIS merchant, never the
-                                // viewer's own subscription.
                                 if (merchant?.hasSubscription == true)
                                     Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF6366F1)))
                                 else
@@ -284,8 +270,6 @@ fun MerchantProfileScreen(
                 }
             }
             Text(merchantBadgeText, fontSize = 12.sp, color = LocalAppColors.current.success)
-            // Real store description only — the hard-coded slogan claimed
-            // every visited merchant was "trusted" with no basis.
             val displayBio = merchant?.storeDescription?.takeIf { it.isNotBlank() } ?: "غير محدد"
             Text(
                 text = displayBio,
@@ -300,8 +284,6 @@ fun MerchantProfileScreen(
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Following state is visually distinct (outline) instead of the
-            // same filled primary as the actionable متابعة state.
             if (isFollowing) {
                 com.example.ui.components.SecondaryButton(
                     text = "متابَع ✓",
@@ -473,8 +455,6 @@ fun MerchantProfileScreen(
                                     value = displayPhone,
                                     tint = Color(0xFF25D366),
                                     onClick = if (displayPhone == "غير محدد") null else ({
-                                        // WhatsApp deep link with resolveActivity
-                                        // guard; falls back to a tel: dialer.
                                         val digits = displayPhone.filter { it.isDigit() }
                                         if (digits.isNotBlank()) {
                                             val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits"))

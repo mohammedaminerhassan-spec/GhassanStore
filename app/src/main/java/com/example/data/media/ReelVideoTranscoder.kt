@@ -1,7 +1,3 @@
-// media3's UnstableApi is an AndroidX @Experimental marker, not a Kotlin
-// @RequiresOptIn annotation, so @OptIn has no effect on it and the compiler
-// warns about it. Annotating the file with the marker itself is the form
-// media3 documents.
 @file:androidx.media3.common.util.UnstableApi
 package com.example.data.media
 import android.content.Context
@@ -45,14 +41,8 @@ object ReelVideoTranscoder {
     const val REEL_MAX_SHORT_EDGE = 480
     const val REEL_MAX_LONG_EDGE = 854
     const val REEL_MAX_FPS = 30
-    // M-10: hard pixel ceiling (3840x2160). Above this the retriever/encoder
-    // path risks multi-hundred-MB frame buffers; reject instead of OOM.
     private const val REEL_MAX_PIXELS = 3840L * 2160L
     private const val REEL_UPLOAD_SOFT_CEILING = 6L * 1024L * 1024L
-    // The ceiling of the direct upload path. The backend signs the upload
-    // with the same limit, so a reel that passes here is accepted by the
-    // object store. The fallback path (the bytes through the backend) is
-    // still limited to 16 MB by the server.
     const val REEL_UPLOAD_MAX_BYTES = 64L * 1024L * 1024L
     data class ReelPrepareResult(
         val outputUri: Uri,
@@ -103,16 +93,12 @@ object ReelVideoTranscoder {
             val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             val (dw, dh) = displaySize(w, h, rotation)
-            // M-13: duplicate dim check deleted (was pasted twice).
             if (dw <= 0 || dh <= 0) return@withContext Result.failure(Exception("Invalid video dimensions"))
-            // M-10: reject >4K sources before any decode/encode attempt.
             if (dw.toLong() * dh.toLong() > REEL_MAX_PIXELS) {
                 return@withContext Result.failure(Exception("Video resolution too large (max 4K)"))
             }
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
-            // M-11 profile-once: read fps from the already-open retriever
-            // instead of reopening it via getVideoFps().
             val fps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
             Result.success(VideoProbe(dw, dh, fps, durationMs, sizeBytes))
         } catch (e: CancellationException) {
@@ -144,9 +130,6 @@ object ReelVideoTranscoder {
             }
         }
     }
-    // Presentation.createForShortSide was removed in media3 1.7; this computes
-    // the same capped size (short edge <= 480, long edge <= 854, aspect kept,
-    // never upscaled) and expresses it with createForWidthAndHeight.
     private fun scaledReelSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
         if (sourceWidth <= 0 || sourceHeight <= 0) return Pair(sourceWidth, sourceHeight)
         val shortEdge = minOf(sourceWidth, sourceHeight).toFloat()
@@ -164,14 +147,6 @@ object ReelVideoTranscoder {
         val (w, h) = scaledReelSize(sourceWidth, sourceHeight)
         return Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
     }
-
-    // M-11: size-aware bitrate, profiled once from the already-probed
-    // source. The old fixed 1.4 Mbps both overshot small clips (wasted
-    // upload) and produced ~30 MB files for 3-min reels that stall on
-    // mobile links (the second "compact" pass existed to fix that).
-    // Now: min(pixel-based @0.12bpp, duration-based fit to the soft
-    // ceiling, 1.4 Mbps cap), floored at 350 kbps so long reels stay
-    // watchable instead of blocky.
     private fun reelBitrateBps(outWidth: Int, outHeight: Int, targetFps: Int, durationMs: Long): Int {
         val byPixels = (outWidth.toLong() * outHeight.toLong() * targetFps * 12L / 100L).toInt()
         val byDuration = if (durationMs > 0L) {
@@ -179,9 +154,6 @@ object ReelVideoTranscoder {
         } else Int.MAX_VALUE
         return minOf(byPixels, byDuration, 1_400_000).coerceAtLeast(350_000)
     }
-
-    // M-9: bounded transcode. 3x the source duration (encoder slower
-    // than realtime on low-end hardware), never below 60s.
     private fun transformTimeoutMs(durationMs: Long): Long =
         maxOf(60_000L, durationMs.coerceAtLeast(0L) * 3L)
     private suspend fun runTransformer(
@@ -201,11 +173,6 @@ object ReelVideoTranscoder {
             try {
                 val mainLooper = Looper.getMainLooper()
                 val mainHandler = Handler(mainLooper)
-                // M-9: bound the await. On timeout withTimeoutOrNull cancels
-                // the coroutine, invokeOnCancellation below cancels the
-                // Transformer and deletes the partial output; we then
-                // surface a timeout failure instead of hanging a semaphore
-                // slot (of 2) forever.
                 val timedResult = withTimeoutOrNull(transformTimeoutMs(durationMs)) {
                 suspendCancellableCoroutine { cont ->
                     val appContext = context.applicationContext
@@ -213,17 +180,10 @@ object ReelVideoTranscoder {
                     var progressJob: kotlinx.coroutines.Job? = null
                     val listener = object : Transformer.Listener {
                         override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            // Listener callbacks run on the Transformer thread:
-                            // nothing may escape them, or the process dies at
-                            // 100% with no completion handling at all.
                             try {
                                 progressJob?.cancel()
                                 pollScope.cancel()
                                 if (outputFile.exists() && outputFile.length() > 0L) {
-                                    // Isolated: a throwing progress callback must
-                                    // never skip the resume below (that hang
-                                    // would hold one of only 2 semaphore slots
-                                    // forever and brick all transcoding).
                                     try { onProgress?.invoke(1f) } catch (_: Throwable) {}
                                     if (cont.isActive) cont.resume(Result.success(Unit))
                                 } else {
@@ -253,10 +213,6 @@ object ReelVideoTranscoder {
                         Transformer.Builder(appContext)
                             .setVideoMimeType(MimeTypes.VIDEO_H264)
                             .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                            // M-11: caller-profiled size-aware bitrate (was a
-                            // fixed ~1.4 Mbps that overshot small clips and
-                            // produced ~30MB 3-minute files). 2s GOP keeps
-                            // mid-file joins/seeks cheap for range streaming.
                             .setEncoderFactory(
                                 DefaultEncoderFactory.Builder(appContext)
                                     .setRequestedVideoEncoderSettings(
@@ -360,8 +316,6 @@ object ReelVideoTranscoder {
             val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             val (origWidth, origHeight) = displaySize(w, h, rotation)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            // M-11 profile-once: fps from this same retriever pass (was a
-            // second open via getVideoFps()).
             val origFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
             try {
                 retriever.release()
@@ -371,7 +325,6 @@ object ReelVideoTranscoder {
             if (origWidth <= 0 || origHeight <= 0) {
                 return@withContext Result.failure(Exception("Invalid video dimensions"))
             }
-            // M-10: reject >4K sources before passthrough/transcode.
             if (origWidth.toLong() * origHeight.toLong() > REEL_MAX_PIXELS) {
                 return@withContext Result.failure(Exception("Video resolution too large (max 4K)"))
             }
@@ -381,9 +334,6 @@ object ReelVideoTranscoder {
             val withinSpec =
                 shortEdge <= REEL_MAX_SHORT_EDGE &&
                     longEdge <= REEL_MAX_LONG_EDGE &&
-                    // M-13: unknown fps is NOT within spec — a null
-                    // CAPTURE_FRAMERATE used to passthrough unverified
-                    // sources. Null now forces a normalized re-encode.
                     (origFps != null && origFps <= REEL_MAX_FPS)
             val needsDownscale = !withinSpec
             val needsSizeReduction = withinSpec && srcFile > REEL_UPLOAD_SOFT_CEILING
@@ -406,11 +356,6 @@ object ReelVideoTranscoder {
                 )
             }
             val targetFps = if (origFps != null && origFps > REEL_MAX_FPS) REEL_MAX_FPS else origFps?.toInt()?.coerceAtLeast(1) ?: REEL_MAX_FPS
-            // M-11 (storage, fail-closed): usableSpace==0 means "unknown /
-            // query failed" (File.usableSpace returns 0 on error) and the
-            // old `usable in 1 until srcFile` check let it sail through to
-            // a transcode that then failed mid-encode. Passthrough above
-            // needs no space and is unaffected.
             val usable = try { MediaStorage.getExportsDir(context).usableSpace } catch (_: Exception) { 0L }
             if (usable <= 0L || usable < srcFile) {
                 return@withContext Result.failure(Exception("Not enough storage space"))
@@ -504,8 +449,6 @@ object ReelVideoTranscoder {
                 toEncode.compress(Bitmap.CompressFormat.JPEG, quality, out)
             }
             if (!encoded) {
-                // M-12: delete the partial/empty thumbnail (the old code
-                // returned failure leaving the corrupt .jpg in place).
                 runCatching { outputFile.delete() }
                 return Result.failure(Exception("Thumbnail encode failed"))
             }
@@ -521,20 +464,12 @@ object ReelVideoTranscoder {
             Log.e(TAG, "saveFrame failed: ${e.message}", e)
             return Result.failure(Exception("Thumbnail generation failed: ${e.message}"))
         } finally {
-            // M-14: recycle our scaled copy on every path (success,
-            // encode-false, exception). When scaled === frame the caller
-            // owns recycling, so it is left untouched here.
             val s = scaled
             if (s != null && s !== frame) {
                 try { s.recycle() } catch (_: Exception) {}
             }
         }
     }
-
-    // M-14: on API 30+ decode at thumbnail size instead of full-frame
-    // then scaling in saveFrame (a 4K source frame is ~33 MB transiently).
-    // Falls back to getFrameAtTime pre-API30 or when scaling yields null;
-    // saveFrame still caps anything larger that slips through.
     private fun scaledFrameAtTime(
         retriever: MediaMetadataRetriever,
         timeUs: Long,
@@ -588,10 +523,6 @@ object ReelVideoTranscoder {
             }
         }
     }
-    /**
-     * Extract three lightweight frames from different parts of a reel for server-side
-     * policy review. Every frame must succeed: publishing with a partial sample is unsafe.
-     */
     suspend fun generateModerationFrames(
         context: Context,
         inputUri: Uri,
@@ -684,8 +615,6 @@ object ReelVideoTranscoder {
         try {
             val srcSize = sourceSizeBytes(context, inputUri)
             if (srcSize <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
-            // Parity with prepareReelVideo: never start a transcode that the
-            // main path would have refused outright.
             if (srcSize > MAX_INPUT_BYTES) return@withContext Result.failure(Exception("Video too large (max 256MB)"))
             retriever = openRetriever(context, inputUri)
                 ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
@@ -694,7 +623,6 @@ object ReelVideoTranscoder {
             val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
             val (origWidth, origHeight) = displaySize(w, h, rotation)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            // M-11 profile-once (same retriever pass, no second open).
             val origFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
             try {
                 retriever.release()
@@ -704,13 +632,10 @@ object ReelVideoTranscoder {
             if (origWidth <= 0 || origHeight <= 0) {
                 return@withContext Result.failure(Exception("Invalid video dimensions"))
             }
-            // M-10: same 4K ceiling as prepareReelVideo/probeVideo.
             if (origWidth.toLong() * origHeight.toLong() > REEL_MAX_PIXELS) {
                 return@withContext Result.failure(Exception("Video resolution too large (max 4K)"))
             }
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
-            // M-11 storage fail-closed for the compact path (usable==0 is
-            // File.usableSpace's error sentinel and must not pass).
             val usable = try { MediaStorage.getExportsDir(context).usableSpace } catch (_: Exception) { 0L }
             if (usable <= 0L || usable < srcSize) {
                 return@withContext Result.failure(Exception("Not enough storage space"))

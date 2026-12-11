@@ -4,17 +4,6 @@ import com.example.core.domain.AppError
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-
-/**
- * The ONLY place UI error strings are produced from failures.
- *
- * ViewModels/screens must never display `Throwable.message` or
- * `AppError.message` directly: those routinely contain coroutine labels,
- * OkHttp/Retrofit internals, HTTP bodies or stack fragments. Map the typed
- * [AppError] (or a caught [Throwable]) to a localized, actionable Arabic
- * string here. Error *codes* stay available via [userErrorStringForCode]
- * for retry/UX branching without ever being shown raw.
- */
 fun userErrorString(
     error: AppError?,
     fallback: String = "حدث خطأ غير متوقع، حاول مرة أخرى",

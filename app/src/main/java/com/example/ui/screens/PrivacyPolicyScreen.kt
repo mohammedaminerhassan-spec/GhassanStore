@@ -47,8 +47,6 @@ fun PrivacyPolicyScreen(
     var loadFailed by rememberSaveable { mutableStateOf(false) }
     var blockedNotice by remember { mutableStateOf<String?>(null) }
     var webView by remember { mutableStateOf<WebView?>(null) }
-    // What is actually loaded. Comparing against WebView.url was wrong: a
-    // redirect or an error page changes url and retriggered loadUrl forever.
     var loadedUrl by remember { mutableStateOf<String?>(null) }
     Scaffold(
         containerColor = LocalAppColors.current.background,
@@ -113,10 +111,6 @@ fun PrivacyPolicyScreen(
                         WebView(ctx).apply {
                             webView = this
                             webViewClient = object : WebViewClient() {
-                                // Only https navigations to the legal pages' own
-                                // hosts are allowed inside the WebView; anything
-                                // else (intent:/file:/tel: schemes and arbitrary
-                                // https phishing hosts) is blocked.
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
                                     val url = request?.url ?: return true
                                     if (url.scheme != "https") {
@@ -147,14 +141,11 @@ fun PrivacyPolicyScreen(
                                     super.onReceivedError(view, request, error)
                                 }
                             }
-                            // Static legal pages: no script execution in WebView.
                             settings.javaScriptEnabled = false
                             settings.domStorageEnabled = false
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
-                            // No textZoom override: legal text must respect the
-                            // system font-scale accessibility setting.
                             loadedUrl = currentUrl
                             loadUrl(currentUrl)
                         }
@@ -167,8 +158,6 @@ fun PrivacyPolicyScreen(
                         }
                     },
                     onRelease = { view ->
-                        // AndroidView does not dispose the WebView by itself:
-                        // it holds the Activity context and leaks it.
                         try {
                             view.stopLoading()
                             view.loadUrl("about:blank")

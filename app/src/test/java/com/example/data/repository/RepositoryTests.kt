@@ -104,7 +104,6 @@ class MerchantRepositoryImplTest {
         whenever(shopRepository.currentUser).thenReturn(MutableStateFlow<MerchantEntity?>(merchant))
         val result = repository.updateProfile("Updated", "212", "avatar.jpg", "cover.jpg")
         Assert.assertTrue(result is Result.Success)
-        // The test used to pass even if the repository call was deleted.
         verify(shopRepository).updateProfile("Updated", "212", "avatar.jpg", "cover.jpg")
         Assert.assertEquals("Updated", (result as Result.Success).data.name)
     }

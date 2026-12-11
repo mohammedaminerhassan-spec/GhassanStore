@@ -45,7 +45,6 @@ import com.example.ui.theme.*
 import com.example.ui.viewmodel.ProductViewModel
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-/** Maximum number of product images the editor accepts. */
 private const val kMaxProductImages = 6
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,9 +78,6 @@ fun AddProductScreen(
     var hasLocationPermission by remember {
         mutableStateOf(com.example.core.util.GeoUtils.hasLocationPermission(context))
     }
-    // The picker only needs the image permission. Asking for video and audio
-    // as well made the prompt far broader than the feature and it was
-    // routinely denied.
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val remaining = (kMaxProductImages - productImages.size).coerceAtLeast(0)
@@ -90,22 +86,12 @@ fun AddProductScreen(
             return@rememberLauncherForActivityResult
         }
         val picked = uris.map { it.toString() }.take(remaining)
-        // Distinct: LazyRow uses the URI as its item key, and picking the same
-        // image twice used to throw "Key was already used".
         productImages = (productImages + picked).distinct()
         if (uris.size > remaining) {
             Toast.makeText(context, "تمت إضافة $remaining صورة فقط (الحد $kMaxProductImages)", Toast.LENGTH_SHORT).show()
         }
     }
-    // The action that was waiting for the permission grant. The previous
-    // implementation invoked onGranted() immediately, before the permission
-    // dialog had even been answered, and never continued the action after the
-    // grant landed.
-    // (Dead permission launcher removed: ensureAddProductMediaPermission
-    // below never launched it — SAF pickers need no broad permission.)
     fun ensureAddProductMediaPermission(onGranted: () -> Unit) {
-        // The image picker is SAF (GetMultipleContents): per-file grants, no
-        // READ_MEDIA_IMAGES needed.
         onGranted()
     }
     fun locateProduct() {
@@ -130,17 +116,11 @@ fun AddProductScreen(
         hasLocationPermission = granted
         if (granted) locateProduct()
     }
-    // Single shared category source (was a divergent local 15-name list).
     val categories = com.example.ui.state.CategoryConstants.NAMES
     val currencies = listOf("MAD", "USD", "EUR", "GBP", "SAR")
-    // Four sections, four steps. The previous counter only tracked two of
-    // them while the header advertised "4 خطوات", so the progress ring could
-    // never leave 3/3 and told the user nothing.
     val mediaDone = productImages.isNotEmpty()
     val detailsDone = title.isNotBlank() && (price.toDoubleOrNull() ?: 0.0) > 0.0
     val locationDone = geoLat != 0.0 || geoLng != 0.0 || geoAddress.isNotBlank()
-    // Step 4 is the التواصل section (FB/IG links); WhatsApp lives in section
-    // 2 but also satisfies the contact step for merchants who only add it.
     val contactDone = (whatsappNumber.isNotBlank() && whatsappNumber != "+212") ||
         facebookLink.isNotBlank() || instagramLink.isNotBlank()
     val filledSteps = listOf(mediaDone, detailsDone, locationDone, contactDone).count { it }
@@ -175,7 +155,6 @@ fun AddProductScreen(
             else -> null
         }
         priceError = when {
-            // "NaN" parses successfully but fails both range comparisons.
             p == null || !p.isFinite() -> "أدخل سعراً صحيحاً"
             p <= 0.0 -> "أدخل سعراً صحيحاً"
             p > 1_000_000.0 -> "السعر خارج النطاق المسموح"
@@ -194,8 +173,6 @@ fun AddProductScreen(
             titleError != null -> Toast.makeText(context, titleError!!, Toast.LENGTH_SHORT).show()
             priceError != null -> Toast.makeText(context, priceError!!, Toast.LENGTH_SHORT).show()
             stockError != null -> Toast.makeText(context, stockError!!, Toast.LENGTH_SHORT).show()
-            // `p` is a local val, so the compiler can smart-cast it to a
-            // non-null Double here because the null case was handled above.
             p == null -> Toast.makeText(context, "أدخل سعراً صحيحاً", Toast.LENGTH_SHORT).show()
             else -> {
                 productViewModel.addProduct(
@@ -222,10 +199,6 @@ fun AddProductScreen(
                         else ->
                             Toast.makeText(context, "تعذر إرسال المنتج، حاول مرة أخرى", Toast.LENGTH_LONG).show()
                     }
-                    // Navigating Home on a rejected send made the error toast
-                    // pointless - the user lost the form and their input. Only
-                    // leave when the server accepted the product or it was
-                    // queued locally for later sync.
                     if (result.acceptedByServer || result.savedLocally) onSuccess()
                 }
             }
@@ -257,8 +230,6 @@ fun AddProductScreen(
             AddProductPublishBar(
                 isLoading = isLoading,
                 onPublish = ::tryPublish,
-                // Readiness line only after the first publish attempt (was:
-                // a permanent red "ناقص:..." nag over a fresh form).
                 readinessLabel = if (publishAttempted) missingLabel else null,
                 onCancelPublish = { productViewModel.cancelAddProduct() }
             )
@@ -267,11 +238,6 @@ fun AddProductScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                // No imePadding/navigationBarsPadding here: the publish bar
-                // (bottomBar) already applies both, and `padding` includes
-                // its keyboard-raised height. Triple-counting the IME inset
-                // shrank the viewport until fields hid under the keyboard
-                // while the button floated with a dead gap (live bug).
                 .padding(padding)
                 .verticalScroll(scrollState)
                 .padding(horizontal = 16.dp),
@@ -406,8 +372,6 @@ fun AddProductScreen(
                         GsTextField(
                             value = price,
                             onValueChange = {
-                                // Only digits and one separator, so the
-                                // numeric keyboard and the parser agree.
                                 val filtered = it.filter { c -> c.isDigit() || c == '.' || c == ',' }
                                 price = filtered.replace(',', '.')
                                 if (publishAttempted) priceError = null
@@ -662,7 +626,6 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                 ) {
                     Text(
-                        // LRM marks keep "1 / 4" from bidi-mirroring to "4 / 1" in RTL.
                         text = "\u200E$filledSteps / 4\u200E",
                         color = MaterialTheme.colorScheme.primary,
                         fontSize = 12.sp,
@@ -762,8 +725,6 @@ private fun EditorSectionCard(
     animateEntrance: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    // Entrance stagger only on the first section (was: all four sections
-    // animated in on every entry, four simultaneous slide/fade passes).
     var visible by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
     AnimatedVisibility(

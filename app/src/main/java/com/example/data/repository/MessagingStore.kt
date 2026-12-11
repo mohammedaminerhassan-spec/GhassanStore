@@ -18,7 +18,6 @@ class MessagingStore(
     private val session: SessionState,
     private val chatWsClient: com.example.data.websocket.ChatWebSocketClient?
 ) {
-    // M-04: serialize outbox flushes (sync + loadOlder + UI sends can race).
     private val flushMutex = Mutex()
     private companion object { const val MAX_MESSAGE_ATTEMPTS = 5 }
     fun getChatHistory(): Flow<List<com.example.data.database.ChatHistoryEntity>> = shopDao.getChatHistory()
@@ -35,9 +34,6 @@ class MessagingStore(
             if (response.isSuccessful) {
                 val server = response.body().orEmpty()
                 val mapped = mutableListOf<com.example.data.ai.dto.MessageConversationDto>()
-                // The server's `time` is an epoch-ms string, but a cached or
-                // legacy value can be a display string ("10:30"). Never let
-                // that overwrite a good local timestamp with 0.
                 val cachedById = shopDao.getConversations(myId).first().associateBy { it.id }
                 for (c in server) {
                     val cached = cachedById[c.id]
@@ -50,9 +46,6 @@ class MessagingStore(
                             user2Id = c.otherUserId,
                             otherUserName = c.name.ifBlank { "محادثة" },
                             otherUserAvatar = c.otherUserAvatar,
-                            // M-03: merge, don't clobber — a WS update that
-                            // landed during this fetch wins over stale server
-                            // snapshots; lastSeq/historyExhausted are local-only.
                             lastMessage = if (cached != null && cached.lastMessageAt > mergedTime) cached.lastMessage else c.lastMessage,
                             lastMessageAt = maxOf(mergedTime, cached?.lastMessageAt ?: 0L),
                             unreadCount = if (cached != null && cached.lastMessageAt > mergedTime) cached.unreadCount else c.unreadCount,
@@ -63,8 +56,6 @@ class MessagingStore(
                     )
                     mapped.add(c.toMessageConversationDto())
                 }
-                // G-32: reconcile server-side deletions (local_ placeholders
-                // with pending work survive; empty local ghosts are dropped).
                 try {
                     if (server.isEmpty()) {
                         shopDao.deleteAllServerConversationsForOwner(myId)
@@ -91,8 +82,6 @@ class MessagingStore(
                 }
                 return com.example.core.domain.Result.Success(mapped)
             }
-            // M6/G-32: definitive HTTP failures surface as errors — only
-            // transport exceptions (below) fall back to the cached list.
             if (response.code() == 401) {
                 return com.example.core.domain.Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
             }
@@ -122,12 +111,6 @@ class MessagingStore(
             unreadCount = unreadCount, isOnline = otherUserOnline, otherUserId = otherUserId,
             otherUserAvatar = otherUserAvatar
         )
-    /**
-     * The chat screen can hold an offline placeholder id ("local_..."):
-     * sending to it always answered 404 and the message was lost.
-     * Resolve it to the real server conversation first (creating it if the
-     * connection is back), so the send actually reaches the server.
-     */
     private suspend fun resolveSendableConversationId(conversationId: String): String? {
         if (!conversationId.startsWith("local_")) return conversationId
         val myId = session.currentUserValue()?.id ?: return null
@@ -144,18 +127,11 @@ class MessagingStore(
             ?: return null
         return serverId.takeIf { !it.startsWith("local_") }
     }
-    // H7 outbox: write the PENDING row (PK = idempotency key) BEFORE the
-    // REST call, remap to the server id + SENT on success, keep PENDING on
-    // any failure so flushPendingMessages can retry with the SAME key
-    // (backend dedupes on it — a retry after a lost response cannot
-    // double-post). A duplicate:true ack is still success.
     private suspend fun deliverPending(
         targetId: String,
         request: com.example.data.ai.dto.SendMessageRequestDto,
         pending: com.example.data.database.MessageEntity
     ): Boolean {
-        // M-04: without the durable PENDING row there is no idempotency
-        // anchor — abort instead of sending unguarded.
         try {
             shopDao.insertMessage(pending)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -171,7 +147,6 @@ class MessagingStore(
             val sentTs = body?.createdAt?.let { ServerTimestamp.parse(it, pending.timestamp) } ?: pending.timestamp
             if (serverId != null && serverId != pending.id) {
                 try { shopDao.deleteMessageById(pending.id) } catch (_: Exception) {}
-                // G-11: file the SENT row under the SERVER conversation id.
                 shopDao.insertMessage(pending.copy(id = serverId, conversationId = targetId, status = "SENT", timestamp = sentTs, attemptCount = 0, nextRetryAt = 0L))
             } else {
                 shopDao.insertMessage(pending.copy(conversationId = targetId, status = "SENT", timestamp = sentTs, attemptCount = 0, nextRetryAt = 0L))
@@ -213,8 +188,6 @@ class MessagingStore(
             flushMutex.unlock()
         }
     }
-
-    /** G-04: flush every conversation that has due PENDING rows (SyncWorker). */
     suspend fun flushAllPendingMessages(): Int {
         val convIds = try { shopDao.getConversationsWithPendingMessages() }
             catch (_: Exception) { emptyList() }
@@ -265,8 +238,6 @@ class MessagingStore(
             if (deliverPending(targetId, request, row)) {
                 flushed++
             } else {
-                // G-08: stop at first failure (preserves server arrival
-                // order), count the attempt, back off, dead-letter at 5.
                 val attempts = row.attemptCount + 1
                 val terminal = attempts >= MAX_MESSAGE_ATTEMPTS
                 val backoffMs = (30_000L * (1L shl attempts.coerceIn(0, 5))).coerceAtMost(30L * 60L * 1000L)
@@ -282,8 +253,6 @@ class MessagingStore(
         }
         return flushed
     }
-    // M-05: only server-hosted media may enter the outbox (a local path
-    // would poison-flush forever against G-08's retry loop).
     private fun isServerMediaUrl(u: String): Boolean =
         u.startsWith("https://") || u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
     suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Boolean {
@@ -401,10 +370,6 @@ class MessagingStore(
         val myId = session.currentUserValue()?.id ?: return
         shopDao.markMessagesAsRead(conversationId, myId)
         shopDao.resetConversationUnread(conversationId)
-        // M-06: checked result — on failure the next syncMessagesFromServer /
-        // getConversations merge re-applies read state from the server rows
-        // (upsert-all), and WS mark_read is re-sent on the next open. Logged
-        // distinctly instead of swallowed into fake success.
         val restOk = try {
             aiApiService.markConversationRead(conversationId).isSuccessful
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -445,8 +410,6 @@ class MessagingStore(
             if (response.isSuccessful) {
                 val body = response.body()
                 if (body != null && body.conversationId.isNotEmpty()) {
-                    // Capture any local_ placeholder BEFORE inserting the
-                    // server row (findConversationBetween prefers server rows).
                     val preExisting = try { shopDao.findConversationBetween(myId, userId) } catch (_: Exception) { null }
                     val entity = com.example.data.database.ConversationEntity(
                         id = body.conversationId,
@@ -458,8 +421,6 @@ class MessagingStore(
                         lastMessageAt = System.currentTimeMillis()
                     )
                     shopDao.insertConversation(entity)
-                    // G-11: migrate any local_ placeholder conversation (and
-                    // its messages) onto the server id transactionally.
                     try {
                         if (preExisting != null && preExisting.id.startsWith("local_") && preExisting.id != body.conversationId) {
                             shopDao.remapLocalConversation(preExisting.id, body.conversationId)
@@ -484,12 +445,8 @@ class MessagingStore(
         )
         localId
     }
-    /** Returns true when the message was newly inserted, false for a duplicate delivery. */
     suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto): Boolean {
         val myId = session.currentUserValue()?.id
-        // G-23: an id-less WS message cannot be deduped — drop it (the next
-        // REST sync replays it with its real id) instead of minting a random
-        // row id that duplicates on every redelivery.
         val messageId = message.id.takeIf { it.isNotBlank() } ?: run {
             android.util.Log.w("MessagingStore", "dropped WS message without id conv=$conversationId seq=${message.conversationSeq}")
             return false
@@ -579,14 +536,10 @@ class MessagingStore(
     }
 
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100) = withContext(Dispatchers.IO) {
-        // H7: retry any PENDING outbox rows first (same idempotency keys).
         try { flushPendingMessages(conversationId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         try {
             val pageSize = limit.coerceIn(1, 100)
             val myId = session.currentUserValue()?.id
-            // G-09: seq-based catch-up. Local max seq is the floor; walk
-            // offset pages (newest→older) until the fetched window reaches
-            // it, so a >100-message offline gap is filled contiguously.
             val preMaxSeq = try { shopDao.maxConversationSeq(conversationId) ?: 0L } catch (_: Exception) { 0L }
             val windowIds = mutableListOf<String>()
             var windowMinSeq = Long.MAX_VALUE
@@ -600,7 +553,6 @@ class MessagingStore(
                 val remote = response.body()?.messages.orEmpty()
                 if (remote.isEmpty()) break
                 fetchedAny = true
-                // G-33: upsert ALL fetched rows (edits/read-state propagate).
                 val entities = remote.filter { it.id.isNotBlank() }
                     .map { remoteToEntity(it, conversationId, myId) }
                     .sortedBy { it.conversationSeq }
@@ -622,15 +574,12 @@ class MessagingStore(
                     if (pageMaxSeq > 0L) {
                         try { shopDao.updateConversationLastSeq(conversationId, pageMaxSeq) } catch (_: Exception) {}
                     }
-                    // Gap closed (or nothing was missing) → stop paging.
                     if (preMaxSeq <= 0L || pageMinSeq <= preMaxSeq + 1L || pageMinSeq <= 0L) break
                 }
                 if (remote.size < pageSize) break
                 offset += pageSize
             }
             if (!fetchedAny) return@withContext true
-            // G-33: sweep server-deleted rows inside the fetched window and
-            // recompute unread from local truth.
             if (windowIds.isNotEmpty() && windowMinSeq != Long.MAX_VALUE && windowMaxSeq >= windowMinSeq) {
                 try { shopDao.deleteMessagesInSeqWindow(conversationId, windowMinSeq, windowMaxSeq, windowIds.distinct()) } catch (_: Exception) {}
             }
@@ -651,11 +600,6 @@ class MessagingStore(
         val next = (recentWindow.value + 100).coerceAtMost(500)
         if (next != recentWindow.value) recentWindow.value = next
     }
-    // Backend cursor format (ConversationController): base64url("<seq>:<id>")
-    // of the oldest message we already hold; the server returns the next
-    // page strictly older than that anchor. (The previous offset math used
-    // MAX(seq) as "oldest" with a constant offset, so page 2+ re-fetched the
-    // same rows forever and history beyond the first window was unreachable.)
     private fun encodeOlderCursor(seq: Long, id: String): String =
         android.util.Base64.encodeToString(
             "$seq:$id".toByteArray(Charsets.UTF_8),
@@ -665,7 +609,6 @@ class MessagingStore(
     suspend fun loadOlderMessages(conversationId: String, limit: Int = 100): Int = withContext(Dispatchers.IO) {
         try { flushPendingMessages(conversationId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         try {
-            // G-42: server-confirmed exhaustion is sticky — never refetch.
             val exhausted = try { shopDao.isHistoryExhausted(conversationId) } catch (_: Exception) { null }
             if (exhausted == true) return@withContext 0
             val page = limit.coerceIn(1, 100)
@@ -688,8 +631,6 @@ class MessagingStore(
                 .sortedBy { it.conversationSeq }
             val insertedCount = entities.count { it.id !in existingIds }
             if (entities.isEmpty() || insertedCount == 0) {
-                // G-42: an all-duplicate page means the cursor is not
-                // advancing (or history truly ends here) — stop hammering.
                 try { shopDao.markConversationHistoryExhausted(conversationId) } catch (_: Exception) {}
                 return@withContext 0
             }

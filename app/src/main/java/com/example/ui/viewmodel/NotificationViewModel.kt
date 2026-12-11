@@ -28,14 +28,9 @@ class NotificationViewModel @Inject constructor(
     private val operationMutex = Mutex()
     private var fetchJob: kotlinx.coroutines.Job? = null
     init {
-        // The drawer badge observes `notifications`, but no screen called the
-        // public fetch path, so it stayed at zero. Load once at creation;
-        // fetchNotifications() remains public for explicit UI refreshes.
         fetchNotifications()
     }
     fun fetchNotifications() {
-        // Single-flight: a refresh cancels the previous fetch instead of
-        // racing two writers into _notifications/_unreadCount.
         fetchJob?.cancel()
         _isLoading.value = true
         _error.value = null
@@ -101,8 +96,6 @@ class NotificationViewModel @Inject constructor(
     }
     fun deleteNotification(notificationId: String, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
-            // Same mutex as read/delete-all: serialized list mutations, no
-            // lost updates against a concurrent mark-read.
             operationMutex.withLock {
                 try {
                     when (val result = notificationRepository.deleteNotification(notificationId)) {

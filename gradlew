@@ -1,8 +1,4 @@
 #!/bin/sh
-
-
-
-
 app_path=$0
 
 while

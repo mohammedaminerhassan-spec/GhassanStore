@@ -1,11 +1,6 @@
 package com.example.ui.navigation
 
 import android.net.Uri
-
-// Every dynamic segment is encoded with Uri.encode: Navigation decodes route
-// arguments with Uri.decode, which does NOT turn '+' into a space. The old
-// URLEncoder calls encoded "John Doe" as "John+Doe", so names came back with a
-// literal plus sign after the redundant decoder was removed.
 sealed class Screen(val route: String) {
     object Splash : Screen("splash")
     object Login : Screen("login")

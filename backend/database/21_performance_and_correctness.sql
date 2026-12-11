@@ -60,8 +60,6 @@ END $$;
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_messages_conversation_unread
     ON messages(conversation_id, conversation_seq)
     WHERE sender_id IS NOT NULL;
--- idx_notifications_actor is created in 25_notifications_jsonb_safety.sql,
--- after metadata_json is guaranteed to be jsonb.
 CREATE OR REPLACE FUNCTION sync_reel_comments_count() RETURNS TRIGGER AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN

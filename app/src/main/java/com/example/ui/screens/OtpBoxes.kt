@@ -68,8 +68,6 @@ fun OtpBoxes(
         List(6) { i -> otp.getOrNull(i)?.toString() ?: "" }
     }
     val focusRequesters = remember { List(6) { FocusRequester() } }
-    // Focus the first box on entry; previously the user had to tap a box
-    // before the keyboard accepted input in both verification flows.
     LaunchedEffect(Unit) {
         if (autofocus) {
             try { focusRequesters.getOrNull(otp.length.coerceAtMost(5))?.requestFocus() } catch (_: Exception) {}
@@ -86,8 +84,6 @@ fun OtpBoxes(
             }
         }
     }
-    // Digits are read left-to-right even when the app runs in Arabic (RTL);
-    // without this the six boxes were mirrored and digit 0 appeared last.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Row(
         modifier = modifier
@@ -110,10 +106,6 @@ fun OtpBoxes(
                     when {
                         clean.isEmpty() -> {
                             if (index < otp.length) {
-                                // A filled box: remove exactly this digit. The
-                                // trailing digits keep their order and simply
-                                // shift one slot left - no space padding/filtering
-                                // that could lose or reorder them.
                                 onOtpChange(otp.removeRange(index, index + 1))
                             } else if (index > 0) {
                                 focusRequesters[index - 1].requestFocus()
@@ -130,9 +122,6 @@ fun OtpBoxes(
                             if (index < 5) focusRequesters[(index + 1).coerceAtMost(newOtp.length)].requestFocus()
                         }
                         else -> {
-                            // Paste replaces the segment starting at this box
-                            // (tail digits shift right) instead of truncating
-                            // everything after the insertion point.
                             val pasted = (otp.take(index) + clean + otp.drop(index)).take(6)
                             onOtpChange(pasted)
                             focusRequesters[pasted.length.coerceAtMost(5)].requestFocus()
@@ -144,11 +133,6 @@ fun OtpBoxes(
                     .focusRequester(focusRequesters[index])
                     .onFocusChanged { focused ->
                         isFocused = focused.isFocused
-                        // Tap-ahead fix: digits always fill from the first
-                        // empty box. If the user taps a box beyond the
-                        // current length, redirect focus to that first
-                        // empty box so the typed digit lands where the
-                        // cursor visibly is.
                         if (focused.isFocused && index > otp.length) {
                             try { focusRequesters[otp.length.coerceAtMost(5)].requestFocus() } catch (_: Exception) {}
                         }
@@ -186,9 +170,6 @@ fun OtpBoxes(
                                     .background(LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.5f))
                             )
                         }
-                        // Compose the real text field so the cursor renders
-                        // and typed digits use the field's textStyle; the
-                        // previous decoration ignored `inner` entirely.
                         inner()
                     }
                 }

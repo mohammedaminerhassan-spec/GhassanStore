@@ -1,14 +1,3 @@
--- 58_catalog_sync_denormalized_merchant_fields.sql
---
--- Denormalized merchant fields on products/reels/comments were only half
--- synced: products.merchant_name had a trigger (schema.sql), but
--- products.merchant_phone, reels.merchant_name/avatar and
--- comments.merchant_name/avatar drifted forever after a merchant edited
--- their profile (audit F-19) — feeds then showed stale names/avatars or a
--- stale WhatsApp number. Add sync triggers mirroring the existing
--- name-sync pattern, plus a one-time backfill of drifted rows.
--- Idempotent: CREATE OR REPLACE FUNCTION + DROP TRIGGER IF EXISTS.
-
 CREATE OR REPLACE FUNCTION sync_product_merchant_phone() RETURNS trigger AS $$
 BEGIN
     UPDATE products SET merchant_phone = COALESCE(NEW.phone, '') WHERE merchant_id = NEW.id;
@@ -35,8 +24,6 @@ DROP TRIGGER IF EXISTS trg_sync_reel_comment_merchant ON merchants;
 CREATE TRIGGER trg_sync_reel_comment_merchant
     AFTER UPDATE OF name, avatar_uri ON merchants
     FOR EACH ROW EXECUTE FUNCTION sync_reel_comment_merchant();
-
--- One-time backfill of already-drifted rows.
 UPDATE products p SET merchant_phone = COALESCE(m.phone, '')
   FROM merchants m
  WHERE p.merchant_id = m.id

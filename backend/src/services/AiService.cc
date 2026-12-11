@@ -37,10 +37,6 @@ std::string getEnvStr(const char* name, const char* fallback = "") {
     const char* v = std::getenv(name);
     return (v && *v) ? std::string(v) : std::string(fallback);
 }
-
-// Env model names land in the request URL path: restrict to the characters
-// legitimate Gemini/NVIDIA model ids use, otherwise a misconfigured env
-// (spaces, '/', '?') silently builds a broken or redirected URL.
 std::string validModelOr(const char* envName, const char* fallback) {
     const std::string m = getEnvStr(envName, fallback);
     bool ok = !m.empty() && m.size() <= 128;
@@ -53,8 +49,6 @@ std::string validModelOr(const char* envName, const char* fallback) {
     }
     return m;
 }
-
-// asString() throws on object/array members; provider JSON is untrusted.
 std::string strMemberOrEmpty(const ::utils::JsonIn& j, const char* key) {
     return (j.isMember(key) && j[key].isString()) ? j[key].asString() : std::string{};
 }
@@ -65,10 +59,6 @@ std::string extractAssistantContent(const ::utils::JsonIn& j) {
         if (!choices.isArray() || choices.empty()) return {};
         const auto msg = choices[0]["message"];
         std::string content = msg.get("content", "").asString();
-        // Never fall back to reasoning_content: live-verified (2026-12-09)
-        // the nemotron model can also place its chain-of-thought directly
-        // in content. Strip any <think>...</think> block defensively;
-        // enable_thinking=false in chat() is the primary switch.
         for (;;) {
             const size_t open = content.find("<think>");
             if (open == std::string::npos) break;
@@ -93,11 +83,6 @@ std::string extractGeminiContent(const ::utils::JsonIn& j) {
         return {};
     }
 }
-
-// Breaker accounting: transport errors, 5xx, auth failures (401/403 =
-// bad/expired key or misconfigured entitlement) and model-scoped 400s
-// (unknown/unsupported model) all mean the provider path is unhealthy and
-// must trip the breaker. Other 4xx are request-specific and must not.
 bool shouldTripBreaker(long code, const std::string& body) {
     if (code == 0 || code >= 500 || code == 401 || code == 403) return true;
     if (code != 400 || body.empty()) return false;
@@ -111,11 +96,6 @@ bool shouldTripBreaker(long code, const std::string& body) {
            low.find("unsupported") != std::string::npos ||
            low.find("does not exist") != std::string::npos;
 }
-
-// Moderation user content as a JSON object built with JsonBuilder (never raw
-// string concatenation): field values stay inert data even when they contain
-// '|', quotes or instruction-looking text. The system prompt carries the
-// matching content-is-data instruction.
 std::string buildModerationUserJson(const std::string& t, const std::string& c,
                                     const std::string& d, const std::string& l) {
     ::utils::JsonBuilder b;
@@ -160,22 +140,18 @@ std::string guessVideoMime(const std::string& url) {
     if (lower.find(".m4v") != std::string::npos) return "video/mp4";
     return "video/mp4";
 }
-} // namespace
+}
 
 AiService::AiService() : http_(std::make_unique<::utils::HttpClient>()) {}
 
 std::string AiService::chat(const std::string& userMessage, const std::string& historyJson, const std::string& storeContext) {
     const std::string activeKey = getEnvStr("NVIDIA_API_KEY");
     if (activeKey.empty()) {
-        // No provider configured: return empty so callers surface a real
-        // 503 instead of presenting a canned sentence as an AI reply.
         return "";
     }
 
     static ::utils::CircuitBreaker aiBreaker(5, std::chrono::seconds(30));
     if (!aiBreaker.allow()) return kUnavailable;
-    // Guard immediately after allow(): the empty-message early return below
-    // previously leaked the HalfOpen probe slot until the breaker timeout.
     ::utils::CircuitBreaker::ProbeGuard probe(aiBreaker);
 
     const std::string url = getEnvStr("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1/chat/completions");
@@ -187,8 +163,6 @@ std::string AiService::chat(const std::string& userMessage, const std::string& h
 
     ::utils::JsonBuilder reqB;
     reqB.beginObj().strField("model", model).intField("max_tokens", 768).numField("temperature", 0.35).boolField("stream", false)
-        // Nemotron reasoning models otherwise spend the whole token budget on
-        // chain-of-thought and return it as the visible reply (live-verified).
         .key("chat_template_kwargs").beginObj().boolField("enable_thinking", false).endObj()
         .key("messages").beginArr();
     const std::string sysCtx = sanitizeUntrusted(storeContext, 3500);
@@ -229,7 +203,6 @@ std::string AiService::chat(const std::string& userMessage, const std::string& h
     const std::string body = reqB.take();
     const auto resp = http_->postJson(url, body, activeKey, true, 20L);
     if (resp.code != 200) {
-        // Provider error text can echo user content; log the status only.
         LOG_WARN << "NVIDIA chat failed: HTTP " << resp.code << " err=" << resp.error
                  << " model=" << model;
         if (shouldTripBreaker(resp.code, resp.body)) {
@@ -260,8 +233,6 @@ ModerationResult AiService::moderate(const std::string& title, const std::string
                                        const std::string& description, const std::string& lang,
                                        long timeoutSeconds) {
     ModerationResult r;
-    // generatedDescription stays empty unless the provider actually returns
-    // one (honest parse below) — never echo the caller's input as "generated".
     const std::string geminiKey = getEnvStr("GEMINI_API_KEY");
     if (geminiKey.empty()) {
         r.providerFailed = true;
@@ -297,11 +268,6 @@ ModerationResult AiService::moderate(const std::string& title, const std::string
             .key("systemInstruction").beginObj().key("parts").beginArr().beginObj().strField("text", sysPrompt).endObj().endArr().endObj()
             .key("contents").beginArr().beginObj().strField("role", "user")
             .key("parts").beginArr().beginObj().strField("text", userText).endObj().endArr().endObj().endArr()
-            // Only a verdict is needed: keep output (and therefore quota) minimal.
-            // 256 (was 48, live-verified broken 2026-12-09): thinking tokens
-            // count against maxOutputTokens on this model family, so 48 often
-            // truncated the JSON verdict -> "moderation output invalid" and
-            // products stuck pending while the API key was perfectly healthy.
             .key("generationConfig").beginObj().numField("temperature", 0.0).intField("maxOutputTokens", 256).strField("responseMimeType", "application/json").endObj()
             .endObj();
         const std::string reqBody = reqB.take();
@@ -310,10 +276,6 @@ ModerationResult AiService::moderate(const std::string& title, const std::string
             "x-goog-api-key: " + geminiKey
         };
         ::utils::CircuitBreaker::ProbeGuard probe(modBreaker);
-        // Floor of 20s: callers pass 6-8s, but live-verified Gemini latency
-        // exceeds that (products stuck 'pending' after 6s timeouts with
-        // 0 bytes received, 2026-12-09). Moderation runs on worker pools,
-        // so the longer budget does not block request threads.
         resp = http_->postJsonWithHeaders(url, reqBody, headers, std::max<long>(timeoutSeconds, 20));
         if (resp.code != 200) {
             LOG_WARN << "Gemini moderation failed: HTTP " << resp.code << " err=" << resp.error
@@ -400,8 +362,6 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
         r.reason = "visual moderation service unavailable — try later";
         return r;
     }
-    // Guard immediately after allow(): the image-fetch early return below
-    // previously leaked the HalfOpen probe slot until the breaker timeout.
     ::utils::CircuitBreaker::ProbeGuard probe(visionBreaker);
 
     const std::string t = sanitizeUntrusted(title, 500);
@@ -423,20 +383,10 @@ ModerationResult AiService::moderateImages(const std::vector<std::string>& image
         const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
 
         constexpr size_t kMaxModerationImageBytes = 2 * 1024 * 1024;
-        // Fetch the (<=3) images in parallel: sequentially, three slow GETs
-        // cost up to 24s of moderation-pool time per product. Results are
-        // collected by index, so part order is unchanged. HttpClient curl
-        // handles are thread-local; each future is joined via get() below.
         std::vector<std::future<std::pair<bool, std::string>>> fetched;
         fetched.reserve(imageUrls.size());
         for (const auto& imageUrl : imageUrls) {
             fetched.emplace_back(std::async(std::launch::async, [this, imageUrl]() {
-                // Bounded fetch (H-3): never buffer an unbounded body on the
-                // word of a user-supplied URL. HEAD first: a declared length
-                // over the cap (or any inconclusive HEAD) must not reach a
-                // full GET. Inconclusive HEAD falls back to a capped range
-                // probe; only a provably-small object (short range body)
-                // proceeds, and a full GET's size is still re-checked below.
                 const auto headResp = http_->head(imageUrl, 8L);
                 if (headResp.code == 200 && headResp.contentLength >= 0) {
                     if (headResp.contentLength == 0 ||
@@ -560,8 +510,6 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
         r.reason = "video moderation unavailable - no provider";
         return r;
     }
-    // Breaker gate BEFORE reading/fetching up to 10MB: when the provider is
-    // down there is no point spending worker time and I/O on the payload.
     static ::utils::CircuitBreaker videoBreaker(3, std::chrono::seconds(60));
     if (!videoBreaker.allow()) {
         r.providerFailed = true;
@@ -569,8 +517,6 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
         return r;
     }
     ::utils::CircuitBreaker::ProbeGuard probe(videoBreaker);
-    // The video is sent inline (base64 expands by 4/3), so cap the raw bytes
-    // well below Gemini's request limit. The client compresses before upload.
     constexpr std::size_t kMaxVideoBytes = 10u * 1024u * 1024u;
     std::string videoBytes;
     bool haveVideo = false;
@@ -584,9 +530,6 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
         const auto size = std::filesystem::file_size(path, ec);
         if (!ec && size > 0) {
             if (size > kMaxVideoBytes) {
-                // Oversize is NOT a policy rejection: report providerFailed so
-                // callers fall back to sampled-frame moderation instead of
-                // permanently rejecting a legitimate long video.
                 r.providerFailed = true;
                 r.reason = "video_too_large_for_moderation";
                 return r;
@@ -600,14 +543,8 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
             }
         }
     }
-    // SSRF guard (parity with moderateImages): only https URLs on the
-    // configured public-media hosts may be fetched server-side. Plain http
-    // and arbitrary hosts (loopback/private/metadata) are never fetched.
     if (!haveVideo && videoUrlOrPath.rfind("https://", 0) == 0 &&
         ::utils::MediaCleanup::isAllowedPublicMediaUrl(videoUrlOrPath, false)) {
-        // Bounded fetch (H-3), as in moderateImages: HEAD declares the size
-        // before any body is buffered; inconclusive HEAD falls back to a
-        // capped range probe and only a provably-small object proceeds.
         const auto headResp = http_->head(videoUrlOrPath, 20L);
         if (headResp.code == 200 && headResp.contentLength >= 0) {
             if (static_cast<size_t>(headResp.contentLength) > kMaxVideoBytes) {
@@ -632,8 +569,6 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
                 videoBytes = probe.body;
                 haveVideo = true;
             }
-            // Otherwise the size is unprovable within the cap: leave
-            // haveVideo false so the caller fails closed (providerFailed).
         }
     }
     if (!haveVideo) {
@@ -659,9 +594,6 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
         "If there is no clear violation, approve. Lang=" + l +
         kContentIsData;
     const std::string userPrompt = buildModerationUserJson(t, c, d, l);
-
-    // Cheapest current model by default (quota-friendly). If it rejects video,
-    // set GEMINI_VIDEO_MODERATION_MODEL to a video-capable model.
     const std::string gemModel = validModelOr("GEMINI_VIDEO_MODERATION_MODEL", "gemini-3.5-flash-lite");
     const std::string url = "https://generativelanguage.googleapis.com/v1beta/models/" + gemModel + ":generateContent";
 
@@ -735,4 +667,4 @@ ModerationResult AiService::moderateVideo(const std::string& videoUrlOrPath,
     probe.dismiss();
     return r;
 }
-} // namespace services
+}

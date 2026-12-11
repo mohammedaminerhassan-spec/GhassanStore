@@ -30,8 +30,6 @@ static long long nowMs() {
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
 static drogon::orm::DbClientPtr resolveDb() {
-    // NOTE: unqualified resolveDb() here recursed into this very function
-    // (stack-overflow crash on any Social endpoint). The global is g_db.
     auto db = g_db;
     if (db) return db;
     try { return drogon::app().getDbClient(); } catch (...) { return nullptr; }
@@ -40,12 +38,9 @@ class ActionLimiter {
 public:
     using steady_time = std::chrono::steady_clock::time_point;
     bool allow(const std::string& key, int cap, std::chrono::seconds window) {
-        // Sharded by key hash: one global mutex + full-map sweep made every
-        // social action stall behind every other during the periodic sweep.
         auto& shard = shards_[std::hash<std::string>{}(key) % kShards];
         const auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lk(shard.mtx);
-        // Sweep every 32 calls to this shard to bound memory under concurrency.
         if (++shard.sweep >= 32) {
             shard.sweep = 0;
             for (auto it = shard.hits.begin(); it != shard.hits.end();) {
@@ -57,7 +52,6 @@ public:
                 else
                     ++it;
             }
-            // Hard cap per shard: evict the 25% stalest entries when full.
             if (shard.hits.size() >= kMaxKeysPerShard) {
                 std::vector<std::pair<steady_time, std::string>> ages;
                 ages.reserve(shard.hits.size());
@@ -73,8 +67,6 @@ public:
             }
         }
         auto& v = shard.hits[key];
-        // Always prune expired timestamps on access — not only during sweep —
-        // so per-entry vectors do not grow unbounded between sweep cycles.
         v.erase(std::remove_if(v.begin(), v.end(),
             [&](const auto& t) { return now - t > window; }), v.end());
         if (static_cast<int>(v.size()) >= cap) return false;
@@ -82,8 +74,6 @@ public:
         return true;
     }
 private:
-    // 5 000 active keys total ≈ 2-4 MB (each entry: vector<steady_time> plus
-    // an unordered_map node, ~80 B + vector data).
     static constexpr size_t kShards = 16;
     static constexpr size_t kMaxKeysPerShard = 5000 / kShards + 64;
     struct Shard {
@@ -97,10 +87,6 @@ static bool socialActionAllowed(const std::string& uid, const char* action, int 
     static ActionLimiter limiter;
     return limiter.allow(std::string(action) + ":" + uid, cap, std::chrono::seconds(windowSec));
 }
-// comments.moderation_status exists only where the column migration has run
-// (it is absent from schema.sql/migrations 22/23, which cover reels/products):
-// probe information_schema once (positive cached forever, negative for 60s)
-// so listComments can require 'approved' without breaking unmigrated DBs.
 static bool commentsHaveModerationStatus() {
     static std::atomic<int> cached{-1};
     static std::atomic<long long> nextNegativeCheck{0};
@@ -120,8 +106,6 @@ static bool commentsHaveModerationStatus() {
     else { cached.store(0, std::memory_order_relaxed); nextNegativeCheck.store(nowSec + 60, std::memory_order_relaxed); }
     return verdict == 1;
 }
-// Relative /uploads/... comment images are stored absolute (https public
-// base) so every viewer — not just this backend's nginx — can load them.
 static std::string absolutizeCommentImage(const std::string& u) {
     if (u.empty() || u.front() != '/') return u;
     std::string base = ::utils::MediaCleanup::publicBaseUrl();
@@ -129,9 +113,6 @@ static std::string absolutizeCommentImage(const std::string& u) {
     if (base.rfind("https://", 0) != 0) return u;
     return base + u;
 }
-// Commit via Drogon's async commit and wait for PostgreSQL confirmation
-// (same pattern as AuthService::commitAndWait) so a comment + its media
-// attach cannot be acknowledged before they actually landed.
 static bool commitTxAndWait(std::shared_ptr<drogon::orm::Transaction>& trx) {
     auto done = std::make_shared<std::promise<bool>>();
     trx->setCommitCallback([done](bool ok) {
@@ -169,10 +150,6 @@ static void pushNotification(const std::string& userId, const std::string& title
         try {
             auto db = resolveDb();
             if (db) {
-                // Persist the flattened extra fields too (actor_id etc.):
-                // DB metadata previously held only {"type":...}, so the
-                // unfollow cleanup DELETE ... metadata_json @> actor_id could
-                // never match and follow notifications were never retracted.
                 ::utils::JsonBuilder metaB;
                 metaB.beginObj().strField("type", ty);
                 if (const auto extra = ::utils::JsonIn::parse(ex); extra && extra->isObject()) {
@@ -328,11 +305,8 @@ void SocialController::followingBlocking(const HttpRequestPtr& req, std::functio
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
         if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
     } catch (...) {}
-    // A single request used to be able to pull 5000 rows and materialise them
-    // as a JSON array. The client renders a following list incrementally, so a
-    // bounded page is both sufficient and far cheaper on memory and latency.
     limit = std::clamp(limit, 1, 200);
-    offset = std::clamp(offset, 0, 2000);  // deep-OFFSET bound (was 100000 rows walked per request)
+    offset = std::clamp(offset, 0, 2000);
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "followingBlocking")) return;
@@ -362,14 +336,11 @@ static void listNotificationsFor(const HttpRequestPtr& req, std::function<void(c
         if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
     } catch (...) {}
     limit = std::clamp(limit, 1, 100);
-    offset = std::clamp(offset, 0, 2000);  // deep-OFFSET bound (was 100000 rows walked per request)
+    offset = std::clamp(offset, 0, 2000);
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "listNotificationsFor")) return;
         auto res = db->execSqlSync(
-            // notifications.created_at is BIGINT epoch-ms (schema default
-            // EXTRACT(epoch FROM now())*1000), not a timestamp: EXTRACT()
-            // on it failed every list call with a 500.
             "SELECT id,title,body,type,is_read,COALESCE(metadata_json,'{}') AS metadata_json,COALESCE(created_at,0) AS created_at_ms FROM notifications WHERE user_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3", me, static_cast<long long>(limit + 1), static_cast<long long>(offset));
         const bool hasMore = res.size() > static_cast<size_t>(limit);
         ::utils::JsonBuilder out;
@@ -455,10 +426,6 @@ void SocialController::markAllReadBlocking(const HttpRequestPtr& req, std::funct
     try {
         auto db = resolveDb(); if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         long long total = 0;
-        // Bounded set-based UPDATE: at most 5000 rows per call (the client
-        // repeats until marked < 5000 or none remain), so one request can
-        // never lock a user's entire unread backlog on a critical thread.
-        // RETURNING keeps the exact affected-row count without a second query.
         auto done = db->execSqlSync(
             "WITH upd AS (UPDATE notifications SET is_read=TRUE "
             "WHERE id IN (SELECT id FROM notifications WHERE user_id=$1 AND is_read=false ORDER BY created_at ASC LIMIT 5000) RETURNING 1) SELECT COUNT(*) FROM upd", me);
@@ -487,7 +454,7 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
         if (!req->getParameter("offset").empty()) offset = std::stoi(req->getParameter("offset"));
     } catch (...) {}
     limit = std::clamp(limit, 1, 200);
-    offset = std::clamp(offset, 0, 2000);  // deep-OFFSET bound (was 100000 rows walked per request)
+    offset = std::clamp(offset, 0, 2000);
     try {
         auto db = resolveDb();
         if (!requireDb(db, cb, "listCommentsBlocking")) return;
@@ -522,9 +489,6 @@ void SocialController::listCommentsBlocking(const HttpRequestPtr& req, std::func
     }
 }
 void SocialController::addComment(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string reelId) {
-    // FIX #2: addComment is a DB INSERT + up-to-7s AI moderation blocking wait.
-    // It was wrongly on readPool(), starving fast product/reel GET requests.
-    // Move to criticalPool() which tolerates heavier, write-oriented tasks.
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, reelId](auto&& workerCb) {
             this->addCommentBlocking(req, std::move(workerCb), reelId);
@@ -559,9 +523,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     if ((text.empty() && imageUrl.empty()) || text.size() > 2000) {
         auto r = ::utils::jsonError("invalid: provide text or image"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
-    // Optional client-supplied idempotency id: a retry after an ambiguous
-    // timeout reuses the same id and the INSERT below conflicts harmlessly
-    // instead of duplicating the comment.
     std::string clientCid;
     if (j && j->isMember("id") && (*j)["id"].isString()) {
         clientCid = (*j)["id"].asString();
@@ -578,10 +539,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
     if (!socialActionAllowed(me, "comment", 10, 60)) {
         auto r = ::utils::jsonError("rate_limited"); r->setStatusCode(k429TooManyRequests); cb(r); return;
     }
-    // Async moderation (same pattern as chat): never block the criticalPool
-    // thread waiting on the provider. Text goes through moderateOnPoolAsync,
-    // images run on the moderation pool, and the DB insert re-enqueues onto
-    // criticalPool from the moderation callback.
     auto cbHolder = std::make_shared<std::function<void(const HttpResponsePtr&)>>(std::move(cb));
     auto doInsert = [this, me, reelId, text, imageUrl, cbHolder, clientCid]() {
         std::shared_ptr<drogon::orm::Transaction> trx;
@@ -598,12 +555,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
             if (!mres.empty()) { myName = mres[0]["name"].as<std::string>(); avatar = mres[0]["avatar_uri"].as<std::string>(); }
             std::string cid = clientCid.empty() ? drogon::utils::getUuid() : clientCid;
             long long ts = nowMs();
-            // Comment insert + media attach in ONE transaction: the image
-            // asset binds to the comment atomically (a crash between the two
-            // previously left the asset orphaned for the purge sweep while
-            // the comment kept referencing its URL). Comments reaching this
-            // point already passed async moderation, hence 'approved' where
-            // the column exists.
             trx = db->newTransaction();
             if (!trx) { auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); (*cbHolder)(r); return; }
             drogon::orm::Result inserted{nullptr};
@@ -618,8 +569,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
             }
             if (inserted.empty()) {
                 try { trx->rollback(); } catch (...) {}
-                // Client-id retry of an already-stored comment: return the
-                // existing row instead of duplicating or erroring.
                 auto existing = db->execSqlSync(
                     "SELECT reel_id,merchant_id,merchant_name,merchant_avatar,comment_text,image_url,timestamp FROM comments WHERE id=$1", cid);
                 if (existing.empty() || existing[0]["reel_id"].as<std::string>() != reelId ||
@@ -656,9 +605,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
                         [&]{ ::utils::JsonBuilder x; x.beginObj().strField("reel_id",reelId).strField("actor_id",me).strField("actor_name",myName).strField("actor_avatar",avatar).endObj(); return x.take(); }());
                 }
             }
-            // The reel detail/feed caches embed comments_count: drop the
-            // detail entry (comment count refreshes within the feed TTL;
-            // no global version bump — that nuked the whole feed cache).
             ::utils::LruCache::instance().del("reel:" + reelId);
             ::utils::RedisCache::instance().del("reel:" + reelId);
             ::utils::JsonBuilder out;
@@ -715,8 +661,6 @@ void SocialController::addCommentBlocking(const HttpRequestPtr& req, std::functi
         }
         return;
     }
-    // Unreachable: text/image emptiness is rejected above, so the moderation
-    // branch always runs. Fail loudly instead of inserting unmoderated.
     LOG_ERROR << "SocialController::addCommentBlocking unreachable unmoderated path";
     auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); (*cbHolder)(r);
 }
@@ -763,8 +707,6 @@ void SocialController::deleteCommentBlocking(const HttpRequestPtr& req, std::fun
         db->execSqlSync("DELETE FROM comments WHERE id=$1", commentId);
         ::utils::LruCache::instance().del("reel:" + reelId);
         ::utils::RedisCache::instance().del("reel:" + reelId);
-        // No version bump: feed TTL (10s) bounds count staleness, and a bump
-        // here would nuke the whole feed cache on every comment delete.
         ::utils::JsonBuilder out;
         out.beginObj().boolField("deleted", true).strField("id", commentId).endObj();
         cb(::utils::jsonResponse(std::move(out)));
@@ -800,10 +742,6 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
         int count = 0;
         bool stateChanged = false;
         if (liked) {
-            // likes_count is owned by the sync_reel_likes_count trigger
-            // (migration 62 §8, AFTER INSERT): app-side +/-1 here would
-            // double-count. Insert idempotently, then read the counter the
-            // trigger already updated.
             auto changed = db->execSqlSync(
                 "INSERT INTO reel_likes (id,reel_id,user_id) VALUES ($1,$2,$3)"
                 " ON CONFLICT (reel_id,user_id) DO NOTHING RETURNING reel_id",
@@ -819,7 +757,6 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
                 count = current[0]["likes_count"].as<int>();
             }
         } else {
-            // Trigger-owned counter (migration 62 §8): DELETE only, then read.
             auto changed = db->execSqlSync(
                 "DELETE FROM reel_likes WHERE reel_id=$1 AND user_id=$2 RETURNING reel_id",
                 reelId, me);
@@ -849,8 +786,6 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
         if (stateChanged) {
             ::utils::LruCache::instance().del("reel:" + reelId);
             ::utils::RedisCache::instance().del("reel:" + reelId);
-            // No version bump on like toggle: would invalidate the entire
-            // feed cache for a one-row count change (TTL bounds staleness).
         }
         ::utils::JsonBuilder out;
         out.beginObj().intField("likes_count", count).boolField("liked", liked).endObj();
@@ -863,9 +798,6 @@ void SocialController::likeReelBlocking(const HttpRequestPtr& req, std::function
     }
 }
 void SocialController::listMerchants(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
-    // FIX #2: listMerchants is a read-only SELECT paginated browse.
-    // It was wrongly on criticalPool(), competing with payments and auth.
-    // Move to readPool() where it belongs.
     ::utils::offloadCallback(::utils::WorkerPools::readPool(),
         [this, req](auto&& workerCb) {
             this->listMerchantsBlocking(req, std::move(workerCb));
@@ -882,10 +814,6 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
         if (!req->getParameter("limit").empty()) limit = std::stoi(req->getParameter("limit"));
     } catch (...) {}
     if (page < 1) page = 1;
-    // A deep OFFSET makes PostgreSQL walk and discard every skipped index
-    // entry: page 10000 with limit 100 meant a million discarded rows per
-    // request. The client only ever renders the first few pages, so the
-    // depth is bounded well below that.
     if (page > 200) page = 200;
     if (limit < 1) limit = 10;
     if (limit > 100) limit = 100;
@@ -903,8 +831,6 @@ void SocialController::listMerchantsBlocking(const HttpRequestPtr& req, std::fun
             " COALESCE(store_payment_info,'') AS store_payment_info,"
             " followers_count,products_count,reels_count,"
             " is_verified,has_subscription,created_at"
-             // account_type is NOT NULL (migration 49): matching the bare column
-             // lets the partial index idx_merchants_professional_created apply.
              " FROM merchants WHERE is_banned=FALSE AND account_type='professional' ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
         ::utils::JsonBuilder out;
         out.beginObj().key("users").beginArr();

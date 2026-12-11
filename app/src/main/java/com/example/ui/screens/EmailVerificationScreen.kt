@@ -46,9 +46,6 @@ fun EmailVerificationScreen(
 ) {
     var enteredCode by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    // Absolute resend deadline (epoch ms), saveable: rotation/process death
-    // previously reset the 60s lockout, enabling resend spam, and a failed
-    // resend started the lockout before the server confirmed anything.
     var resendAvailableAt by rememberSaveable(email) {
         mutableLongStateOf(System.currentTimeMillis() + 60_000L)
     }
@@ -84,7 +81,6 @@ fun EmailVerificationScreen(
         Box(
             modifier = Modifier
                 .size(360.dp)
-                // Static ambient glow (no blur render layer — expensive).
                 .offset(x = (-35).dp, y = 80.dp)
                 .background(
                     Brush.radialGradient(listOf(Color(0xFF7C3AED).copy(alpha = 0.22f), Color.Transparent)),
@@ -184,10 +180,6 @@ fun EmailVerificationScreen(
                     } else {
                         otpErrorTrigger++
                         attempts++
-                        // The VM collapses wrong-code and network failures
-                        // into `false`; distinguish offline explicitly so
-                        // the user isn't told their code is wrong when the
-                        // request never reached the server.
                         error = if (!com.example.core.util.ConnectivityUtil.isOnline(emailVerificationContext)) {
                             Localization.getString("error_network", lang)
                                 .takeIf { it != "error_network" }
@@ -228,8 +220,6 @@ fun EmailVerificationScreen(
                     fontWeight = if (canResend) FontWeight.Bold else FontWeight.Normal,
                     modifier = if (canResend) Modifier.clickable(
                     ) {
-                        // Lockout starts only after the server confirms the
-                        // resend; a failed send leaves the action available.
                         scope.launch {
                             val ok = try {
                                 viewModel.resendCode(email)

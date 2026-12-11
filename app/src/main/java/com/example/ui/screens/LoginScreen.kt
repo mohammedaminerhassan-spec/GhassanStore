@@ -93,9 +93,7 @@ fun LoginScreen(
     val isLoading by authViewModel.isLoading.collectAsStateWithLifecycle()
     val loginResult by authViewModel.loginResult.collectAsStateWithLifecycle()
     val error by authViewModel.error.collectAsStateWithLifecycle()
-    // rememberSaveable so a rotation/process recreation does not wipe the form.
     var email by rememberSaveable { mutableStateOf("") }
-    // Passwords use plain remember: saved-state bundles are persisted to disk.
     var password by remember { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
     var isSignupMode by rememberSaveable { mutableStateOf(false) }
@@ -109,12 +107,8 @@ fun LoginScreen(
     val googleScope = rememberCoroutineScope()
     var googleLoading by remember { mutableStateOf(false) }
     var fbLoading by remember { mutableStateOf(false) }
-    // Client-side validation shown inline (LoginErrorText), cleared on edit.
     var validationError by remember { mutableStateOf<String?>(null) }
     fun performGoogleSignIn() {
-        // Terms are explicit only for signup; login is implicit agreement
-        // (fine print under the form). Previously every login was blocked
-        // until the checkbox was re-ticked, killing returning-user login.
         if (isSignupMode && !agreedToPolicy) {
             Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
             return
@@ -207,8 +201,6 @@ fun LoginScreen(
                     Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
                 }
             } catch (e: com.google.firebase.auth.FirebaseAuthException) {
-                // Typed Firebase failures: distinguish user-cancel from real
-                // errors by error code, not fragile message substrings.
                 android.util.Log.w("FacebookLogin", "Firebase Facebook sign-in failed: ${e.errorCode}", e)
                 val cancelled = e.errorCode.equals("ERROR_OPERATION_NOT_ALLOWED", ignoreCase = true) &&
                     e.message.orEmpty().contains("cancel", ignoreCase = true)
@@ -229,7 +221,6 @@ fun LoginScreen(
     }
     fun submitSignup() {
         if (!agreedToPolicy) {
-            // Explicit consent stays mandatory for account creation only.
             Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
             return
         }
@@ -315,8 +306,6 @@ fun LoginScreen(
         LoginResult.USER_NOT_FOUND -> Localization.getString("error_user_not_found", lang)
         LoginResult.WRONG_PASSWORD -> Localization.getString("error_wrong_password", lang)
         else -> when (signupResult) {
-            // Signup failures previously had no rendering at all: the
-            // button stopped loading with no explanation.
             SignupResult.INVALID_GMAIL -> Localization.getString("error_invalid_email", lang)
             SignupResult.ALREADY_EXISTS -> Localization.getString("error_account_exists", lang)
 
@@ -327,8 +316,6 @@ fun LoginScreen(
         }
     }
     val scrollState = rememberScrollState()
-    // Entrance: the auth card rises/fades in once when the screen appears
-    // (right after the splash hands over to composition).
     var cardVisible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { cardVisible = true }
     Box(modifier = Modifier.fillMaxSize()) {
@@ -377,8 +364,6 @@ fun LoginScreen(
                         ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                // Glass card: translucent so the storefront photo shows
-                // through, with a soft light border + elevation for depth.
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(AppRadius.xl),
@@ -536,8 +521,6 @@ fun LoginScreen(
                                     onOpenPolicy = { onOpenPrivacy() }
                                 )
                             } else {
-                                // Login = implicit agreement: fine print with
-                                // a policy link instead of a blocking checkbox.
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                     horizontalArrangement = Arrangement.Center,
@@ -584,9 +567,6 @@ private fun AuthSegmentedTabs(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val tabWidth = maxWidth / 2
-            // RTL-aware pill: in RTL the Row mirrors (signup tab sits at the
-            // right), so a physical offset landed the pill on the wrong tab
-            // in the default Arabic UI.
             val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             val pillOffset by animateDpAsState(
                 targetValue = if (isSignupMode) {
@@ -860,8 +840,6 @@ private fun LoginErrorText(currentError: String?) {
         ) {
             Icon(Icons.Default.ErrorOutline, contentDescription = "خطأ", tint = Error, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-            // Card is always dark glass (even in light theme): theme
-            // onBackground would be near-invisible here.
             Text(text = currentError ?: "", color = Color.White, fontSize = 12.sp)
         }
     }

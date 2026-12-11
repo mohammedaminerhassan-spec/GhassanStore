@@ -46,8 +46,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-// All colours come from Material3 / LocalAppColors; the old private 16-colour
-// palette made this screen ignore light/dark mode and the merchant's theme.
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -63,9 +61,6 @@ fun SettingsScreen(
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val isDark by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
-    // ONE source of truth for the badge and the benefits section; the old code
-    // mixed authViewModel.isPremium with a never-refreshed controller state,
-    // so a paying user could see "Premium" and FREE benefits at the same time.
     val isPremium by viewModel.isPremium.collectAsStateWithLifecycle()
     val subscriptionPlan by viewModel.subscriptionPlan.collectAsStateWithLifecycle()
     val subscriptionTier by viewModel.subscriptionTier.collectAsStateWithLifecycle()
@@ -278,8 +273,6 @@ fun SettingsScreen(
                     tint = MaterialTheme.colorScheme.secondary,
                     onClick = { showLangDialog = true }
                 )
-                // Security row removed: its dialog only showed "soon"
-                // Toasts for change-password/biometric/devices (no backend).
             }
         }
         Spacer(modifier = Modifier.height(24.dp))
@@ -419,8 +412,6 @@ fun SettingsScreen(
                             data = Uri.parse("mailto:support@ghassanstore.ma")
                             putExtra(Intent.EXTRA_SUBJECT, "${Localization.getString("support_label", lang)} - Ghassanstore")
                         }
-                        // No mail app installed → ActivityNotFoundException
-                        // used to crash the screen on tap.
                         try {
                             context.startActivity(intent)
                         } catch (_: Exception) {
@@ -433,14 +424,10 @@ fun SettingsScreen(
                     color = LocalAppColors.current.border,
                     thickness = 0.5.dp
                 )
-                // FAQ row removed: it only Toasted "help center soon".
                 val crashPrefs = remember(context) {
                     context.getSharedPreferences("ghassanstore_ui_prefs", Context.MODE_PRIVATE)
                 }
                 var crashEnabled by remember {
-                    // Mirrors GhassanStoreApplication.initCrashReporting(),
-                    // which enables collection by default: the old false here
-                    // showed "Off" while reports were actually being sent.
                     mutableStateOf(crashPrefs.getBoolean("crashlytics_enabled", true))
                 }
                 SettingsRow(
@@ -469,9 +456,6 @@ fun SettingsScreen(
                                 Toast.LENGTH_SHORT
                             ).show()
                         } catch (_: Exception) {
-                            // Collection couldn't be toggled (Firebase not
-                            // ready): keep the shown state/pref unchanged
-                            // instead of falsely confirming the change.
                             crashEnabled = crashPrefs.getBoolean("crashlytics_enabled", true)
                             Toast.makeText(
                                 context,
@@ -668,9 +652,6 @@ fun SettingsScreen(
         )
     }
     if (showClearCacheDialog) {
-        // Measure reclaimable bytes (Coil disk cache + cacheDir, excluding
-        // the preserved reel cache) off the main thread so the dialog can
-        // tell the user what cleaning actually frees.
         val reclaimableBytes by produceState(initialValue = -1L) {
             value = withContext(Dispatchers.IO) {
                 var total = 0L
@@ -887,5 +868,3 @@ private fun SettingsRow(
         )
     }
 }
-// (Dead launchWhatsAppOwner/launchBugReportEmail helpers removed — zero
-// call sites; the support row above opens mailto directly with a guard.)

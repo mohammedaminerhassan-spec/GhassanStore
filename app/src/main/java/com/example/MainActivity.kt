@@ -58,22 +58,12 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     override fun onCreate(savedInstanceState: Bundle?) {
-        // F-09: result intentionally unused — splash exit timing is governed
-        // by the Compose splash + session gate in AppNavigation.
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         CallSignaling.init(secureStorage, wsClient, appScope)
-        // Collects WS events for the whole process lifetime so an incoming
-        // message is stored in Room even when no chat screen is open.
         chatInboxPersister.start()
         MyFirebaseMessagingService.ensureChannels(this)
-        // F-06: on process-death restore Android redelivers the ORIGINAL
-        // intent with a non-null savedInstanceState. Handling it again
-        // replays stale call/deep-link/PayPal intents; setIntent() alone
-        // (in-memory) does not survive process death. Fresh cold starts
-        // (savedInstanceState == null) and onNewIntent still handle intents;
-        // the persisted fingerprint check in the effect dedupes the rest.
         if (savedInstanceState == null) {
             callIntentState.value = intent
         }
@@ -81,20 +71,11 @@ class MainActivity : ComponentActivity() {
             val authViewModel: AuthViewModel = hiltViewModel()
             val shopViewModel: ShopViewModel = hiltViewModel()
             val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
-            // Keyed on the user ID, not the whole entity: a profile update
-            // produces a new MerchantEntity and must not re-prompt for the
-            // notification permission or re-register the FCM token.
             LaunchedEffect(currentUser?.id) {
-                // F-05: never let a startup side-effect (socket connect, FCM
-                // token fetch, permission prompt) crash the process via the
-                // composition effect. Cancellation always propagates.
                 try {
                     val user = currentUser
                     if (user != null) {
                         CallSignaling.start()
-                        // App-scope socket ownership: chat + call signaling stay
-                        // alive for the process, not only while ChatViewModel
-                        // happens to exist (P1-13).
                         chatWsClient.connectDefault()
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
@@ -103,11 +84,6 @@ class MainActivity : ComponentActivity() {
                             markNotifPermissionPrompted()
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
-                        // F-04: FirebaseMessaging.getInstance() throws
-                        // IllegalStateException when FirebaseApp failed to
-                        // initialize; guard it so a broken Firebase install
-                        // cannot exit the process at launch for signed-in
-                        // users. Session sync below must still run.
                         try {
                             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
                                 if (task.isSuccessful) {
@@ -144,9 +120,6 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(callIntentState.value) {
                 callIntentState.value?.let { callIntent ->
                     try {
-                        // F-06: persisted fingerprint dedupe (survives process
-                        // death, unlike setIntent) on top of the
-                        // savedInstanceState gate in onCreate.
                         if (!intentAlreadyConsumed(callIntent)) {
                             handleOpenCall(callIntent)
                             handleNotificationDeepLink(callIntent)
@@ -161,9 +134,6 @@ class MainActivity : ComponentActivity() {
                         } catch (_: Throwable) {}
                     }
                     callIntentState.value = null
-                    // Consume the activity intent: recreation (rotation /
-                    // process restore) re-reads getIntent() in onCreate and
-                    // used to replay the same deep link / PayPal capture.
                     setIntent(Intent())
                 }
             }
@@ -210,19 +180,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (callId <= 0 || channel.isBlank()) return
-        // Intent extras are untrusted (exported activity): any on-device app
-        // could forge them. Auto-accept is therefore honored ONLY when the
-        // FCM accept tap set EXTRA_AUTO_ACCEPT *and* a ringing session for
-        // this exact call already exists (created in-process from the
-        // authenticated FCM payload) — a bare forged intent can never
-        // create an auto-accepted session, but the real accept tap now
-        // upgrades the ringing session instead of doing nothing.
         val acceptTapped = intent.getBooleanExtra(MyFirebaseMessagingService.EXTRA_AUTO_ACCEPT, false)
         val existing = CallSessionManager.session.value
-        // F-07: never create a call session from extras alone. Sessions are
-        // created only by the authenticated FCM/WS path in-process
-        // (CallSignaling.handleJsonEvent / MyFirebaseMessagingService); a
-        // tap intent may only upgrade that matching ringing session.
         if (existing == null || existing.callId != callId) {
             android.util.Log.w("MainActivity", "ignoring call intent without matching in-process ringing session")
             return
@@ -241,17 +200,8 @@ class MainActivity : ComponentActivity() {
                 autoAccept = honorAutoAccept
             )
         )
-        // Only send the user to Android settings when a call is actually
-        // ringing and permission is still missing (once, never on app launch).
         promptForFullScreenIntentIfNeeded()
     }
-    /**
-     * On Android 14+ (API 34) USE_FULL_SCREEN_INTENT is no longer granted by
-     * default for apps targeting SDK 34+. Without it setFullScreenIntent() is
-     * silently dropped and an incoming call only produces a heads-up
-     * notification instead of the ringing call screen. Ask only when a call is
-     * really incoming, and only once — never on a normal app launch.
-     */
     private fun notifPermissionPrompted(): Boolean =
         try { secureStorage.uiPrefs.getBoolean(KEY_NOTIFICATION_PERMISSION_PROMPTED, false) } catch (_: Exception) { false }
 
@@ -283,9 +233,6 @@ class MainActivity : ComponentActivity() {
 
     private fun handleNotificationDeepLink(intent: Intent) {
         val action = intent.action ?: ""
-        // Background FCM taps deliver the server data payload directly as
-        // extras (key "type"); notifications posted locally by
-        // MyFirebaseMessagingService use "notif_type".
         val notifType = intent.getStringExtra("notif_type")
             ?: intent.getStringExtra("type") ?: ""
         try {
@@ -333,9 +280,6 @@ class MainActivity : ComponentActivity() {
         val orderId = uri.getQueryParameter("orderId")
             ?: uri.getQueryParameter("order_id")
             ?: uri.getQueryParameter("token") ?: ""
-        // The activity is exported and the custom scheme cannot be verified, so
-        // an attacker can inject any order id. Only capture the order this app
-        // actually created and persisted.
         val pendingOrderId = try {
             secureStorage.getString(com.example.core.security.StorageKeys.PENDING_PAYPAL_ORDER_ID)
         } catch (_: Exception) { null }
@@ -387,11 +331,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    // F-06: persisted last-consumed intent fingerprint. Survives process
-    // death (unlike setIntent), so a redelivered original intent after
-    // restore is recognized and skipped even if the savedInstanceState
-    // gate is bypassed (e.g. task relaunch paths).
-    @Suppress("DEPRECATION") // Bundle.get(String) fingerprinting: typed getters would miss non-String extras.
+    @Suppress("DEPRECATION")
     private fun intentFingerprint(intent: Intent): String {
         val sb = StringBuilder()
         sb.append(intent.action).append('|').append(intent.dataString).append('|')

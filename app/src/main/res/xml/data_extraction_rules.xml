@@ -1,12 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <!-- Nothing sensitive is extracted: no encrypted session store, no
-         databases, and no per-device UI prefs (search history, drafts,
-         theme/language) in either cloud backup or device transfer.
-         Exclude-only sections: an <include> of an excluded path is a
-         FullBackupContent lint error, and allowBackup=false already
-         disables cloud backup; these excludes keep device transfer
-         equally empty-handed. -->
     <cloud-backup disableIfNoEncryptionCapabilities="true">
         <exclude domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
         <exclude domain="sharedpref" path="ghassanstore_secure_prefs.xml" />

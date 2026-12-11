@@ -43,15 +43,6 @@ fun GsCard(
         content = content
     )
 }
-// GsButton/GsOutlinedButton deleted: grep-zero callers (PrimaryButton/
-// SecondaryButton in Buttons.kt are the live design-system buttons).
-/**
- * Shared text-field colour scheme, extracted from GsTextField so raw
- * OutlinedTextField usages (AddProductScreen, ContentManagementScreen) match the
- * rest of the design system instead of falling back to the Material defaults.
- * Referenced at 5 call sites but previously never declared, which broke the
- * build.
- */
 @Composable
 fun gsTextFieldColors(isError: Boolean = false): TextFieldColors =
     OutlinedTextFieldDefaults.colors(
@@ -88,16 +79,10 @@ fun GsTextField(
     errorText: String? = null,
     singleLine: Boolean = true,
     isPassword: Boolean = false,
-    // The field used to hard-code height(56.dp), which silently clamped every
-    // caller that asked for a taller box: the multi-line product description
-    // rendered as a single 56 dp line. Callers now express the minimum
-    // height they need and the field grows.
     minHeight: androidx.compose.ui.unit.Dp = 56.dp,
     maxLines: Int = 1,
     keyboardOptions: androidx.compose.foundation.text.KeyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default
 ) {
-    // Scroll the focused field above the keyboard (WhatsApp-style): without
-    // bringIntoView, imePadding alone leaves the field hidden under the IME.
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     OutlinedTextField(
@@ -110,8 +95,6 @@ fun GsTextField(
         placeholder = placeholder?.let { { Text(text = it, color = LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.6f)) } },
         leadingIcon = leadingIcon?.let { { Icon(imageVector = it, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted) } },
         trailingIcon = trailingIcon?.let { {
-            // 48dp touch target when tappable (was a raw fillMaxSize icon
-            // with a clickable modifier — no minimumTargetSize).
             if (trailingIconOnClick != null) {
                 IconButton(onClick = { trailingIconOnClick.invoke() }, modifier = Modifier.size(48.dp)) {
                     Icon(imageVector = it, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted)
@@ -122,8 +105,6 @@ fun GsTextField(
         } },
         isError = isError,
         singleLine = singleLine,
-        // The error message was accepted as a parameter but never rendered,
-        // so every caller that passed one showed a red border and nothing else.
         supportingText = errorText?.let { { Text(text = it, fontSize = 12.sp) } },
         maxLines = if (singleLine) 1 else maxLines,
         visualTransformation = if (isPassword) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
@@ -132,7 +113,6 @@ fun GsTextField(
         shape = RoundedCornerShape(AppRadius.md)
     )
 }
-// GsChip deleted: grep-zero callers (SelectableChip in Buttons.kt is live).
 @Composable
 fun GsDivider(
     modifier: Modifier = Modifier,
@@ -182,6 +162,3 @@ fun GsIconButton(
         }
     }
 }
-// MaterialComponents GsBottomSheet deleted: duplicate of the Layouts.kt
-// GsBottomSheet (also deleted — grep-zero callers for both; screens use
-// ModalBottomSheet directly).

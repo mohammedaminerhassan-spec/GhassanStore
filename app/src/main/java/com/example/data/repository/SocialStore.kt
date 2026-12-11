@@ -18,10 +18,6 @@ class SocialStore(
     private val media: MediaStore,
     private val engagement: EngagementRepository
 ) {
-    // G-16: like/follow network ops run through single-consumer actors so
-    // rapid toggles cannot overtake each other; rollbacks are epoch-guarded
-    // (account at enqueue time must still be current) and state-guarded
-    // (only revert when local state is still this op's optimistic value).
     private data class LikeOp(
         val reelId: String,
         val desiredLiked: Boolean,
@@ -36,7 +32,6 @@ class SocialStore(
     )
     private val likeOps = Channel<LikeOp>(Channel.UNLIMITED)
     private val followOps = Channel<FollowOp>(Channel.UNLIMITED)
-    // G-17: at most one delayed retry per reel.
     private val commentRetryInFlight: MutableSet<String> =
         java.util.Collections.synchronizedSet(mutableSetOf())
 
@@ -65,7 +60,6 @@ class SocialStore(
         if (resp?.isSuccessful == true && serverCount != null) {
             shopDao.updateReelLikes(op.reelId, serverCount)
         } else {
-            // Roll back only if local state is still this op's optimistic value.
             val stillOptimistic = engagement.likedReelIds.value.contains(op.reelId) == op.desiredLiked
             if (stillOptimistic) {
                 engagement.setLikedReel(op.reelId, op.wasLiked)
@@ -80,7 +74,6 @@ class SocialStore(
             shopDao.getFollowingIds(op.myId).first().contains(op.targetId)
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
           catch (_: Exception) { !op.follow }
-        // Local optimistic state (Room row backs the following-ids flow).
         if (op.follow) {
             shopDao.insertFollower(
                 com.example.data.database.FollowerEntity(
@@ -149,7 +142,6 @@ class SocialStore(
                         )
                     )
                 } else {
-                    // M-07: server edits propagate to existing rows.
                     shopDao.insertComment(existing.copy(
                         merchantName = dto.merchantName.takeIf { it.isNotBlank() } ?: existing.merchantName,
                         merchantAvatar = MediaUtils.resolveMediaUrl(dto.merchantAvatar.takeIf { it.isNotBlank() } ?: existing.merchantAvatar),
@@ -159,10 +151,6 @@ class SocialStore(
                     ))
                 }
             }
-            // G-18: reconcile server-side deletions for OTHER users' comments.
-            // Only when the page is trustworthy: every dto has a real
-            // timestamp (a zero-ts page would otherwise delete all history),
-            // or the page is confirmed empty (authoritative for this reel).
             val myIdNow = session.currentUserValue()?.id
             if (myIdNow != null) {
                 val localRows = try { shopDao.getCommentsForReel(reelId).first() } catch (_: Exception) { emptyList() }
@@ -214,8 +202,6 @@ class SocialStore(
             if (pending.merchantId != myId) continue
             if (now - pending.timestamp > 24L * 60L * 60L * 1000L) continue
             try {
-                // M-07: a still-local image gets uploaded now; if that fails
-                // the row stays pending (never POST a local path as image_url).
                 var imageUrl = pending.imageUrl
                 if (imageUrl.isNotBlank() && !isRemoteOrServerPath(imageUrl)) {
                     val uploaded = media.uploadToCdn(imageUrl, kind = "comment")
@@ -252,15 +238,12 @@ class SocialStore(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Keep the pending row for the next sync.
             }
         }
     }
     private fun isRemoteOrServerPath(u: String): Boolean =
         u.startsWith("http://") || u.startsWith("https://") ||
             u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
-
-    /** G-17: durable comment flush entry point for SyncWorker. */
     suspend fun flushAllPendingComments(ownerId: String) {
         if (ownerId.isBlank()) return
         val since = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
@@ -270,8 +253,6 @@ class SocialStore(
             try { syncCommentsFromServer(reelId) } catch (_: Exception) {}
         }
     }
-
-    /** M-07: durable pending-delete flush entry point for SyncWorker. */
     suspend fun flushPendingDeletes(ownerId: String) {
         if (ownerId.isBlank()) return
         val pending = try { shopDao.getPendingDeletesForMerchant(ownerId, limit = 100) }
@@ -316,8 +297,6 @@ class SocialStore(
             merchantName = user?.name ?: "زائر مغربي",
             merchantAvatar = user?.avatarUri ?: "",
             commentText = commentText,
-            // M-07: on upload failure keep the LOCAL path; the retry uploads
-            // it before posting instead of silently dropping the photo.
             imageUrl = if (imageUploadFailed) imageUri?.toString().orEmpty() else uploadedImageUrl
         )
         shopDao.insertComment(comment)
@@ -384,8 +363,6 @@ class SocialStore(
             try { shopDao.deletePendingDelete("$reelId/$commentId") } catch (_: Exception) {}
             return true
         }
-        // M-07: durable pending delete — SyncWorker retries via
-        // flushPendingDeletes; the local row stays until the server confirms.
         try {
             shopDao.insertPendingDelete(
                 com.example.data.database.PendingDeleteEntity(
@@ -418,10 +395,6 @@ class SocialStore(
     fun isReelLiked(reelId: String): Boolean = engagement.likedReelIds.value.contains(reelId)
     fun getLikedReelIds(): Flow<Set<String>> = engagement.likedReelIds
     fun getReelReactions(): Flow<Map<String, String>> = engagement.reelReactions
-    /**
-     * Reactions are LOCAL-ONLY by design today: `AiApiService` exposes no
-     * reaction endpoint, so this intentionally does not sync across devices.
-     */
     suspend fun setReelReaction(reelId: String, reaction: String?) {
         engagement.setReaction(reelId, reaction)
     }

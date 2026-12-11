@@ -1,5 +1,5 @@
 #include "AsyncWorker.h"
-#include "Config.h"  // strictEnvInt for drain seconds
+#include "Config.h"
 #include <drogon/drogon.h>
 #include <chrono>
 #include <cstdlib>
@@ -31,8 +31,6 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
                 try {
                     task();
                 } catch (const std::exception& e) {
-                    // Sampled failure logging: a systematically failing task
-                    // must not flood the log (and stall workers on I/O).
                     const auto n = s->taskFailures.fetch_add(1, std::memory_order_relaxed) + 1;
                     if (n == 1 || n % 1000 == 0)
                         LOG_ERROR << "AsyncWorker task failed (#" << n << "): " << e.what();
@@ -46,8 +44,6 @@ void AsyncWorker::start(std::size_t nThreads, std::size_t capacity) {
         });
     }
     } catch (...) {
-        // Roll back a partially-started pool instead of leaving
-        // running=true with a subset of workers.
         s->running.store(false, std::memory_order_release);
         s->cv.notify_all();
         for (auto& t : workers_) {
@@ -78,11 +74,6 @@ void AsyncWorker::stop(std::chrono::steady_clock::time_point deadline) {
     }
     const bool activeStuck = state_->active.load(std::memory_order_acquire) > 0;
     if (activeStuck) {
-        // H-9: never detach normally. A detached thread keeps running user
-        // code (DB transactions, HTTP callbacks) against a process that is
-        // tearing down its pools/connections. Join to the deadline (done
-        // above); past it, log and _Exit: shutdown is terminal anyway, and
-        // an immediate exit is safer than detached threads racing statics.
         dropped_.fetch_add(remaining.size(), std::memory_order_relaxed);
         LOG_ERROR << "AsyncWorker shutdown: " << state_->active.load()
                   << " active task(s) exceeded drain deadline, dropping "
@@ -118,12 +109,9 @@ bool AsyncWorker::pushLocked(std::function<void()> task) {
 bool AsyncWorker::enqueue(std::function<void()> task) {
     if (!task) return false;
     if (!state_) return false;
-    // NOTE: do NOT read state_->q.size() here without the lock — that was a TOCTOU race.
-    // All capacity enforcement is done atomically inside pushLocked() under the mutex.
     std::lock_guard<std::mutex> lk(state_->mtx);
     const bool accepted = pushLocked(std::move(task));
     if (!accepted) {
-        // Sampled: a per-task WARN here floods logs exactly during saturation.
         static std::atomic<unsigned long long> rejects{0};
         if ((rejects.fetch_add(1, std::memory_order_relaxed) % 1000) == 0) {
             LOG_WARN << "AsyncWorker saturated: rejecting task instead of silently dropping queued work";

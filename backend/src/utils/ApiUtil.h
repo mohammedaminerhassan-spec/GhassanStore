@@ -26,11 +26,6 @@ inline drogon::HttpResponsePtr errorResponse(drogon::HttpStatusCode code, const 
     r->setStatusCode(code);
     return r;
 }
-// H-2 handler-entry pattern (controller owners): acquire the Governor
-// ticket FIRST (RequestOffload tryAdmit), then requestBodyTooLarge(req)
-// Content-Length pre-check, then bearerUid(req), then JsonIn::parseBody
-// (which itself enforces the <=1MB gate). bearerUid must never precede the
-// ticket: token floods would otherwise burn HMAC on the reactor unenforced.
 inline bool requestBodyTooLarge(const drogon::HttpRequestPtr& req, std::size_t limit = 1024 * 1024) {
     if (!req) return false;
     const std::string& cl = req->getHeader("Content-Length");
@@ -46,7 +41,6 @@ inline bool requestBodyTooLarge(const drogon::HttpRequestPtr& req, std::size_t l
 inline std::string bearerUid(const drogon::HttpRequestPtr& req) {
     if (!g_jwt || !req) return {};
     const std::string auth = req->getHeader("Authorization");
-    // RFC 7235: the auth scheme is case-insensitive ("Bearer"/"bearer"/...).
     if (auth.size() < 8 || auth[6] != ' ') return {};
     for (size_t i = 0; i < 6; ++i) {
         const char c = auth[i];
@@ -54,8 +48,6 @@ inline std::string bearerUid(const drogon::HttpRequestPtr& req) {
         if (c != want && !(c >= 'A' && c <= 'Z' && static_cast<char>(c - 'A' + 'a') == want))
             return {};
     }
-    // String-view token: avoids the auth.substr(7) copy; the view stays
-    // valid because `auth` outlives the verify call.
     const std::string_view token(auth.data() + 7, auth.size() - 7);
     if (token.empty() || token.size() > 8192) return {};
     return g_jwt->verifyAccessTokenWithExp(token).userId;
@@ -70,9 +62,6 @@ inline std::string escapeLike(const std::string& s) {
     return o;
 }
 inline long long parseCents(const std::string& v) {
-    // Currency amounts must be a plain decimal representation. std::stoll
-    // accepts a numeric prefix (for example "49junk"), so validate every
-    // character before converting and guard the multiplication against overflow.
     if (v.empty() || v.size() > 32) return -1;
     const size_t dot = v.find('.');
     if (dot != std::string::npos && v.find('.', dot + 1) != std::string::npos) return -1;
@@ -121,10 +110,6 @@ inline std::string normalizePhone(const std::string& in) {
     else if (d.rfind("212", 0) == 0 && d.size() > 9) d = "+" + d;
     else if (d.size() == 10 && d[0] == '0') d = "+212" + d.substr(1);
     else if (d.size() == 9 && (d[0] == '6' || d[0] == '7')) d = "+212" + d;
-    // Canonical identities only: optional leading '+', then 7-15 digits.
-    // Anything else (letters, malformed prefixes) yields empty instead of a
-    // non-canonical identity that would silently duplicate accounts.
-    // Callers that need the raw input fall back to it explicitly.
     const std::string digits = (!d.empty() && d[0] == '+') ? d.substr(1) : d;
     if (digits.size() < 7 || digits.size() > 15) return {};
     for (char c : digits) {

@@ -10,8 +10,6 @@ val localProps = Properties().apply {
 }
 plugins {
   alias(libs.plugins.android.application)
-  // AGP 9 provides built-in Kotlin compilation; applying org.jetbrains.kotlin.android
-  // as well registers a duplicate 'kotlin' extension and fails configuration.
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.hilt)
@@ -21,7 +19,6 @@ plugins {
   alias(libs.plugins.firebase.crashlytics)
 }
 ksp {
-    // Keep Room schema snapshots available for future migration review and tests.
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 android {
@@ -33,11 +30,6 @@ android {
         gradle.startParameter.taskNames.any {
             it.contains("Bundle", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
         }
-    // Release builds ship the universal APK PLUS per-ABI splits
-    // (arm64-v8a for modern phones, armeabi-v7a for older ones) so each
-    // device can install the smallest matching artifact; x86_64 is
-    // debug-only (emulators) and its native libs are stripped from
-    // release packing below.
     val useAbiSplits = !isBundleBuild()
     val versionProps = Properties().apply {
         val versionPropsFile = rootProject.file("version.properties")
@@ -64,7 +56,6 @@ android {
         buildConfigField("String", "CERT_PINS", "\"$certPins\"")
     }
     androidResources {
-        // Strip unused translations bundled by Play Services / AndroidX / Material.
         localeFilters += listOf("en", "ar", "fr")
     }
     signingConfigs {
@@ -75,8 +66,6 @@ android {
             val allowRepoFallback =
                 project.findProperty("ALLOW_REPO_KEYSTORE")?.toString()?.toBoolean() == true
             val fallbackFile = file("${rootDir}/my-upload-key.jks")
-            // Resolve permissively here (this block runs for debug builds too);
-            // the release-task guard below refuses the repo fallback.
             val resolvedFile = if (!customPath.isNullOrBlank() && file(customPath).exists()) {
                 file(customPath)
             } else {
@@ -86,7 +75,6 @@ android {
                 fallbackFile
             }
             storeFile = resolvedFile
-            // Never read signing passwords from the committed gradle.properties.
             storePassword = System.getenv("STORE_PASSWORD")
                 ?: localProps.getProperty("STORE_PASSWORD", "")
             keyAlias = System.getenv("KEY_ALIAS")
@@ -180,21 +168,12 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
-            // Mockito/Byte Buddy appends instrumentation classes to the bootstrap
-            // class path in test workers. Disable CDS in test JVMs rather than
-            // emitting a startup warning about a feature that cannot be used.
             all {
                 it.jvmArgs("-Xshare:off")
-                // Print the full stack trace of a failing test in the log;
-                // the default summary only shows the exception class and line.
                 it.testLogging {
                     events("failed")
                     exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
                 }
-                // Robolectric builds its runtime path from the user home; a
-                // space in the Windows profile ("Ghassan PC") becomes "%20"
-                // and the jar is never found. local.properties points at a
-                // space-free copy (machine-specific, not committed).
                 val robolectricDeps = localProps.getProperty("robolectric.dependency.dir")
                 if (!robolectricDeps.isNullOrBlank()) {
                     it.systemProperty("robolectric.dependency.dir", robolectricDeps)
@@ -220,9 +199,6 @@ secrets {
   ignoreList.add("GOOGLE_CLIENT_ID")
 }
 tasks.configureEach {
-    // Any task that produces/installs a release artifact, not just the two
-    // canonical ones: `assemble`, `packageRelease`, IDE builds etc. must not
-    // bypass the demo/keystore/URL checks.
     val releaseTask = name.contains("Release", ignoreCase = true) &&
         (name.startsWith("assemble") || name.startsWith("bundle") ||
             name.startsWith("package") || name.startsWith("install"))
@@ -263,7 +239,6 @@ tasks.configureEach {
             check(!keyPass.isNullOrBlank()) {
                 "KEY_PASSWORD must be set for release builds (env or local.properties)"
             }
-            // Exactly the same value the release build type compiles in.
             val baseUrl = System.getenv("RELEASE_BASE_URL")
                 ?: project.findProperty("RELEASE_BASE_URL")?.toString()
                 ?: "https://api.ghassanstore.ma/"
@@ -299,10 +274,6 @@ tasks.configureEach {
                 }
             }
             if (pins.isEmpty() && baseUrl.contains("ghassanstore.ma", ignoreCase = true)) {
-                // F-24: refuse rather than warn — a production release with
-                // empty CERT_PINS silently ships without certificate pinning.
-                // (This whole guard only runs for release tasks; debug builds
-                // are unaffected.)
                 throw GradleException(
                     "Refusing release build: CERT_PINS is empty for production base URL $baseUrl. " +
                         "Set CERT_PINS to comma-separated sha256/<base64 SPKI> pins."
@@ -335,8 +306,6 @@ dependencies {
   implementation(libs.converter.moshi)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  // Only referenced under BuildConfig.DEBUG (NetworkModule); release
-  // builds dead-strip the branch, so no variant source sets are needed.
   implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
@@ -360,8 +329,6 @@ dependencies {
   implementation(libs.media3.ui)
   implementation(libs.media3.transformer)
   implementation(libs.androidx.splashscreen)
-  // timber removed: SyncWorker call sites migrated to android.util.Log
-  // (data-shard coordination); no other Timber usages existed.
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
@@ -386,15 +353,7 @@ dependencies {
   "ksp"(libs.androidx.hilt.compiler)
   implementation(libs.androidx.security.crypto)
   debugImplementation(libs.leakcanary)
-  // profileinstaller removed (was shipping baseline profiles for a
-  // dependency nothing referenced; revisit only with a measured install win).
 }
-// Hilt creates a separate hiltAnnotationProcessor<Variant> configuration
-// that inherits both KAPT and KSP dependencies so SPI processors can inspect
-// them. Moshi ships its old JSR-269 processor inside the same artifact as its
-// KSP processor; exclude it from Hilt's processor configuration only. The
-// regular KSP configuration remains unchanged, so Moshi adapters are still
-// generated normally by KSP.
 configurations.configureEach {
   if (name.startsWith("hiltAnnotationProcessor")) {
     exclude(mapOf("group" to "com.squareup.moshi", "module" to "moshi-kotlin-codegen"))
@@ -409,10 +368,6 @@ tasks.withType<JavaCompile>().configureEach {
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
   compilerOptions {
     jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    // Kotlin 2.2 warns 300+ times that an annotation on a constructor
-    // parameter will also apply to the property in a future release. Adopting
-    // that behaviour explicitly silences it without moving @Json/@Inject/@Named
-    // to a single use-site target (which would break Moshi codegen or Dagger).
     freeCompilerArgs.add("-Xannotation-default-target=param-property")
   }
 }

@@ -9,8 +9,6 @@
 #include "Presign.h"
 namespace utils {
 enum class AssetKind { Product, Reel, Private, Comment, Avatar, Chat };
-// The object store is a third kind of storage: the bytes live in an S3
-// compatible bucket and the backend only keeps the coordinates.
 enum class StorageKind { Local, Object };
 class MediaCleanup {
 public:
@@ -23,25 +21,15 @@ public:
     static const char* assetKindName(AssetKind k);
     static const char* storageKindName(StorageKind k);
     static std::string localRelativePath(const std::string& url);
-    // True when the URL points at the private media route (chat attachments).
     static bool isPrivateMediaUrl(const std::string& url);
-    // For a private media URL: the caller must own the registered asset.
-    // Public/empty URLs always pass.
     static bool ownsPrivateMedia(const drogon::orm::DbClientPtr& db,
                                  const std::string& ownerId,
                                  const std::string& url);
     static bool deleteLocalFile(const std::string& urlOrPath);
     static long long fileSizeOf(const std::string& url);
-    // The object key of a URL that belongs to the configured object store.
-    // Empty for every other URL.
     static std::string objectKeyOf(const std::string& url);
     static bool isAllowedMediaUrl(const std::string& u, bool allowEmpty);
-    // Public media fields must not point at private/temp routes or paths that
-    // escape their upload directory through dot-segments/percent-encoding.
     static bool isAllowedPublicMediaUrl(const std::string& u, bool allowEmpty);
-    // Same checks, but also accepts a relative /uploads/products/... path.
-    // Those URLs are served by nginx and are the normal result of a local
-    // upload when no CDN_BASE_URL is configured.
     static bool isAllowedPublicMediaReference(const std::string& u, bool allowEmpty);
     static bool isSafePublicMediaPath(const std::string& u);
     static bool validateFileSignature(const std::string& path, const std::string& ext, long long fileSize);
@@ -56,18 +44,6 @@ public:
                                const std::string& remotePublicId,
                                long long byteSize,
                                const std::string& mimeType);
-    // Runs a statement that is allowed to fail without breaking the
-    // surrounding transaction.
-    //
-    // In PostgreSQL a failed statement aborts the whole transaction, so the
-    // error cannot simply be swallowed: the transaction stays unusable and
-    // the COMMIT rolls everything back. The statement therefore runs inside
-    // a SAVEPOINT that is rolled back when it fails, and the transaction
-    // stays usable.
-    //
-    // This is what made a product disappear: one duplicate media URL made
-    // the ON CONFLICT DO UPDATE fail, the aborted transaction silently
-    // rolled the product back and the API still answered "created".
     template <typename Exec, typename... Args>
     static bool runOptional(const Exec& exec, const char* sql, Args&&... args) {
         bool savepoint = false;
@@ -79,9 +55,6 @@ public:
             exec->execSqlSync(sql, args...);
         } catch (const std::exception& e) {
             LOG_WARN << "media_assets bookkeeping skipped: " << e.what();
-            // Always attempt the rollback: when SAVEPOINT creation itself
-            // failed the flag is false, but a rollback attempt is harmless
-            // (guarded) and is the only recovery if the savepoint exists.
             try { exec->execSqlSync("ROLLBACK TO SAVEPOINT media_assets_optional"); } catch (...) {}
             return false;
         }
@@ -90,7 +63,6 @@ public:
         }
         return true;
     }
-    // Same as runOptional(), but keeps the result of the statement.
     template <typename Exec, typename Result, typename... Args>
     static bool runOptionalInto(const Exec& exec, Result& out, const char* sql, Args&&... args) {
         bool savepoint = false;
@@ -110,15 +82,6 @@ public:
         }
         return true;
     }
-    // Batched attach (the former per-URL attachUrl() was removed: zero
-    // callers, and its two-statements-per-URL shape held transactions open).
-    //
-    // attachUrl() issues two statements per media URL. A product with twelve
-    // images therefore performed up to thirty round-trips to PostgreSQL while
-    // holding a transaction (and therefore a pooled connection) open. This
-    // version performs the same work in exactly two statements, whatever the
-    // number of URLs, by passing the whole batch as one JSONB array and
-    // expanding it with jsonb_to_recordset().
     template <typename Exec>
     static void attachUrls(const Exec& exec,
                            AssetKind kind,
@@ -130,26 +93,9 @@ public:
         if (refTable.empty() || refId.empty() || refId.size() > 128 || refTable.size() > 64) return;
         if (ownerId.empty() || ownerId.size() > 128) return;
         if (urls.empty()) return;
-
-        // Build one JSONB array describing every asset of this batch.
-        //
-        // The same URL can appear more than once in one batch: a product
-        // that uses the same picture as its logo and as its first image
-        // sends it twice. Both entries map to the same
-        // (storage_kind, local_path, remote_public_id, ref_table, ref_id,
-        // object_key) key, and "ON CONFLICT DO UPDATE" refuses to touch the
-        // same row twice in one statement:
-        //
-        //   ERROR: ON CONFLICT DO UPDATE command cannot affect row a
-        //   second time
-        //
-        // So the batch is deduplicated on that key first.
         std::string batch;
         batch.reserve(urls.size() * 160 + 2);
         batch.push_back('[');
-        // appendEscaped() already surrounds the value with quotes; adding
-        // our own produced ""local"" and poisoned every bookkeeping batch
-        // (invalid jsonb -> aborted transaction -> lost product/reel).
         const auto quoted = [](const std::string& s) {
             std::string o;
             o.reserve(s.size() + 2);
@@ -167,9 +113,7 @@ public:
             const std::string storage = storageKindName(
                 localHit ? StorageKind::Local : StorageKind::Object);
             const std::string key = storage + "\x1f" + local + "\x1f" + "" + "\x1f" + objectKey;
-            if (!seenKeys.insert(key).second) continue;  // already in this batch
-            // M-11: object-store URLs never stat (size stays 0 = unknown,
-            // COALESCE in SQL keeps any existing size); only local files stat.
+            if (!seenKeys.insert(key).second) continue;
             const long long size = localHit ? fileSizeOf(url) : 0;
             const std::string mime = mimeForExtension(extensionOf(url));
             if (!first) batch.push_back(',');
@@ -191,25 +135,9 @@ public:
             batch += "}";
         }
         batch.push_back(']');
-        if (first) return;  // nothing usable in the batch
+        if (first) return;
 
         const std::string kindName = assetKindName(kind);
-        // The two bookkeeping statements below are optional: the media
-        // itself is already stored and the product row is already written.
-        //
-        // They run under ONE savepoint (M-11; was one per statement via
-        // runOptional): both-or-nothing bookkeeping. A failed statement
-        // aborts the whole transaction in PostgreSQL, so swallowing the
-        // error left the transaction unusable: the COMMIT silently rolled
-        // the product back and the API still answered "created".
-        //
-        // 1) Bind an unreferenced upload (including a brand-new upload whose
-        //    deleted_at is NULL) to the product/reel that now owns its URL.
-        // 2) Register the assets that are still unknown.
-        //    Never adopt bytes that another caller owns: an attacker who
-        //    references a victim's unclaimed upload must not end up with a
-        //    row pointing at those bytes (which would let them trigger the
-        //    purge later).
         bool sp = false;
         try { exec->execSqlSync("SAVEPOINT media_attach"); sp = true; } catch (...) {}
         try {

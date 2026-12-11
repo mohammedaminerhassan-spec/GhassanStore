@@ -15,11 +15,9 @@ constexpr int kPbkdf2MaxIterations = 2000000;
 constexpr std::size_t kSaltSize = 16;
 constexpr std::size_t kKeySize = 32;
 constexpr std::size_t kMaxPasswordBytes = 256;
-
-// Argon2id parameters (OWASP recommended for 2024)
-constexpr uint32_t kArgon2TimeCost = 1;           // 1 iteration
-constexpr uint32_t kArgon2MemoryCost = 19456;     // 19 MiB
-constexpr uint32_t kArgon2Parallelism = 1;        // 1 thread
+constexpr uint32_t kArgon2TimeCost = 1;
+constexpr uint32_t kArgon2MemoryCost = 19456;
+constexpr uint32_t kArgon2Parallelism = 1;
 constexpr std::size_t kArgon2SaltSize = 16;
 constexpr std::size_t kArgon2HashSize = 32;
 
@@ -75,11 +73,6 @@ bool parseStrictUint(const std::string& s, uint32_t& out) {
     out = static_cast<uint32_t>(v);
     return true;
 }
-
-// Exact parse of ARGON2ID$v=19$m=<uint>,t=<uint>,p=<uint>$<base64(salt+hash)>.
-// Substring searches ("m=19456" inside "m=194560") accepted malformed params,
-// and verification must use the STORED params so a future cost upgrade does
-// not invalidate existing hashes (needsRehash then migrates them).
 bool argon2idDecode(const std::string& stored, std::string& salt, std::string& hash, Argon2Params& params) {
     if (stored.rfind("ARGON2ID$", 0) != 0) return false;
     const std::string rest = stored.substr(9);
@@ -108,10 +101,6 @@ bool argon2idDecode(const std::string& stored, std::string& salt, std::string& h
         if (comma == std::string::npos) break;
         start = comma + 1;
     }
-    // Sanity bounds: a crafted stored hash must not turn verify() into a
-    // memory/CPU bomb (m is KiB per lane). Caps for VERIFY (stored params):
-    // m <= 262144 KiB (256 MiB) and total work m*t <= 524288 KiB-passes, so a
-    // tampered row cannot force multi-GB/CPU-heavy derivations at login.
     if (params.m < 1024 || params.m > 262144) return false;
     if (params.t < 1 || params.t > 10) return false;
     if (params.p < 1 || params.p > 16) return false;
@@ -122,7 +111,7 @@ bool argon2idDecode(const std::string& stored, std::string& salt, std::string& h
     hash = decoded.substr(kArgon2SaltSize, kArgon2HashSize);
     return true;
 }
-} // namespace
+}
 
 int PasswordService::configuredIterations() {
     static const int iters = [] {
@@ -138,9 +127,6 @@ int PasswordService::configuredIterations() {
 }
 
 std::string PasswordService::dummyHash() {
-    // Same KDF and cost as real hashes, otherwise the "no such account" path is
-    // measurably faster than a wrong password and becomes a user-enumeration
-    // oracle.
 #ifdef HAVE_ARGON2
     static const std::string kDummy = [] {
         std::string payload(kArgon2SaltSize + kArgon2HashSize, '\0');
@@ -179,8 +165,6 @@ bool PasswordService::hashPbkdf2(const std::string& password, std::string& outHa
 bool PasswordService::verifyPbkdf2(const std::string& password, const std::string& storedHash) {
     if (password.empty() || password.size() > kMaxPasswordBytes) return false;
     if (storedHash.empty() || storedHash.size() > 256) return false;
-    
-    // Check if it's Argon2id
     if (storedHash.rfind("ARGON2ID$", 0) == 0) {
 #ifdef HAVE_ARGON2
         std::string salt, hash;
@@ -196,11 +180,9 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
         OPENSSL_cleanse(computedHash.data(), computedHash.size());
         return ok;
 #else
-        return false; // Argon2 not available
+        return false;
 #endif
     }
-    
-    // PBKDF2 verification (backward compatibility)
     int iterations = kPbkdf2Iterations;
     std::string b64;
     if (storedHash.rfind("PBKDF2$", 0) == 0) {
@@ -209,9 +191,6 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
         if (dollarPos != std::string::npos) {
             uint32_t parsed = 0;
             if (!parseStrictUint(rest.substr(0, dollarPos), parsed)) return false;
-            // Reject out-of-range STORED iterations; never clamp. Clamping a
-            // tampered row (e.g. 1 or 999999999) to a valid count would both
-            // accept a weakened hash and turn verify into a CPU bomb.
             if (parsed < static_cast<uint32_t>(kPbkdf2MinIterations) ||
                 parsed > static_cast<uint32_t>(kPbkdf2MaxIterations)) return false;
             iterations = static_cast<int>(parsed);
@@ -240,15 +219,12 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
 }
 
 bool PasswordService::needsRehash(const std::string& storedHash) {
-    // Argon2id hashes need a rehash only when their stored params differ
-    // from the current creation params (exact parse; malformed = rehash).
     if (storedHash.rfind("ARGON2ID$", 0) == 0) {
         std::string salt, hash;
         Argon2Params params;
         if (!argon2idDecode(storedHash, salt, hash, params)) return true;
         return params.m != kArgon2MemoryCost || params.t != kArgon2TimeCost || params.p != kArgon2Parallelism;
     }
-    // PBKDF2 needs rehash if iterations < configured
     if (storedHash.rfind("PBKDF2$", 0) != 0) return true;
     const std::string rest = storedHash.substr(7);
     const auto dollarPos = rest.find('$');
@@ -257,8 +233,6 @@ bool PasswordService::needsRehash(const std::string& storedHash) {
     if (!parseStrictUint(rest.substr(0, dollarPos), stored)) return true;
     return static_cast<long long>(stored) < configuredIterations();
 }
-
-// New function: hash with Argon2id (preferred for new passwords)
 bool PasswordService::hashArgon2id(const std::string& password, std::string& outHash) {
     if (password.empty() || password.size() > kMaxPasswordBytes) return false;
 #ifdef HAVE_ARGON2
@@ -275,20 +249,13 @@ bool PasswordService::hashArgon2id(const std::string& password, std::string& out
     OPENSSL_cleanse(hash.data(), hash.size());
     return true;
 #else
-    // Fallback to PBKDF2 if Argon2 not available
     return hashPbkdf2(password, outHash);
 #endif
 }
-
-// Overload: use Argon2id by default for new passwords
 bool PasswordService::hash(const std::string& password, std::string& outHash) {
     return hashArgon2id(password, outHash);
 }
-
-// Unified verify function - detects format and delegates appropriately
 bool PasswordService::verify(const std::string& password, const std::string& storedHash) {
-    // Hash creation caps passwords at kMaxPasswordBytes, so anything larger
-    // can never match; reject before the Argon2 branch hashes it (CPU DoS).
     if (password.empty() || password.size() > kMaxPasswordBytes) return false;
     if (storedHash.rfind("ARGON2ID$", 0) == 0) {
 #ifdef HAVE_ARGON2
@@ -308,7 +275,6 @@ bool PasswordService::verify(const std::string& password, const std::string& sto
         return false;
 #endif
     }
-    // PBKDF2 verification (backward compatibility)
     return verifyPbkdf2(password, storedHash);
 }
-} // namespace services
+}

@@ -16,7 +16,7 @@ public:
         long long contentLength = -1;
         std::string body;
         std::string error;
-        std::string contentType;  // populated by head() from response headers
+        std::string contentType;
     };
 
     Response head(const std::string& url, long timeoutSec = 8L);
@@ -31,4 +31,4 @@ public:
                             long timeoutSec = 8L);
 };
 
-}  // namespace utils
+}

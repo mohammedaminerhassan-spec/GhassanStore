@@ -18,21 +18,14 @@ import kotlinx.coroutines.withContext
 import java.io.File
 class VoiceRecorder(
     context: Context,
-    // M-18: hard cap enforced by the ticker (a forgotten press-and-hold
-    // recording otherwise runs until storage/disk guards stop it).
     private val maxDurationSeconds: Int = 120
 ) {
-    // M-18: never retain an Activity context for the recorder's lifetime
-    // (ChatScreen creates this in composition with the activity context).
     private val context: Context = context.applicationContext
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
     private var outputFile: File? = null
     private var tickerScope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var tickerJob: Job? = null
-    // M-18: release() cancels the scope; recreate lazily so a recorder
-    // instance reused after release() (or after stopTicker races) does
-    // not launch its ticker into a dead scope.
     private fun activeTickerScope(): kotlinx.coroutines.CoroutineScope {
         val job = tickerScope.coroutineContext[Job]
         if (job == null || job.isCancelled || !job.isActive) {
@@ -49,10 +42,7 @@ class VoiceRecorder(
                 delay(250)
                 val elapsedSec = ((System.currentTimeMillis() - startedAt) / 1000L).toInt()
                 _duration.value = elapsedSec
-                // Live amplitude (was declared but never written — the ticker
-                // only updated duration, so `amplitude` was permanently 0).
                 _amplitude.value = try { recorder?.maxAmplitude ?: 0 } catch (_: Exception) { 0 }
-                // M-18: enforce the cap here — the only periodic hook.
                 if (elapsedSec >= maxDurationSeconds) {
                     Log.w("VoiceRecorder", "max duration ${maxDurationSeconds}s reached, stopping")
                     stopRecording()
@@ -82,8 +72,6 @@ class VoiceRecorder(
         }
     }
     fun startRecording(): File? {
-        // M-18: stop any active recording first instead of overwriting
-        // `recorder` and leaking the previous MediaRecorder/native sink.
         if (_isRecording.value) {
             try { stopRecording()?.delete() } catch (_: Exception) {}
         }
@@ -108,7 +96,6 @@ class VoiceRecorder(
             outputFile
         } catch (e: Exception) {
             Log.e("VoiceRecorder", "Start recording failed: ${e.message}")
-            // M-17: separate tries — a throwing reset() must not skip release().
             try { recorder?.reset() } catch (_: Exception) {}
             try { recorder?.release() } catch (_: Exception) {}
             recorder = null
@@ -136,11 +123,6 @@ class VoiceRecorder(
     }
     fun stopRecording(): File? {
         stopTicker()
-        // M-17: stop() and release() each in their own try — stop() throws
-        // for a too-short recording, and the old combined try caught that
-        // only via the outer catch (release then ran, but a throwing
-        // release inside apply{stop();release()} could mask state). Now
-        // release always runs, independently.
         val rec = recorder
         recorder = null
         var stoppedOk = true
@@ -225,9 +207,6 @@ class VoiceRecorder(
         }
     }
     fun stopPlaying() {
-        // M-17: separate tries — stop() throws when the player is in an
-        // error/prepared state, which previously skipped release() and
-        // leaked the native player.
         val p = player
         player = null
         if (p != null) {
@@ -237,12 +216,9 @@ class VoiceRecorder(
         _isPlaying.value = false
     }
     fun release() {
-        // An abandoned recording would otherwise stay in cacheDir forever.
         try { stopRecording()?.delete() } catch (_: Exception) {}
         stopPlaying()
         stopTicker()
-        // Cancel the whole scope. M-18: activeTickerScope() recreates it
-        // lazily on the next startTicker(), so reuse after release() works.
         tickerScope.cancel()
     }
 }

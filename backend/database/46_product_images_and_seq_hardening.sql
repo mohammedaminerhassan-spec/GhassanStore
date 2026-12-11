@@ -1,13 +1,3 @@
--- 46: product images + conversation sequence hardening.
---
--- 1) products.images_uris_json used to be backfilled ONCE by migration 18.
---    Any product inserted/updated afterwards kept an empty JSON array, so the
---    JSON-based feed returned products with no images. Keep both columns in
---    sync on every write and repair existing rows.
--- 2) conversations.last_seq was recalculated by a BEFORE DELETE trigger, so
---    the row being deleted was still counted and last_seq stayed too high.
---    Recalculate in an AFTER DELETE trigger instead.
-
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -48,8 +38,6 @@ UPDATE products p
    ), '[]'::jsonb)
  WHERE COALESCE(p.images_uris, '') <> ''
    AND COALESCE(p.images_uris_json, '[]'::jsonb) = '[]'::jsonb;
-
--- Sequence validation on writes (kept separate from the delete path).
 CREATE OR REPLACE FUNCTION conversations_last_seq_validate() RETURNS trigger AS $$
 BEGIN
     IF NEW.conversation_seq IS NULL OR NEW.conversation_seq <= 0 THEN

@@ -20,10 +20,6 @@ class PayPalRepositoryImpl @Inject constructor(
             )
             if (response.isSuccessful) {
                 val body = response.body()
-                // Validate the deep-link payload before ShopPayPalController
-                // persists it as pending: a blank approval_url would open
-                // an empty browser intent, and a blank order_id would make
-                // the deep-link guard compare against "" forever.
                 when {
                     body == null -> Result.Error(AppError.Unknown())
                     body.approvalUrl.isBlank() -> Result.Error(AppError.Unknown())
@@ -46,8 +42,6 @@ class PayPalRepositoryImpl @Inject constructor(
             )
             if (response.isSuccessful) {
                 val body = response.body()
-                // A 200 does not mean the payment completed: the backend
-                // answers success=false when PayPal did not report COMPLETED.
                 if (body == null) Result.Error(AppError.Unknown())
                 else if (!body.success) Result.Error(AppError.Network.ServerError(402, null))
                 else Result.Success(body)

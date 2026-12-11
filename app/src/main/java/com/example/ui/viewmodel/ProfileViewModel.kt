@@ -25,8 +25,6 @@ import com.example.ui.state.userErrorString
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
     application: Application,
-    // MerchantRepositoryInterface deleted by F: profile ops go through the
-    // concrete ShopRepository delegations (MerchantStore/AuthStore).
     private val shopRepository: ShopRepository,
     private val secureStorage: SecureStorage,
     private val aiApiService: com.example.data.ai.remote.AiApiService,
@@ -59,16 +57,10 @@ class ProfileViewModel @Inject constructor(
     val isProfileLoading: StateFlow<Boolean> = _isProfileLoading.asStateFlow()
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-    // Premium single writer: ONLY the server subscription status fetched in
-    // loadCurrentProfile writes _isPremium/_subscriptionPlan. (Two writers
-    // raced before: a currentUser collector copying the session entity's
-    // hasSubscription, and checkPremiumStatus inside loadCurrentProfile.)
     private val _isPremium = MutableStateFlow(false)
     val isPremium: StateFlow<Boolean> = _isPremium.asStateFlow()
     private val _subscriptionPlan = MutableStateFlow("")
     val subscriptionPlan: StateFlow<String> = _subscriptionPlan.asStateFlow()
-    // Per-operation loading flags (load vs update vs conversation creation
-    // used to share _isLoading and stomp each other's spinners).
     private val _isUpdatingProfile = MutableStateFlow(false)
     val isUpdatingProfile: StateFlow<Boolean> = _isUpdatingProfile.asStateFlow()
     private val _isCreatingConversation = MutableStateFlow(false)
@@ -88,8 +80,6 @@ class ProfileViewModel @Inject constructor(
                     _error.value = userErrorString(null as com.example.core.domain.AppError?)
                 }
                 try {
-                    // Sole premium writer (server status only; the old
-                    // checkPremiumStatus write raced this block).
                     val status = payPalRepository.getSubscriptionStatus()
                     if (status is Result.Success) {
                         _isPremium.value = status.data.active
@@ -147,11 +137,6 @@ class ProfileViewModel @Inject constructor(
             }
         }
         productsJob = viewModelScope.launch {
-            // Show locally cached merchant content immediately while the first
-            // server page is in flight. Never load another seller's global feed.
-            // Only reuse local product rows immediately for the signed-in owner's
-            // own profile. Local product rows do not record moderation visibility,
-            // so a cache hit for another merchant must not leak pending/unapproved items.
             val local = if (secureStorage.getString(SecureStorage.KEY_USER_ID, null) == merchantId) {
                 try { shopRepository.getRecentProductsByMerchant(merchantId, 20).first() }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -266,7 +251,6 @@ class ProfileViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Keep the cursor on transport failure so the next scroll can retry.
             } finally {
                 loadingMoreVisitingProducts = false
             }
@@ -308,7 +292,6 @@ class ProfileViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Keep the cursor on transport failure for a later scroll retry.
             } finally {
                 loadingMoreVisitingReels = false
             }
@@ -343,14 +326,11 @@ class ProfileViewModel @Inject constructor(
         reelMoreJob?.cancel()
     }
     fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null, onDone: ((Boolean) -> Unit)? = null) {
-        if (_isUpdatingProfile.value) return // single-flight: double-taps double-saved + double-popped
+        if (_isUpdatingProfile.value) return
         _isUpdatingProfile.value = true
         viewModelScope.launch {
             var ok = false
             try {
-                // ShopRepository.updateProfile uploads picked images then
-                // delegates to AuthStore (Unit return; failures throw). The
-                // session currentUser flow carries the updated entity.
                 shopRepository.updateProfile(name, phone, avatar, cover, responseTime, paymentInfo)
                 _currentProfile.value = shopRepository.currentUser.value
                 ok = true
@@ -366,9 +346,6 @@ class ProfileViewModel @Inject constructor(
     private var createConversationJob: Job? = null
     private val pendingConversationCallbacks = mutableListOf<(String?) -> Unit>()
     fun createConversation(userId: String, otherUserName: String, otherUserAvatar: String, onComplete: (String?) -> Unit) {
-        // Single-flight: concurrent taps share the in-flight request; every
-        // queued callback receives the same result (no orphaned spinners,
-        // no duplicate get-or-create round-trips).
         synchronized(pendingConversationCallbacks) {
             pendingConversationCallbacks.add(onComplete)
             if (createConversationJob?.isActive == true) return
@@ -383,8 +360,6 @@ class ProfileViewModel @Inject constructor(
             } catch (e: Exception) {
                 _error.value = userErrorString(e)
             } finally {
-                // Always reset the spinner and answer, or the caller's button
-                // stays disabled forever after one failure.
                 _isCreatingConversation.value = false
             }
             val callbacks: List<(String?) -> Unit>
