@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1112,6 +1113,7 @@ private fun VideoPreviewCard(
     var previewView by remember { mutableStateOf<android.widget.VideoView?>(null) }
     var previewVisible by remember { mutableStateOf(true) }
     val previewLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
     DisposableEffect(previewLifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
@@ -1148,7 +1150,7 @@ private fun VideoPreviewCard(
                         // Visible while any part intersects the window bounds.
                         val rect = coordinates.boundsInWindow()
                         previewVisible = rect.bottom > 0f &&
-                            rect.top < coordinates.rootBounds().height.toFloat()
+                            rect.top < windowInfo.containerSize.height.toFloat()
                     }
             ) {
                 androidx.compose.ui.viewinterop.AndroidView(

@@ -47,7 +47,6 @@ class NotificationViewModel @Inject constructor(
                         _unreadCount.value = result.data.count { !it.isRead }
                     }
                     is Result.Error -> _error.value = userErrorString(result.error, "تعذر تحميل الإشعارات")
-                    else -> {}
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -71,7 +70,6 @@ class NotificationViewModel @Inject constructor(
                             _unreadCount.value = updated.count { !it.isRead }
                         }
                         is Result.Error -> _error.value = userErrorString(result.error, "تعذر تحديث الإشعار")
-                        else -> {}
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -92,7 +90,6 @@ class NotificationViewModel @Inject constructor(
                             _unreadCount.value = 0
                         }
                         is Result.Error -> _error.value = userErrorString(result.error, "تعذر تحديد الإشعارات كمقروءة")
-                        else -> {}
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
@@ -118,7 +115,6 @@ class NotificationViewModel @Inject constructor(
                             _error.value = userErrorString(result.error, "تعذر حذف الإشعار")
                             onResult?.invoke(false)
                         }
-                        else -> onResult?.invoke(false)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e

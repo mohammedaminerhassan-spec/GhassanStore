@@ -48,19 +48,19 @@ object ExoPlayerCache {
         synchronized(this) {
             val cache = shared ?: return
             try {
+                // Manual trim (library evictor's evictCache is private in
+                // media3 1.7 and CacheSpan timestamps are not public):
+                // evict largest resources first until under target.
                 val perKey = cache.keys.mapNotNull { key ->
                     val spans = cache.getCachedSpans(key)
-                    if (spans.isEmpty()) null else key to spans
+                    if (spans.isEmpty()) null else key to spans.sumOf { it.length }
                 }
-                var total = perKey.sumOf { (_, spans) -> spans.sumOf { it.length } }
+                var total = perKey.sumOf { it.second }
                 if (total <= targetBytes) return
-                val lruFirst = perKey.sortedBy { (_, spans) ->
-                    spans.maxOfOrNull { it.lastAccessTimestamp } ?: 0L
-                }
-                for ((key, spans) in lruFirst) {
+                for ((key, size) in perKey.sortedByDescending { it.second }) {
                     if (total <= targetBytes) break
                     cache.removeResource(key)
-                    total -= spans.sumOf { it.length }
+                    total -= size
                 }
             } catch (_: Exception) {}
         }

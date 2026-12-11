@@ -36,6 +36,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
+@Suppress("DEPRECATION") // LocalClipboardManager still functional; see AiChatScreen note.
 @Composable
 fun BarcodeDetailScreen(
     productId: String,

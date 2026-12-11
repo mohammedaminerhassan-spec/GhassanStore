@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 24,
-    "identityHash": "c73cfbb3b15c9ec9661f39cd12387d15",
+    "identityHash": "58af036f86e23e86c2ecc85aa74b180a",
     "entities": [
       {
         "tableName": "products",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `category` TEXT NOT NULL, `quantity` INTEGER NOT NULL, `price` REAL NOT NULL, `currency` TEXT NOT NULL, `logoUri` TEXT NOT NULL, `imagesUris` TEXT NOT NULL, `reelsUri` TEXT NOT NULL, `merchantId` TEXT NOT NULL, `merchantName` TEXT NOT NULL, `merchantPhone` TEXT NOT NULL, `likes` INTEGER NOT NULL, `rating` REAL NOT NULL, `dateAdded` INTEGER NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `address` TEXT NOT NULL, `commercialZone` TEXT NOT NULL, `facebookLink` TEXT NOT NULL, `instagramLink` TEXT NOT NULL, `whatsappNumber` TEXT NOT NULL, `barcodeValue` TEXT NOT NULL, `barcodeImageUri` TEXT NOT NULL, `barcodeType` TEXT NOT NULL, `isVisible` INTEGER NOT NULL DEFAULT 0, `moderationStatus` TEXT NOT NULL DEFAULT 'unknown', PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `description` TEXT NOT NULL, `category` TEXT NOT NULL, `quantity` INTEGER NOT NULL, `price` REAL NOT NULL, `currency` TEXT NOT NULL, `logoUri` TEXT NOT NULL, `imagesUris` TEXT NOT NULL, `reelsUri` TEXT NOT NULL, `merchantId` TEXT NOT NULL, `merchantName` TEXT NOT NULL, `merchantPhone` TEXT NOT NULL, `likes` INTEGER NOT NULL, `rating` REAL NOT NULL, `dateAdded` INTEGER NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `address` TEXT NOT NULL, `commercialZone` TEXT NOT NULL, `facebookLink` TEXT NOT NULL, `instagramLink` TEXT NOT NULL, `whatsappNumber` TEXT NOT NULL, `barcodeValue` TEXT NOT NULL, `barcodeImageUri` TEXT NOT NULL, `barcodeType` TEXT NOT NULL, `isVisible` INTEGER NOT NULL DEFAULT 0, `moderationStatus` TEXT NOT NULL DEFAULT 'unknown', `attemptCount` INTEGER NOT NULL DEFAULT 0, `nextRetryAt` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -177,6 +177,20 @@
             "affinity": "TEXT",
             "notNull": true,
             "defaultValue": "'unknown'"
+          },
+          {
+            "fieldPath": "attemptCount",
+            "columnName": "attemptCount",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "nextRetryAt",
+            "columnName": "nextRetryAt",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -243,6 +257,18 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_products_category_dateAdded_id` ON `${TABLE_NAME}` (`category`, `dateAdded`, `id`)"
+          },
+          {
+            "name": "index_products_isVisible_moderationStatus_dateAdded_id",
+            "unique": false,
+            "columnNames": [
+              "isVisible",
+              "moderationStatus",
+              "dateAdded",
+              "id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_products_isVisible_moderationStatus_dateAdded_id` ON `${TABLE_NAME}` (`isVisible`, `moderationStatus`, `dateAdded`, `id`)"
           }
         ]
       },
@@ -362,12 +388,21 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_reels_isDeleted_isVisible_dateAdded_id` ON `${TABLE_NAME}` (`isDeleted`, `isVisible`, `dateAdded`, `id`)"
+          },
+          {
+            "name": "index_reels_productId",
+            "unique": false,
+            "columnNames": [
+              "productId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_reels_productId` ON `${TABLE_NAME}` (`productId`)"
           }
         ]
       },
       {
         "tableName": "reel_outbox",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `productId` TEXT NOT NULL, `localVideoUri` TEXT NOT NULL, `description` TEXT NOT NULL, `merchantId` TEXT NOT NULL, `merchantName` TEXT NOT NULL, `merchantAvatar` TEXT NOT NULL, `status` TEXT NOT NULL, `failureReason` TEXT NOT NULL, `retryCount` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `productId` TEXT NOT NULL, `localVideoUri` TEXT NOT NULL, `description` TEXT NOT NULL, `merchantId` TEXT NOT NULL, `merchantName` TEXT NOT NULL, `merchantAvatar` TEXT NOT NULL, `status` TEXT NOT NULL, `failureReason` TEXT NOT NULL, `retryCount` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `presignObjectKey` TEXT NOT NULL, `presignSizeBytes` INTEGER NOT NULL, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -440,6 +475,18 @@
             "columnName": "updatedAt",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "presignObjectKey",
+            "columnName": "presignObjectKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "presignSizeBytes",
+            "columnName": "presignSizeBytes",
+            "affinity": "INTEGER",
+            "notNull": true
           }
         ],
         "primaryKey": {
@@ -466,6 +513,17 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_reel_outbox_merchantId` ON `${TABLE_NAME}` (`merchantId`)"
+          },
+          {
+            "name": "index_reel_outbox_merchantId_status_createdAt",
+            "unique": false,
+            "columnNames": [
+              "merchantId",
+              "status",
+              "createdAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_reel_outbox_merchantId_status_createdAt` ON `${TABLE_NAME}` (`merchantId`, `status`, `createdAt`)"
           }
         ]
       },
@@ -727,76 +785,8 @@
         ]
       },
       {
-        "tableName": "ai_cache",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`cacheKey` TEXT NOT NULL, `cacheType` TEXT NOT NULL, `jsonPayload` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `expiresAt` INTEGER NOT NULL, `version` INTEGER NOT NULL, PRIMARY KEY(`cacheKey`))",
-        "fields": [
-          {
-            "fieldPath": "cacheKey",
-            "columnName": "cacheKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "cacheType",
-            "columnName": "cacheType",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "jsonPayload",
-            "columnName": "jsonPayload",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "createdAt",
-            "columnName": "createdAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "expiresAt",
-            "columnName": "expiresAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "version",
-            "columnName": "version",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "cacheKey"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_ai_cache_cacheType",
-            "unique": false,
-            "columnNames": [
-              "cacheType"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_ai_cache_cacheType` ON `${TABLE_NAME}` (`cacheType`)"
-          },
-          {
-            "name": "index_ai_cache_expiresAt",
-            "unique": false,
-            "columnNames": [
-              "expiresAt"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_ai_cache_expiresAt` ON `${TABLE_NAME}` (`expiresAt`)"
-          }
-        ]
-      },
-      {
         "tableName": "messages",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `senderId` TEXT NOT NULL, `messageText` TEXT NOT NULL, `messageType` TEXT NOT NULL, `mediaUrl` TEXT NOT NULL, `isRead` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL, `idempotencyKey` TEXT NOT NULL, `status` TEXT NOT NULL, `conversationSeq` INTEGER NOT NULL, `durationSeconds` INTEGER NOT NULL, `fileName` TEXT NOT NULL, `fileSize` INTEGER NOT NULL, `mimeType` TEXT NOT NULL, `thumbnailUrl` TEXT NOT NULL, `productJson` TEXT NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `senderId` TEXT NOT NULL, `messageText` TEXT NOT NULL, `messageType` TEXT NOT NULL, `mediaUrl` TEXT NOT NULL, `isRead` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL, `idempotencyKey` TEXT NOT NULL, `status` TEXT NOT NULL, `conversationSeq` INTEGER NOT NULL, `durationSeconds` INTEGER NOT NULL, `fileName` TEXT NOT NULL, `fileSize` INTEGER NOT NULL, `mimeType` TEXT NOT NULL, `thumbnailUrl` TEXT NOT NULL, `productJson` TEXT NOT NULL, `attemptCount` INTEGER NOT NULL DEFAULT 0, `nextRetryAt` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -899,6 +889,20 @@
             "columnName": "productJson",
             "affinity": "TEXT",
             "notNull": true
+          },
+          {
+            "fieldPath": "attemptCount",
+            "columnName": "attemptCount",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "nextRetryAt",
+            "columnName": "nextRetryAt",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -919,12 +923,12 @@
           },
           {
             "name": "index_messages_idempotencyKey",
-            "unique": false,
+            "unique": true,
             "columnNames": [
               "idempotencyKey"
             ],
             "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_idempotencyKey` ON `${TABLE_NAME}` (`idempotencyKey`)"
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_messages_idempotencyKey` ON `${TABLE_NAME}` (`idempotencyKey`)"
           },
           {
             "name": "index_messages_conversationId_conversationSeq",
@@ -935,12 +939,23 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_conversationId_conversationSeq` ON `${TABLE_NAME}` (`conversationId`, `conversationSeq`)"
+          },
+          {
+            "name": "index_messages_conversationId_status_timestamp",
+            "unique": false,
+            "columnNames": [
+              "conversationId",
+              "status",
+              "timestamp"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_conversationId_status_timestamp` ON `${TABLE_NAME}` (`conversationId`, `status`, `timestamp`)"
           }
         ]
       },
       {
         "tableName": "conversations",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `user1Id` TEXT NOT NULL, `user2Id` TEXT NOT NULL, `otherUserName` TEXT NOT NULL, `otherUserAvatar` TEXT NOT NULL, `lastMessage` TEXT NOT NULL, `lastMessageAt` INTEGER NOT NULL, `unreadCount` INTEGER NOT NULL, `isOnline` INTEGER NOT NULL, `lastSeq` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `user1Id` TEXT NOT NULL, `user2Id` TEXT NOT NULL, `otherUserName` TEXT NOT NULL, `otherUserAvatar` TEXT NOT NULL, `lastMessage` TEXT NOT NULL, `lastMessageAt` INTEGER NOT NULL, `unreadCount` INTEGER NOT NULL, `isOnline` INTEGER NOT NULL, `lastSeq` INTEGER NOT NULL, `historyExhausted` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -1001,6 +1016,13 @@
             "columnName": "lastSeq",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "historyExhausted",
+            "columnName": "historyExhausted",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -1080,7 +1102,7 @@
       },
       {
         "tableName": "local_notifications",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT NOT NULL, `type` TEXT NOT NULL, `isRead` INTEGER NOT NULL, `metadataJson` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT NOT NULL, `type` TEXT NOT NULL, `isRead` INTEGER NOT NULL, `metadataJson` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `ownerId` TEXT NOT NULL DEFAULT '', PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -1123,6 +1145,13 @@
             "columnName": "createdAt",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "ownerId",
+            "columnName": "ownerId",
+            "affinity": "TEXT",
+            "notNull": true,
+            "defaultValue": "''"
           }
         ],
         "primaryKey": {
@@ -1131,11 +1160,64 @@
             "id"
           ]
         }
+      },
+      {
+        "tableName": "pending_deletes",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `reelId` TEXT NOT NULL, `commentId` TEXT NOT NULL, `merchantId` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "reelId",
+            "columnName": "reelId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "commentId",
+            "columnName": "commentId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "merchantId",
+            "columnName": "merchantId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "createdAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pending_deletes_merchantId",
+            "unique": false,
+            "columnNames": [
+              "merchantId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_deletes_merchantId` ON `${TABLE_NAME}` (`merchantId`)"
+          }
+        ]
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c73cfbb3b15c9ec9661f39cd12387d15')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '58af036f86e23e86c2ecc85aa74b180a')"
     ]
   }
 }

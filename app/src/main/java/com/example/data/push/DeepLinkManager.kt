@@ -12,9 +12,16 @@ object DeepLinkManager {
     }
     private val _pending = MutableStateFlow<Target?>(null)
     val pending: StateFlow<Target?> = _pending.asStateFlow()
-    fun post(target: Target) { _pending.value = target }
+    private val consumeLock = Any()
+    fun post(target: Target) {
+        synchronized(consumeLock) { _pending.value = target }
+    }
     fun consume(): Target? =
         // M-17: atomic take — concurrent consumers can't both win, and a
         // consume racing a post never resurrects a stale target.
-        _pending.getAndUpdate { null }
+        synchronized(consumeLock) {
+            val taken = _pending.value
+            _pending.value = null
+            taken
+        }
 }

@@ -252,7 +252,7 @@ object NetworkModule {
                     // F-33: fail-fast only for a definitively rejected refresh
                     // token (401/403). 5xx/transient failures must not block
                     // retries for 30s — the next 401 may succeed.
-                    if (refreshResp.code() == 401 || refreshResp.code() == 403) {
+                    if (refreshResp.code == 401 || refreshResp.code == 403) {
                         RefreshFailFast.mark(refreshToken)
                     }
                     return null

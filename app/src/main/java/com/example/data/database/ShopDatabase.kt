@@ -735,7 +735,6 @@ interface ShopDao {
     version = 24,
     exportSchema = true
 )
-@androidx.room.TypeConverters(Converters::class)
 abstract class ShopDatabase : RoomDatabase() {
     abstract fun shopDao(): ShopDao
     companion object {

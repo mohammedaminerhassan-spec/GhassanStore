@@ -227,8 +227,7 @@ class MainActivity : ComponentActivity() {
             android.util.Log.w("MainActivity", "ignoring call intent without matching in-process ringing session")
             return
         }
-        val honorAutoAccept = acceptTapped && existing != null &&
-            existing.callId == callId &&
+        val honorAutoAccept = acceptTapped &&
             CallSessionManager.state.value == CallSessionManager.State.RINGING
         CallSessionManager.startIncoming(
             CallSessionManager.Session(
@@ -392,6 +391,7 @@ class MainActivity : ComponentActivity() {
     // death (unlike setIntent), so a redelivered original intent after
     // restore is recognized and skipped even if the savedInstanceState
     // gate is bypassed (e.g. task relaunch paths).
+    @Suppress("DEPRECATION") // Bundle.get(String) fingerprinting: typed getters would miss non-String extras.
     private fun intentFingerprint(intent: Intent): String {
         val sb = StringBuilder()
         sb.append(intent.action).append('|').append(intent.dataString).append('|')

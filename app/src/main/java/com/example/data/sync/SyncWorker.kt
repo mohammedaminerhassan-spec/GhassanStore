@@ -21,7 +21,7 @@ class SyncWorker @AssistedInject constructor(
         // the others, and any leg's failure drives the retry decision.
         var allOk = true
         if (isSignedIn()) {
-            if (!runLeg("flushPendingPushToken") { flushPendingPushToken() }) allOk = false
+            if (!runLeg("flushPendingPushToken") { flushPendingPushToken(); true }) allOk = false
         }
         val syncType = inputData.getString("sync_type") ?: "full"
         if (isSignedIn()) {

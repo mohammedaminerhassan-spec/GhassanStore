@@ -16,6 +16,7 @@ import com.example.data.ai.remote.AiApiService
 import com.example.domain.usecase.ai.GetSalesCoachResponseUseCase
 import com.example.data.ai.repository.PayPalRepositoryImpl
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -115,7 +116,7 @@ class ShopViewModel @Inject constructor(
             // Independent first pages sync in parallel instead of serially
             // (was: merchants -> products -> reels wall-clock sum).
             kotlinx.coroutines.coroutineScope {
-                val merchants = kotlinx.coroutines.async {
+                val merchants = async {
                     try {
                         repository.resetMerchantPagination()
                         repository.syncMerchantsFromServer(maxPages = 1)
@@ -126,7 +127,7 @@ class ShopViewModel @Inject constructor(
                         _error.value = "تعذر مزامنة المتاجر، تحقق من الاتصال"
                     }
                 }
-                val products = kotlinx.coroutines.async {
+                val products = async {
                     try {
                         repository.syncProductsFromServer(maxPages = 1)
                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -135,7 +136,7 @@ class ShopViewModel @Inject constructor(
                         _error.value = "تعذر مزامنة المنتجات، تحقق من الاتصال"
                     }
                 }
-                val reels = kotlinx.coroutines.async {
+                val reels = async {
                     try {
                         repository.syncReelsFromServer(maxPages = 1)
                     } catch (e: kotlinx.coroutines.CancellationException) {

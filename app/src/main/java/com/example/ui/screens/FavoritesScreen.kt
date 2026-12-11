@@ -27,6 +27,7 @@ import coil3.compose.AsyncImage
 import com.example.data.database.ProductEntity
 import com.example.data.database.ReelEntity
 import com.example.ui.components.*
+import kotlinx.coroutines.launch
 import com.example.ui.theme.*
 import com.example.core.localization.Localization
 import androidx.lifecycle.compose.collectAsStateWithLifecycle

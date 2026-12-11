@@ -303,7 +303,6 @@ fun VoiceCallScreen(
                         endCallLocally(false, "مكالمة فائتة")
                     }
                 }
-                else -> {}
             }
         }
     }

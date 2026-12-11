@@ -30,7 +30,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.autofillType
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -207,7 +206,7 @@ fun LoginScreen(
                 } else {
                     Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
                 }
-            } catch (e: com.google.firebase.FirebaseException) {
+            } catch (e: com.google.firebase.auth.FirebaseAuthException) {
                 // Typed Firebase failures: distinguish user-cancel from real
                 // errors by error code, not fragile message substrings.
                 android.util.Log.w("FacebookLogin", "Firebase Facebook sign-in failed: ${e.errorCode}", e)
@@ -428,7 +427,6 @@ fun LoginScreen(
                                                 keyboardType = KeyboardType.Email,
                                                 imeAction = ImeAction.Next
                                             ),
-                                            autofillType = androidx.compose.ui.autofill.AutofillType.Email
                                         )
                                         AuthTextField(
                                             value = phone,
@@ -439,7 +437,6 @@ fun LoginScreen(
                                                 keyboardType = KeyboardType.Phone,
                                                 imeAction = ImeAction.Next
                                             ),
-                                            autofillType = androidx.compose.ui.autofill.AutofillType.Phone
                                         )
                                         AuthTextField(
                                             value = password,
@@ -450,7 +447,6 @@ fun LoginScreen(
                                             onTrailingIconClick = { showPassword = !showPassword },
                                             isPassword = !showPassword,
                                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                                            autofillType = androidx.compose.ui.autofill.AutofillType.Password
                                         )
                                         AuthTextField(
                                             value = confirmPassword,
@@ -462,7 +458,6 @@ fun LoginScreen(
                                             isPassword = !showConfirmPassword,
                                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submitSignup() }),
-                                            autofillType = androidx.compose.ui.autofill.AutofillType.Password
                                         )
                                         LoginErrorText(currentError)
                                         PrimaryButton(
@@ -482,11 +477,6 @@ fun LoginScreen(
                                                 keyboardType = KeyboardType.Text,
                                                 imeAction = ImeAction.Next
                                             ),
-                                            autofillType = if (email.contains('@')) {
-                                                androidx.compose.ui.autofill.AutofillType.Email
-                                            } else {
-                                                androidx.compose.ui.autofill.AutofillType.Phone
-                                            }
                                         )
                                         AuthTextField(
                                             value = password,
@@ -498,7 +488,6 @@ fun LoginScreen(
                                             isPassword = !showPassword,
                                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submitLogin() }),
-                                            autofillType = androidx.compose.ui.autofill.AutofillType.Password
                                         )
                                         LoginErrorText(currentError)
                                         Row(
@@ -887,10 +876,8 @@ private fun AuthTextField(
     onTrailingIconClick: (() -> Unit)? = null,
     isPassword: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
-    keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
-    autofillType: androidx.compose.ui.autofill.AutofillType? = null
+    keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default
 ) {
-    val autofill = autofillType
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -899,7 +886,6 @@ private fun AuthTextField(
             .height(56.dp)
             .semantics {
                 contentDescription = placeholder
-                if (autofill != null) autofillType = autofill
             },
         placeholder = {
             Text(

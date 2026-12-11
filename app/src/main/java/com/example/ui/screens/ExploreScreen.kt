@@ -55,6 +55,7 @@ import coil3.compose.AsyncImage
 import androidx.compose.ui.res.painterResource
 import com.example.ui.components.AppRadius
 import com.example.ui.components.formatPrice
+import com.example.ui.components.shimmerEffect
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.ShopViewModel
 import androidx.compose.ui.graphics.StrokeCap
@@ -1480,7 +1481,8 @@ fun ReelCommentsSheet(
                         keyboardActions = KeyboardActions(
                             onSend = {
                                 if (commentText.trim().isNotEmpty()) {
-                                    val online = com.example.core.util.ConnectivityUtil.requireOnline(sheetContext) { _ ->
+                                    val online = com.example.core.util.ConnectivityUtil.requireOnline(sheetContext)
+                                    if (!online) {
                                         android.widget.Toast.makeText(sheetContext, "لا يوجد اتصال", android.widget.Toast.LENGTH_SHORT).show()
                                     }
                                     if (online) {

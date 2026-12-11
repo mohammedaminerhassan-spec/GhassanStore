@@ -323,7 +323,6 @@ fun VideoCallScreen(
                         endCallLocally(false, "مكالمة فائتة")
                     }
                 }
-                else -> {}
             }
         }
     }

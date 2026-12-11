@@ -190,8 +190,7 @@
              Declare the type here so the merged service accepts it. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
-            android:foregroundServiceType="dataSync"
-            tools:replace="android:foregroundServiceType" />
+            android:foregroundServiceType="dataSync" />
 
         <receiver
             android:name=".data.push.CallActionReceiver"

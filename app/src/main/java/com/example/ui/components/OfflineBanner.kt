@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Process-singleton connectivity holder: ONE NetworkCallback for the whole

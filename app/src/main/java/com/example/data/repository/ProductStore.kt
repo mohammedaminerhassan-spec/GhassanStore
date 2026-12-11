@@ -160,17 +160,17 @@ class ProductStore(
                 val sourceImages = persistentImages.split(",").filter { it.isNotBlank() }
                 val uploadSemaphore = kotlinx.coroutines.sync.Semaphore(3)
                 val (remoteLogo, uploadedImages, remoteBarcode) = kotlinx.coroutines.coroutineScope {
-                    val logoDeferred = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                    val logoDeferred = async(kotlinx.coroutines.Dispatchers.IO) {
                         uploadSemaphore.withPermit { if (persistentLogoUri.isNotBlank()) media.uploadToCdn(persistentLogoUri) else "" }
                     }
-                    val imagesDeferred = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                    val imagesDeferred = async(kotlinx.coroutines.Dispatchers.IO) {
                         sourceImages.map { uri ->
-                            kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                            async(kotlinx.coroutines.Dispatchers.IO) {
                                 uploadSemaphore.withPermit { media.uploadToCdn(uri) }
                             }
-                        }.let { kotlinx.coroutines.awaitAll(it) }
+                        }.awaitAll()
                     }
-                    val barcodeDeferred = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                    val barcodeDeferred = async(kotlinx.coroutines.Dispatchers.IO) {
                         uploadSemaphore.withPermit { if (persistentBarcodeUri.isNotBlank()) media.uploadToCdn(persistentBarcodeUri) else "" }
                     }
                     Triple(logoDeferred.await(), imagesDeferred.await(), barcodeDeferred.await())

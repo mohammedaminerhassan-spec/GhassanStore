@@ -1,7 +1,6 @@
 package com.example.data.repository
 import com.example.core.security.SecureStorage
 import com.example.core.security.StorageKeys
-import com.example.ui.state.DraftState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -9,6 +8,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Product-editor draft persisted by [DraftRepository] (was in the deleted ui/state/ShopUiState.kt). */
+data class DraftState(
+    val title: String = "",
+    val price: String = "",
+    val videoUrl: String = "",
+    val description: String = "",
+    val categoryIndex: Int = 0
+)
+
 @Singleton
 class DraftRepository @Inject constructor(
     private val secureStorage: SecureStorage

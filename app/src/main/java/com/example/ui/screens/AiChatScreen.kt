@@ -364,6 +364,7 @@ private fun WelcomeCard() {
     }
 }
 @Composable
+@Suppress("DEPRECATION") // LocalClipboardManager still functional; LocalClipboard migration needs suspend clipboard API.
 private fun ChatBubble(role: String, content: String, onApply: (() -> Unit)? = null) {
     val appColors = LocalAppColors.current
     val isUser = role == "user"

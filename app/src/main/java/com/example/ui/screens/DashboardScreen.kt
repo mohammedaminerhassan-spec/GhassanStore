@@ -108,6 +108,7 @@ private fun DashboardSectionTitle(title: String, icon: ImageVector? = null) {
     }
 }
 @Composable
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 fun DashboardScreen(
     authViewModel: AuthViewModel = hiltViewModel(),
     dashboardViewModel: DashboardViewModel = hiltViewModel(),
@@ -409,7 +410,7 @@ private fun TimePeriodSelector(selectedPeriod: TimePeriod, onPeriodChange: (Time
             Surface(
                 onClick = { onPeriodChange(period) },
                 modifier = Modifier.weight(1f).height(48.dp)
-                    .semantics { selected = isSelected },
+                    .semantics { set(androidx.compose.ui.semantics.SemanticsProperties.Selected, isSelected) },
                 shape = RoundedCornerShape(AppRadius.sm),
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
             ) {
@@ -598,29 +599,6 @@ private fun SingleChartWithRatio(
                                 if (idx >= 0) selectedIndex = idx
                             }
                         }
-                        .pointerInput(displayValues.size, metric, isRtl) {
-                            fun indexForX(x: Float): Int {
-                                val count = displayValues.size
-                                if (count == 0) return -1
-                                val labelWidthPx = 42.dp.toPx()
-                                val plotWidth = (size.width - labelWidthPx).coerceAtLeast(1f)
-                                val step = plotWidth / (count - 1).coerceAtLeast(1)
-                                val plotX = if (isRtl) labelWidthPx + plotWidth - x else x
-                                return (plotX / step).roundToInt().coerceIn(0, count - 1)
-                            }
-                            androidx.compose.foundation.gestures.detectDragGestures(
-                                onDragStart = { change ->
-                                    val idx = indexForX(change.position.x)
-                                    if (idx >= 0) selectedIndex = idx
-                                    change.consume()
-                                },
-                                onDrag = { change, _ ->
-                                    val idx = indexForX(change.position.x)
-                                    if (idx >= 0) selectedIndex = idx
-                                    change.consume()
-                                }
-                            )
-                        }
                         .semantics {
                             contentDescription =
                                 "رسم بياني لـ${metric.labelAr}: ${values.size} نقطة، الإجمالي ${formatAxisValue(total, metric)} ${metric.unitAr}"
@@ -752,7 +730,7 @@ private fun MetricSwitcher(selected: ChartMetric, onSelect: (ChartMetric) -> Uni
             Surface(
                 onClick = { onSelect(metric) },
                 modifier = Modifier.weight(1f).height(48.dp)
-                    .semantics { selected = isSelected },
+                    .semantics { set(androidx.compose.ui.semantics.SemanticsProperties.Selected, isSelected) },
                 shape = RoundedCornerShape(AppRadius.sm),
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
             ) {

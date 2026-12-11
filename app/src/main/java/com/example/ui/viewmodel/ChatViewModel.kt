@@ -259,11 +259,14 @@ class ChatViewModel @Inject constructor(
                     is ChatWsEvent.Disconnected -> _connectionState.value = false
                     is ChatWsEvent.Error -> _error.value = event.message
                     is ChatWsEvent.Signal -> { }
+                    // NewMessage arrives on messageEvents (collected above).
+                    is ChatWsEvent.NewMessage -> { }
                     // AuthExpired intentionally unhandled here: token refresh
                     // on WS auth failure is owned SOLELY by
                     // ChatInboxPersister (it refreshes with the failed token
                     // and no-ops when already rotated). The VM must not
                     // refresh — a second refresher raced rotation.
+                    is ChatWsEvent.AuthExpired -> { }
                 }
             }
         }
