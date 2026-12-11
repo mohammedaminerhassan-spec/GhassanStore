@@ -50,7 +50,7 @@ class ReelStore(
             config = PagingConfig(
                 pageSize = REEL_PAGE_SIZE,
                 initialLoadSize = REEL_PAGE_SIZE,
-                prefetchDistance = 6,
+                prefetchDistance = 10,
                 enablePlaceholders = false,
                 maxSize = 120
             ),

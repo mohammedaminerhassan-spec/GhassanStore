@@ -117,8 +117,48 @@ fun ExploreScreen(
     // when the user gets close to the last reel. The app never downloads
     // the whole reels feed at once.
     LaunchedEffect(activePage, reelCount) {
-        if (reelCount > 0 && activePage >= reelCount - 3) {
+        if (reelCount > 0 && activePage >= reelCount - 8) {
             viewModel.loadMoreReels()
+        }
+    }
+    // Instagram-style preload: warm the shared disk cache with the first
+    // bytes of the NEXT reel's video (metadata via paging prefetch above,
+    // poster via beyondViewportPageCount below). Reading through the same
+    // CacheDataSource factory the player uses stores the initial spans, so
+    // swiping to that reel starts from cache instead of cold buffering.
+    // Bounded: one reel, first 2 MB, IO thread, failures are silent.
+    LaunchedEffect(activePage, reelCount) {
+        val nextReel = runCatching { reels.peek(activePage + 1) }.getOrNull()
+            ?: return@LaunchedEffect
+        val videoUrl = com.example.core.util.MediaUtils.resolveMediaUrl(nextReel.videoUri)
+        if (videoUrl.isBlank() || !videoUrl.startsWith("http")) return@LaunchedEffect
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val cache = com.example.data.media.ExoPlayerCache.shared(context)
+                val ds = androidx.media3.datasource.cache.CacheDataSource.Factory()
+                    .setCache(cache)
+                    .setUpstreamDataSourceFactory(
+                        androidx.media3.datasource.DefaultDataSource.Factory(context)
+                    )
+                    .createDataSource()
+                try {
+                    val spec = androidx.media3.datasource.DataSpec.Builder()
+                        .setUri(Uri.parse(videoUrl))
+                        .setLength(2L * 1024 * 1024)
+                        .build()
+                    ds.open(spec)
+                    val buf = ByteArray(64 * 1024)
+                    while (ds.read(buf, 0, buf.size) > 0) {
+                        // Discard: reading through CacheDataSource populates spans.
+                    }
+                } finally {
+                    try { ds.close() } catch (_: Exception) {}
+                }
+            }
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            throw kotlinx.coroutines.CancellationException()
+        } catch (_: Exception) {
+            // Preload is best-effort: poster + normal buffering cover misses.
         }
     }
     Box(
@@ -175,7 +215,7 @@ fun ExploreScreen(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
                     key = { pageIndex -> reels.peek(pageIndex)?.id ?: pageIndex },
-                    beyondViewportPageCount = 1,
+                    beyondViewportPageCount = 2,
                     pageSpacing = 0.dp
                 ) { pageIndex ->
                     // The reel list comes from Room and is rewritten by the
