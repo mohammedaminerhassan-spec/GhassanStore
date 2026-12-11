@@ -1,4 +1,4 @@
-<img src=".github/assets/ghassanstore-banner.png" alt="GhassanStore — A high-performance commerce and social-commerce platform" width="100%" style="width: calc(100% + 128px); max-width: none; margin-left: -64px; margin-right: -64px; margin-top: -32px;" />
+<img src=".github/assets/ghassanstore-banner.avif" alt="GhassanStore — A high-performance commerce and social-commerce platform" width="100%" style="width: calc(100% + 128px); max-width: none; margin-left: -64px; margin-right: -64px; margin-top: -32px;" />
 
 <div align="center">
 
