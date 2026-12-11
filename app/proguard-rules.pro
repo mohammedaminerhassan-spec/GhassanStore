@@ -159,3 +159,7 @@
 # Keep BuildConfig
 # -----------------------------------------------------------------------------
 -keep class com.example.BuildConfig { *; }
+
+# R8 (release): play-services-location 21.3.0 references a companion object
+# R8 cannot find (zze) — known upstream noise, classes are present at runtime.
+-dontwarn com.google.android.gms.internal.location.zze
