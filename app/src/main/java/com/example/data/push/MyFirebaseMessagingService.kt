@@ -38,6 +38,31 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     // silently lost the pending token while the app's own instance worked).
     @Inject lateinit var secureStorage: SecureStorage
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** M-16: persist every push to local_notifications (owner-scoped, capped by trim). */
+    private fun persistPushNotification(data: Map<String, String>, title: String, body: String, type: String) {
+        val serverId = data["notification_id"] ?: data["id"] ?: data["message_id"]
+        serviceScope.launch {
+            try {
+                val owner = try { secureStorage.getString(SecureStorage.KEY_USER_ID, null).orEmpty() } catch (_: Exception) { "" }
+                val dao = com.example.data.database.ShopDatabase.getDatabase(applicationContext).shopDao()
+                dao.insertNotification(
+                    com.example.data.database.NotificationEntity(
+                        id = serverId?.takeIf { it.isNotBlank() }
+                            ?: "push_" + java.util.UUID.randomUUID().toString(),
+                        title = title,
+                        body = body,
+                        type = type.uppercase(),
+                        metadataJson = org.json.JSONObject(data as Map<*, *>).toString(),
+                        createdAt = System.currentTimeMillis(),
+                        ownerId = owner
+                    )
+                )
+            } catch (_: Exception) {}
+        }
+    }
+    private fun pushKey(data: Map<String, String>, fallback: String): String =
+        (data["notification_id"] ?: data["id"] ?: data["message_id"] ?: fallback)
     companion object {
         const val CHANNEL_CALLS = "calls"
         const val CHANNEL_FOLLOWS = "follows"
@@ -72,7 +97,9 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             return a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
         }
         fun ensureChannels(context: Context) {
-            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // F-10: getSystemService can return null (service disabled);
+            // an unchecked cast here would crash MainActivity.onCreate.
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 manager.createNotificationChannel(
                     NotificationChannel(
@@ -134,7 +161,12 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             secureStorage.putString(StorageKeys.ACTIVE_FCM_TOKEN, token)
         } catch (_: Exception) {}
         serviceScope.launch {
-            try { CallRepository.registerPushToken(token) } catch (_: Exception) {}
+            // M-22: clear PENDING on success here too (SyncWorker previously
+            // re-registered the same token every 15 min until it ran).
+            val ok = try { CallRepository.registerPushToken(token) } catch (_: Exception) { false }
+            if (ok) {
+                try { secureStorage.remove(StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
+            }
         }
     }
     override fun onDestroy() {
@@ -143,15 +175,21 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-        // Never notify for a logged-out/previous account: if backend token
-        // deletion lags logout, pushes for account A must not surface on
-        // account B's session. (Token presence gate — validity is the
-        // server's call; an expired-but-present token still only rings for
-        // the same signed-in user.)
-        val hasSessionToken = try {
-            !secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null).isNullOrBlank()
-        } catch (_: Exception) { false }
-        if (!hasSessionToken) {
+        // G-22: never notify for a logged-out/previous account. Gate on the
+        // volatile memory token first (no Keystore IPC on the FCM thread);
+        // a storage *exception* fails OPEN for call_incoming only (a lost
+        // call must never depend on Keystore health), closed for everything.
+        val pushType = (message.data["type"] ?: "").lowercase()
+        val memoryToken = com.example.core.security.TokenStore.getToken()
+        val gate: Boolean = when {
+            !memoryToken.isNullOrBlank() -> true
+            else -> try {
+                !secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null).isNullOrBlank()
+            } catch (_: Exception) {
+                pushType == "call_incoming"
+            }
+        }
+        if (!gate) {
             android.util.Log.w("FCM", "Dropped push: no active session token")
             return
         }
@@ -221,14 +259,15 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         if (actorAvatar.isNotBlank()) {
             builder.setLargeIcon(letterBitmap(actorName.firstOrNull()?.toString()?.uppercase() ?: "?"))
         }
-        manager.notify(actorId.hashCode() and 0x7FFFFFFF, builder.build())
+        persistPushNotification(data, actorName, body, "follow")
+        manager.notify(pushKey(data, actorId).hashCode() and 0x7FFFFFFF, builder.build())
         if (actorAvatar.isNotBlank()) {
             serviceScope.launch {
                 val avatar = fetchAvatar(actorAvatar)
                 if (avatar != null) {
                     builder.setLargeIcon(avatar)
                     builder.setOnlyAlertOnce(true)
-                    manager.notify(actorId.hashCode() and 0x7FFFFFFF, builder.build())
+                    manager.notify(pushKey(data, actorId).hashCode() and 0x7FFFFFFF, builder.build())
                 }
             }
         }
@@ -265,9 +304,13 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setGroup("social")
-        manager.notify((reelId + type).hashCode() and 0x7FFFFFFF, builder.build())
+        persistPushNotification(data, "$actorName: $title", body, type)
+        manager.notify(pushKey(data, reelId + type + actorId).hashCode() and 0x7FFFFFFF, builder.build())
     }
     private fun handleChatMessage(data: Map<String, String>) {
+        // G-22: while foregrounded the WS/sync path persists the message;
+        // a tray duplicate for the open app is pure noise.
+        if (com.example.data.calls.AppForeground.isForeground) return
         val senderName = data["actor_name"] ?: data["sender_name"] ?: data["title"] ?: "رسالة جديدة"
         val text = data["body"] ?: data["text"] ?: "📎 مرفق"
         val convId = data["conversation_id"] ?: data["conversationId"] ?: ""
@@ -298,7 +341,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setContentIntent(pending)
             .setGroup("messages")
             .setOnlyAlertOnce(false)
-        manager.notify((convId.ifBlank { senderId }).hashCode() and 0x7FFFFFFF, builder.build())
+        persistPushNotification(data, senderName, text, "message")
+        manager.notify(pushKey(data, convId.ifBlank { senderId }).hashCode() and 0x7FFFFFFF, builder.build())
     }
     private fun handleContent(data: Map<String, String>) {
         val type = (data["type"] ?: "").lowercase()
@@ -338,7 +382,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setContentIntent(pending)
         // Stable id per (type,target): repeat pushes for the same product/
         // reel update one notification instead of stacking new ones.
-        manager.notify((type + ":" + targetId).hashCode() and 0x7FFFFFFF, builder.build())
+        persistPushNotification(data, "$merchantName نشر ${if (isReel) "ريلز" else "منتجاً"}", body, type)
+        manager.notify(pushKey(data, type + ":" + targetId).hashCode() and 0x7FFFFFFF, builder.build())
     }
     private fun handleOrder(data: Map<String, String>) {
         val title = data["title"] ?: "تحديث الطلب"
@@ -368,7 +413,8 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setGroup("orders")
-        manager.notify(notifKey.hashCode() and 0x7FFFFFFF, builder.build())
+        persistPushNotification(data, title, body, "order")
+        manager.notify(pushKey(data, notifKey).hashCode() and 0x7FFFFFFF, builder.build())
     }
     private fun handleCall(data: Map<String, String>) {
         val callId = data["call_id"]?.toLongOrNull() ?: 0L

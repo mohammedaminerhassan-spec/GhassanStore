@@ -38,7 +38,7 @@ RUN set -eu; \
       if apt-get install -y --no-install-recommends -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::Queue-Mode=host \
          git g++ cmake make pkg-config libjsoncpp-dev libssl-dev \
          libpq-dev uuid-dev libhiredis-dev zlib1g-dev ca-certificates \
-         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev libargon2-dev; then \
+         libmimalloc-dev libfmt-dev libxxhash-dev libsimdjson-dev libargon2-dev libcurl4-openssl-dev; then \
         install_ok=1; \
         break; \
       else \
@@ -74,6 +74,7 @@ COPY src ./src
 RUN mkdir build && cd build \
  && cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_MIMALLOC=${USE_MIMALLOC} \
  && make -j"$(j="$(printf '%s' "${BUILD_JOBS:-2}" | tr -dc '0-9')"; if [ -z "$j" ] || [ "$j" -lt 1 ]; then j=2; fi; printf '%s' "$j")" \
+ && cp ghassanstore_backend ghassanstore_backend.debug \
  && strip ghassanstore_backend
 FROM ubuntu:24.04
 # Carry the build-time allocator choice into the runtime entrypoint. Linking
@@ -93,7 +94,7 @@ RUN apt-get update -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire
     done; \
     ldconfig; \
     for so in libjsoncpp.so.25 libfmt.so.9 libpq.so.5 libhiredis.so.1.1.0 \
-              libssl.so.3 libuuid.so.1 libxxhash.so.0 libmimalloc.so.2 libargon2.so.1 libsimdjson.so.19; do \
+              libssl.so.3 libuuid.so.1 libxxhash.so.0 libmimalloc.so.2 libargon2.so.1 libsimdjson.so.19 libcurl.so.4; do \
       ldconfig -p | grep -q "$so" || { echo "MISSING RUNTIME LIB: $so"; exit 1; }; \
     done; \
     rm -rf /var/lib/apt/lists/*
@@ -106,6 +107,7 @@ COPY --from=app-builder /usr/local/lib/libredis++* /usr/local/lib/
 RUN ldconfig
 WORKDIR /app
 COPY --from=app-builder /app/build/ghassanstore_backend ./ghassanstore_backend
+COPY --from=app-builder /app/build/ghassanstore_backend.debug ./ghassanstore_backend.debug
 COPY --from=app-builder /app/config.json ./config.json
 COPY config.json.template ./config.json.template
 COPY docker-entrypoint.sh ./docker-entrypoint.sh

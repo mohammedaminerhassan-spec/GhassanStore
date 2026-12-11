@@ -50,6 +50,11 @@ void flattenExtraData(const std::string& extraJson, ::utils::JsonBuilder& data, 
     if (extraJson.empty() || extraJson.size() > 4096) return;
     const auto extra = ::utils::JsonIn::parse(extraJson);
     if (!extra || !extra->isObject()) return;
+    // Flattened-size cap: per-value truncation (256B) alone still allowed
+    // dozens of fields to emit a multi-KB data payload. Bound the TOTAL
+    // flattened size; later fields are dropped once the budget is spent.
+    constexpr size_t kMaxFlattenedBytes = 2048;
+    size_t flattenedBytes = 0;
     for (auto& [k, v] : extra->members()) {
         if (k.size() > 64) continue;
         if (k == "type") continue;
@@ -63,7 +68,11 @@ void flattenExtraData(const std::string& extraJson, ::utils::JsonBuilder& data, 
         else {
             s = v.toJsonString();
         }
-        data.strField(k, ::utils::truncateUtf8(s, 256));
+        s = ::utils::truncateUtf8(s, 256);
+        const size_t cost = k.size() + s.size() + 8;
+        if (flattenedBytes + cost > kMaxFlattenedBytes) break;
+        flattenedBytes += cost;
+        data.strField(k, s);
     }
 }
 std::string buildMessage(const std::string& token, const std::string& title,
@@ -101,9 +110,30 @@ std::string buildCallDataOnlyMessage(const std::string& token,
        .endObj().endObj();
     return msg.take();
 }
+// FCM v1 reports a dead registration token as HTTP 404 with
+// error.status="UNREGISTERED" (and a details[].errorCode of "UNREGISTERED").
+// A bare 404/410 can also mean a wrong project/sender configuration, which
+// must NOT prune every row. Parse the body and prune only on the explicit
+// UNREGISTERED status.
+bool isUnregisteredFcmError(const std::string& body) {
+    if (body.empty()) return false;
+    const auto j = ::utils::JsonIn::parse(body);
+    if (!j || !j->isObject()) return false;
+    const auto err = (*j)["error"];
+    if (!err.isObject()) return false;
+    if (err.get("status", "").asStringSafe() == "UNREGISTERED") return true;
+    if (err.get("errorCode", err.get("code", "")).asStringSafe() == "UNREGISTERED") return true;
+    const auto details = err["details"];
+    if (details.isArray()) {
+        for (const auto& d : details) {
+            if (d.isObject() && d.get("errorCode", "").asStringSafe() == "UNREGISTERED") return true;
+        }
+    }
+    return false;
+}
 void pruneStaleToken(const std::string& token) {
-    // Never log the full device token - it is a push credential.
-    LOG_WARN << "FCM stale token detected, scheduling removal: " << token.substr(0, 12) << "...(" << token.size() << " chars)";
+    // Never log any part of the device token - it is a push credential.
+    LOG_WARN << "FCM stale token detected, scheduling removal (len=" << token.size() << ")";
     if (!::utils::WorkerPools::metricsPool().enqueue([token] {
             try {
                 auto db = ::utils::resolveDb();
@@ -266,7 +296,7 @@ bool FcmService::sendBatch(const std::vector<std::string>& tokens, const std::st
                 anyOk.store(true, std::memory_order_relaxed);
                 break;
             }
-            if (resp.code == 404 || resp.code == 410) {
+            if ((resp.code == 404 || resp.code == 410) && isUnregisteredFcmError(resp.body)) {
                 pruneStaleToken(t);
                 break;
             }
@@ -363,7 +393,7 @@ bool FcmService::sendCallIncoming(const std::string& token, long callId, const s
     for (int attempt = 0; attempt < 3; ++attempt) {
         auto resp = http_->postJsonWithHeaders(url, jsonStr, hdrs);
         if (resp.code == 200) return true;
-        if (resp.code == 404 || resp.code == 410) { pruneStaleToken(token); return false; }
+        if ((resp.code == 404 || resp.code == 410) && isUnregisteredFcmError(resp.body)) { pruneStaleToken(token); return false; }
         if (resp.code == 401 && !didRefresh) {
             didRefresh = true;
             { std::lock_guard<std::mutex> lk(tokenMtx_); tokenExpiry_ = 0; }

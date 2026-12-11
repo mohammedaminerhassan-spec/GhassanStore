@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.domain.Result
 import com.example.domain.repository.ai.IDashboardAnalyticsRepository
 import com.example.ui.state.DashboardUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -13,11 +14,12 @@ import javax.inject.Inject
 import com.example.ui.state.userErrorString
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
-    private val repository: IDashboardAnalyticsRepository
+    private val repository: IDashboardAnalyticsRepository,
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle
 ) : ViewModel() {
     private val _state = MutableStateFlow(DashboardUiState())
     val state: StateFlow<DashboardUiState> = _state.asStateFlow()
-    var currentPeriod: String = DEFAULT_PERIOD
+    var currentPeriod: String = savedStateHandle["period"] ?: DEFAULT_PERIOD
         private set
     private var loadJob: kotlinx.coroutines.Job? = null
     init {
@@ -26,6 +28,7 @@ class DashboardViewModel @Inject constructor(
     fun onPeriodChanged(period: String) {
         if (period == currentPeriod && _state.value.overview != null) return
         currentPeriod = period
+        savedStateHandle["period"] = period
         load(period)
     }
     fun refresh() {
@@ -38,15 +41,19 @@ class DashboardViewModel @Inject constructor(
         // overwrite the newer period's data.
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            repository.getOverview(period)
-                .onSuccess { overview ->
-                    if (period != currentPeriod) return@onSuccess
-                    _state.update { it.copy(isLoading = false, overview = overview, error = null) }
+            // Core Result (Success/Error): HTTP code survives via
+            // AppError.Network.ServerError, so userErrorString(AppError)
+            // keeps the 404-vs-offline distinction the UI contract needs.
+            when (val result = repository.getOverview(period)) {
+                is Result.Success -> {
+                    if (period != currentPeriod) return@launch
+                    _state.update { it.copy(isLoading = false, overview = result.data, error = null) }
                 }
-                .onFailure { e ->
-                    if (period != currentPeriod) return@onFailure
-                    _state.update { it.copy(isLoading = false, error = userErrorString(e)) }
+                is Result.Error -> {
+                    if (period != currentPeriod) return@launch
+                    _state.update { it.copy(isLoading = false, error = userErrorString(result.error)) }
                 }
+            }
         }
     }
     companion object {

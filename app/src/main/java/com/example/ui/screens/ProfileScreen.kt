@@ -24,6 +24,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
@@ -62,6 +65,7 @@ fun ProfileScreen(
     onReelClick: (String) -> Unit = {},
     onNavigateToAddProduct: () -> Unit = {},
     onNavigateToReelEditor: () -> Unit = {},
+    onNavigateToProfessionalMode: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
@@ -69,6 +73,7 @@ fun ProfileScreen(
     val isPremium by profileViewModel.isPremium.collectAsStateWithLifecycle()
     val subscriptionTier by profileViewModel.subscriptionTier.collectAsStateWithLifecycle()
     val profileLoading by profileViewModel.isProfileLoading.collectAsStateWithLifecycle()
+    val isUpdatingProfile by profileViewModel.isUpdatingProfile.collectAsStateWithLifecycle()
     val merchantProducts by productViewModel.merchantProducts.collectAsStateWithLifecycle()
     val merchantReels by reelViewModel.merchantReels.collectAsStateWithLifecycle()
     val visitingProducts by profileViewModel.visitingProducts.collectAsStateWithLifecycle()
@@ -100,7 +105,12 @@ fun ProfileScreen(
             .distinctBy { it.id }
             .sortedByDescending { it.dateAdded }
     }
-    var selectedSubTab by remember { mutableIntStateOf(0) }
+    var selectedSubTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    var gridsSettled by remember(user?.id) { mutableStateOf(false) }
+    LaunchedEffect(user?.id) {
+        kotlinx.coroutines.delay(600)
+        gridsSettled = true
+    }
     val productGridState = androidx.compose.runtime.saveable.rememberSaveable(
         saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
     ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
@@ -158,10 +168,12 @@ fun ProfileScreen(
     // yet. They used to be stored in device-local SharedPreferences, which
     // only ever worked on the merchant's own device and misled visitors.
     // Re-add the response-time/payment cards once the server exposes them.
-    val verifiedMerchantName = user?.name ?: "التاجر المغربي"
+    val verifiedMerchantName = user?.name ?: "حسابك"
+    // Badge only for actual premium subscribers — labelling every free
+    // account "بائع معتمد" fabricated a trust signal.
     val merchantBadgeText = if (isPremium) {
         if (subscriptionTier.isGold) "✦ بائع ذهبي" else "✓ بائع مميز"
-    } else "بائع معتمد"
+    } else null
     if (profileLoading) {
         SkeletonProfileScreen()
         return
@@ -184,7 +196,7 @@ fun ProfileScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(120.dp)
+                        .height(88.dp)
                         .clip(RoundedCornerShape(AppRadius.lg))
                         .background(Brush.linearGradient(listOf(Brand.copy(alpha = 0.55f), LocalAppColors.current.surfaceVariant)))
                 ) {
@@ -212,6 +224,10 @@ fun ProfileScreen(
                                 .padding(3.dp)
                                 .clip(CircleShape)
                                 .background(LocalAppColors.current.surfaceVariant, CircleShape)
+                                .semantics {
+                                    role = androidx.compose.ui.semantics.Role.Button
+                                    contentDescription = "تغيير الصورة الشخصية"
+                                }
                                 .clickable { avatarLauncher.launch("image/*") },
                             contentAlignment = Alignment.Center
                         ) {
@@ -246,9 +262,11 @@ fun ProfileScreen(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        ProfileStatBig("${user?.productsCount ?: activeProducts.size}", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
-                        ProfileStatBig("${user?.followersCount ?: 0}", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
-                        ProfileStatBig("${user?.reelsCount ?: activeReels.size}", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
+                        // Server counts only: falling back to the bounded
+                        // local cache silently undercounted large catalogues.
+                        ProfileStatBig(user?.productsCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
+                        ProfileStatBig(user?.followersCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
+                        ProfileStatBig(user?.reelsCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -262,17 +280,19 @@ fun ProfileScreen(
                     if (isPremium) {
                         Icon(
                             imageVector = if (subscriptionTier.isGold) Icons.Default.EmojiEvents else Icons.Default.Verified,
-                            contentDescription = merchantBadgeText,
+                            contentDescription = merchantBadgeText ?: "",
                             tint = if (subscriptionTier.isGold) Warning else Brand,
                             modifier = Modifier.size(16.dp)
                         )
                     }
                 }
-                Text(
-                    merchantBadgeText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isPremium) Success else LocalAppColors.current.onSurfaceMuted
-                )
+                merchantBadgeText?.let { badge ->
+                    Text(
+                        badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Success
+                    )
+                }
                 // Real server field only — the previous fallback slogan
                 // claimed every merchant was "trusted" with no basis.
                 val savedBio = user?.storeDescription?.takeIf { it.isNotBlank() }
@@ -293,7 +313,7 @@ fun ProfileScreen(
                             containerColor = Brand,
                             contentColor = Color.White
                         ),
-                        modifier = Modifier.weight(1f).height(44.dp)
+                        modifier = Modifier.weight(1f).height(48.dp)
                     ) {
                         Icon(Icons.Default.Edit, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -310,7 +330,7 @@ fun ProfileScreen(
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = LocalAppColors.current.onBackground
                         ),
-                        modifier = Modifier.size(44.dp),
+                        modifier = Modifier.size(48.dp),
                         contentPadding = PaddingValues(0.dp)
                     ) {
                         Icon(Icons.Default.Settings, null, modifier = Modifier.size(20.dp))
@@ -339,7 +359,11 @@ fun ProfileScreen(
                 when (tab) {
                     0 -> {
                         if (activeProducts.isEmpty()) {
-                            EmptyTabPlaceholder(
+                            if (!gridsSettled) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            } else EmptyTabPlaceholder(
                                 text = if (lang == AppLanguage.ENGLISH) "No products yet" else "لا توجد منتجات بعد",
                                 icon = Icons.Default.Inventory2,
                                 actionText = if (lang == AppLanguage.ENGLISH) "Add your first product" else "أضف أول منتج",
@@ -362,7 +386,11 @@ fun ProfileScreen(
                     }
                     1 -> {
                         if (activeReels.isEmpty()) {
-                            EmptyTabPlaceholder(
+                            if (!gridsSettled) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            } else EmptyTabPlaceholder(
                                 text = if (lang == AppLanguage.ENGLISH) "No reels yet" else "لا توجد ريلز بعد",
                                 icon = Icons.Default.PlayCircle,
                                 actionText = if (lang == AppLanguage.ENGLISH) "Create your first reel" else "أنشئ أول ريلز",
@@ -428,9 +456,20 @@ fun ProfileScreen(
                             StoreInfoCard(
                                 icon = Icons.Default.VerifiedUser,
                                 label = "حالة الحساب",
-                                value = merchantBadgeText,
+                                value = merchantBadgeText ?: "حساب عادي",
                                 tint = Color(0xFF3B82F6)
                             )
+                            if (onNavigateToProfessionalMode != null) {
+                                OutlinedButton(
+                                    onClick = onNavigateToProfessionalMode,
+                                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                                    shape = RoundedCornerShape(AppRadius.md)
+                                ) {
+                                    Icon(Icons.Default.Storefront, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("إعدادات المتجر الاحترافية")
+                                }
+                            }
                         }
                     }
                 }
@@ -439,15 +478,27 @@ fun ProfileScreen(
     }
     if (showEditSheet) {
         EditProfileSheet(
+            isSaving = isUpdatingProfile,
             currentName = user?.name ?: "",
             currentPhone = user?.phone ?: "",
             currentResponseTime = user?.storeResponseTime ?: "",
             currentPaymentInfo = user?.storePaymentInfo ?: "",
             onDismiss = { showEditSheet = false },
             onSave = { name, phone, responseTime, paymentInfo ->
-                profileViewModel.updateProfile(name, phone, user?.avatarUri ?: "", user?.coverUri ?: "", responseTime, paymentInfo)
-                showEditSheet = false
-                Toast.makeText(context, "✓ تم حفظ التغييرات", Toast.LENGTH_SHORT).show()
+                // Await the VM result: previously the sheet closed and
+                // claimed success before any save happened (a failed save
+                // still showed ✓ and lost the user's edits).
+                profileViewModel.updateProfile(
+                    name, phone, user?.avatarUri ?: "", user?.coverUri ?: "", responseTime, paymentInfo,
+                    onDone = { ok ->
+                        if (ok) {
+                            showEditSheet = false
+                            Toast.makeText(context, "✓ تم حفظ التغييرات", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "تعذر حفظ التغييرات — تحقق من الاتصال وحاول مرة أخرى", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                )
             }
         )
     }
@@ -475,7 +526,7 @@ private fun RowScope.ProfileSegmentTab(
         modifier = modifier.semantics { selected = isSelected }
     ) {
         Row(
-            modifier = Modifier.padding(vertical = 9.dp),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).padding(vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -526,13 +577,16 @@ private fun EditProfileSheet(
     currentPhone: String,
     currentResponseTime: String = "",
     currentPaymentInfo: String = "",
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (name: String, phone: String, responseTime: String, paymentInfo: String) -> Unit
 ) {
-    var name by remember { mutableStateOf(currentName) }
-    var phone by remember { mutableStateOf(currentPhone) }
-    var responseTime by remember { mutableStateOf(currentResponseTime) }
-    var paymentInfo by remember { mutableStateOf(currentPaymentInfo) }
+    var name by androidx.compose.runtime.saveable.rememberSaveable(currentName) { mutableStateOf(currentName) }
+    var phone by androidx.compose.runtime.saveable.rememberSaveable(currentPhone) { mutableStateOf(currentPhone) }
+    var responseTime by androidx.compose.runtime.saveable.rememberSaveable(currentResponseTime) { mutableStateOf(currentResponseTime) }
+    var paymentInfo by androidx.compose.runtime.saveable.rememberSaveable(currentPaymentInfo) { mutableStateOf(currentPaymentInfo) }
+    var nameError by remember { mutableStateOf<String?>(null) }
+    var phoneError by remember { mutableStateOf<String?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = LocalAppColors.current.surface,
@@ -553,13 +607,41 @@ private fun EditProfileSheet(
                 fontWeight = FontWeight.Black,
                 color = LocalAppColors.current.onBackground
             )
-            GsTextField(value = name, onValueChange = { name = it }, label = "الاسم الكامل / اسم المتجر", modifier = Modifier.fillMaxWidth())
-            GsTextField(value = phone, onValueChange = { phone = it }, label = "رقم الهاتف (واتساب)", modifier = Modifier.fillMaxWidth())
+            GsTextField(
+                value = name,
+                onValueChange = { name = it; nameError = null },
+                label = "الاسم الكامل / اسم المتجر",
+                modifier = Modifier.fillMaxWidth(),
+                isError = nameError != null,
+                errorText = nameError
+            )
+            GsTextField(
+                value = phone,
+                onValueChange = { phone = it; phoneError = null },
+                label = "رقم الهاتف (واتساب)",
+                modifier = Modifier.fillMaxWidth(),
+                isError = phoneError != null,
+                errorText = phoneError
+            )
             GsTextField(value = responseTime, onValueChange = { responseTime = it }, label = "وقت الاستجابة المعتاد (اختياري)", modifier = Modifier.fillMaxWidth())
             GsTextField(value = paymentInfo, onValueChange = { paymentInfo = it }, label = "طرق الدفع (اختياري)", modifier = Modifier.fillMaxWidth())
             PrimaryButton(
                 text = "حفظ التغييرات",
-                onClick = { onSave(name, phone, responseTime, paymentInfo) },
+                isLoading = isSaving,
+                onClick = {
+                    if (isSaving) return@PrimaryButton
+                    var valid = true
+                    if (name.isBlank()) {
+                        nameError = "الاسم مطلوب"
+                        valid = false
+                    }
+                    val phoneDigits = phone.filter { it.isDigit() }
+                    if (phone.isNotBlank() && phoneDigits.length < 6) {
+                        phoneError = "رقم الهاتف قصير جداً"
+                        valid = false
+                    }
+                    if (valid) onSave(name.trim(), phone.trim(), responseTime.trim(), paymentInfo.trim())
+                },
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(16.dp))

@@ -33,8 +33,12 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.autofill.AutofillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.autofillType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,12 +63,20 @@ fun OtpBoxes(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     errorTrigger: Int = 0,
-    boxSize: Dp = 48.dp
+    boxSize: Dp = 48.dp,
+    autofocus: Boolean = true
 ) {
     val digits = remember(otp) {
         List(6) { i -> otp.getOrNull(i)?.toString() ?: "" }
     }
     val focusRequesters = remember { List(6) { FocusRequester() } }
+    // Focus the first box on entry; previously the user had to tap a box
+    // before the keyboard accepted input in both verification flows.
+    LaunchedEffect(Unit) {
+        if (autofocus) {
+            try { focusRequesters.getOrNull(otp.length.coerceAtMost(5))?.requestFocus() } catch (_: Exception) {}
+        }
+    }
     val shakeX = remember { Animatable(0f) }
     LaunchedEffect(errorTrigger) {
         if (errorTrigger > 0) {
@@ -82,6 +94,9 @@ fun OtpBoxes(
     Row(
         modifier = modifier
             .offset { IntOffset(shakeX.value.roundToInt(), 0) }
+            .semantics(mergeDescendants = true) {
+                contentDescription = "رمز التحقق، تم إدخال ${otp.length} من 6 أرقام"
+            }
             .fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
@@ -117,7 +132,10 @@ fun OtpBoxes(
                             if (index < 5) focusRequesters[(index + 1).coerceAtMost(newOtp.length)].requestFocus()
                         }
                         else -> {
-                            val pasted = (otp.take(index) + clean).take(6)
+                            // Paste replaces the segment starting at this box
+                            // (tail digits shift right) instead of truncating
+                            // everything after the insertion point.
+                            val pasted = (otp.take(index) + clean + otp.drop(index)).take(6)
                             onOtpChange(pasted)
                             focusRequesters[pasted.length.coerceAtMost(5)].requestFocus()
                         }
@@ -126,18 +144,29 @@ fun OtpBoxes(
                 modifier = Modifier
                     .size(boxSize)
                     .focusRequester(focusRequesters[index])
-                    .onFocusChanged { isFocused = it.isFocused },
+                    .semantics { autofillType = AutofillType.Otp }
+                    .onFocusChanged { focused ->
+                        isFocused = focused.isFocused
+                        // Tap-ahead fix: digits always fill from the first
+                        // empty box. If the user taps a box beyond the
+                        // current length, redirect focus to that first
+                        // empty box so the typed digit lands where the
+                        // cursor visibly is.
+                        if (focused.isFocused && index > otp.length) {
+                            try { focusRequesters[otp.length.coerceAtMost(5)].requestFocus() } catch (_: Exception) {}
+                        }
+                    },
                 textStyle = TextStyle(
                     color = LocalAppColors.current.onSurface,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 ),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
                 enabled = enabled,
                 cursorBrush = SolidColor(OtpPurple),
-                decorationBox = { _ ->
+                decorationBox = { inner ->
                     Box(
                         modifier = Modifier
                             .size(boxSize)
@@ -159,15 +188,11 @@ fun OtpBoxes(
                                     .clip(RoundedCornerShape(50))
                                     .background(LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.5f))
                             )
-                        } else {
-                            Text(
-                                text = digit,
-                                color = LocalAppColors.current.onSurface,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
                         }
+                        // Compose the real text field so the cursor renders
+                        // and typed digits use the field's textStyle; the
+                        // previous decoration ignored `inner` entirely.
+                        inner()
                     }
                 }
             )

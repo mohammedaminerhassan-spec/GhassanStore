@@ -25,6 +25,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -42,10 +47,11 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 fun NotificationsScreen(
     notificationViewModel: NotificationViewModel,
     onBack: () -> Unit,
-    onNotificationClick: (InAppNotification) -> Unit = {}
+    onNotificationClick: (InAppNotification) -> Unit
 ) {
     val rawNotifications by notificationViewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
     val notifError by notificationViewModel.error.collectAsStateWithLifecycle()
+    val isLoading by notificationViewModel.isLoading.collectAsStateWithLifecycle(initialValue = false)
     val notifScope = rememberCoroutineScope()
     val notifContext = androidx.compose.ui.platform.LocalContext.current
     // Surface delete/load failures (the screen never collected `error`, so a
@@ -60,7 +66,9 @@ fun NotificationsScreen(
         rawNotifications.map { dto ->
             val rawTs = dto.eventAt
             val tsMs = when {
-                rawTs <= 0L -> System.currentTimeMillis()
+                // Undated notifications go to the oldest bucket (0) instead
+                // of being stamped "now" and shown as fresh today-items.
+                rawTs <= 0L -> 0L
                 rawTs < 10_000_000_000L -> rawTs * 1000L
                 else -> rawTs
             }
@@ -140,6 +148,8 @@ fun NotificationsScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .semantics { role = Role.Button }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null
@@ -158,6 +168,7 @@ fun NotificationsScreen(
                 val isSelected = selectedFilter == filter
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(AppRadius.md))
                         .background(if (isSelected) BrandLight.copy(alpha = 0.2f) else LocalAppColors.current.surfaceHigh)
                         .border(
@@ -165,8 +176,13 @@ fun NotificationsScreen(
                             color = if (isSelected) BrandLight else LocalAppColors.current.border,
                             shape = RoundedCornerShape(AppRadius.md)
                         )
+                        .semantics {
+                            selected = isSelected
+                            role = Role.Button
+                        }
                         .clickable { selectedFilter = filter }
-                        .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm)
+                        .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = filter,
@@ -177,7 +193,25 @@ fun NotificationsScreen(
                 }
             }
         }
-        if (filteredNotifications.isEmpty()) {
+        PullToRefreshBox(
+            isRefreshing = isLoading,
+            onRefresh = { notificationViewModel.fetchNotifications() },
+            modifier = Modifier.fillMaxSize()
+        ) {
+        if (isLoading && rawNotifications.isEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(top = AppSpacing.md)
+            ) {
+                repeat(6) {
+                    ShimmerPlaceholder(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm)
+                            .height(72.dp)
+                    )
+                }
+            }
+        } else if (filteredNotifications.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -207,27 +241,31 @@ fun NotificationsScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Notifications,
-                                contentDescription = "أيقونة",
+                                contentDescription = null,
                                 tint = BrandLight,
                                 modifier = Modifier.size(40.dp)
                             )
                         }
                     }
                     Text(
-                        text = "لا توجد إشعارات بعد",
+                        text = if (rawNotifications.isEmpty()) "لا توجد إشعارات بعد" else "لا توجد إشعارات في هذا التصنيف",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = LocalAppColors.current.onBackground
                     )
                     Text(
-                        text = "ستظهر هنا الإشعارات المتعلقة بمنتجاتك وريلزاتك عند التفاعل معها",
+                        text = if (rawNotifications.isEmpty()) {
+                            "ستظهر هنا الإشعارات المتعلقة بمنتجاتك وريلزاتك عند التفاعل معها"
+                        } else {
+                            "جرّب تصنيف «الكل» لعرض جميع الإشعارات"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = LocalAppColors.current.onSurfaceMuted,
                         textAlign = TextAlign.Center,
                         lineHeight = 20.sp,
                         modifier = Modifier.padding(horizontal = AppSpacing.xl)
                     )
-                    Column(
+                    if (rawNotifications.isEmpty()) Column(
                         verticalArrangement = Arrangement.spacedBy(AppSpacing.sm),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -286,26 +324,11 @@ fun NotificationsScreen(
                         )
                     }
                     items(today, key = { it.id }) { notif ->
-                val dismissStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
-                val dismissState = rememberSwipeToDismissBoxState(
-                    confirmValueChange = {
-                        if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
-                            notificationViewModel.deleteNotification(notif.id) { ok ->
-                                // Server refused: un-dismiss the row instead of
-                                // leaving an invisible-but-present ghost.
-                                if (!ok) notifScope.launch { dismissStateHolder.value?.reset() }
-                            }
-                            true
-                        } else false
-                    }
+                DismissibleNotification(
+                    notification = notif,
+                    onDelete = notificationViewModel::deleteNotification,
+                    onClick = { onNotificationClick(notif) }
                 )
-                LaunchedEffect(dismissState) { dismissStateHolder.value = dismissState }
-                SwipeToDismissBox(
-                    state = dismissState,
-                    backgroundContent = { SwipeBackground(dismissState) }
-                ) {
-                    NotificationCard(notification = notif, onClick = { onNotificationClick(notif) })
-                }
                     }
                 }
                 if (older.isNotEmpty()) {
@@ -324,31 +347,49 @@ fun NotificationsScreen(
                         )
                     }
                     items(older, key = { it.id }) { notif ->
-                val dismissStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
-                val dismissState = rememberSwipeToDismissBoxState(
-                    confirmValueChange = {
-                        if (it == SwipeToDismissBoxValue.EndToStart || it == SwipeToDismissBoxValue.StartToEnd) {
-                            notificationViewModel.deleteNotification(notif.id) { ok ->
-                                // Server refused: un-dismiss the row instead of
-                                // leaving an invisible-but-present ghost.
-                                if (!ok) notifScope.launch { dismissStateHolder.value?.reset() }
-                            }
-                            true
-                        } else false
-                    }
+                DismissibleNotification(
+                    notification = notif,
+                    onDelete = notificationViewModel::deleteNotification,
+                    onClick = { onNotificationClick(notif) }
                 )
-                LaunchedEffect(dismissState) { dismissStateHolder.value = dismissState }
-                SwipeToDismissBox(
-                    state = dismissState,
-                    backgroundContent = { SwipeBackground(dismissState) }
-                ) {
-                    NotificationCard(notification = notif, onClick = { onNotificationClick(notif) })
-                }
                     }
                 }
                 item { Spacer(modifier = Modifier.height(AppSpacing.xl)) }
             }
         }
+        }
+    }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DismissibleNotification(
+    notification: InAppNotification,
+    onDelete: (String, ((Boolean) -> Unit)?) -> Unit,
+    onClick: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val dismissStateHolder = remember(notification.id) { mutableStateOf<SwipeToDismissBoxState?>(null) }
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (value == SwipeToDismissBoxValue.EndToStart || value == SwipeToDismissBoxValue.StartToEnd) {
+                onDelete(notification.id) { ok ->
+                    // Server refused: un-dismiss the row instead of leaving
+                    // an invisible-but-present ghost.
+                    if (!ok) scope.launch { dismissStateHolder.value?.reset() }
+                }
+                true
+            } else false
+        }
+    )
+    // SideEffect (not LaunchedEffect): the holder is valid immediately after
+    // the first frame commits, so a fast server refusal can never race an
+    // unassigned holder and leave the row dismissed.
+    SideEffect { dismissStateHolder.value = dismissState }
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = { SwipeBackground(dismissState) }
+    ) {
+        NotificationCard(notification = notification, onClick = onClick)
     }
 }
 @Composable
@@ -401,7 +442,7 @@ private fun NotificationCard(notification: InAppNotification, onClick: () -> Uni
                 ) {
                     Icon(
                         imageVector = icon,
-                        contentDescription = "أيقونة",
+                        contentDescription = null,
                         tint = iconColor,
                         modifier = Modifier.size(22.dp)
                     )
@@ -456,7 +497,7 @@ private fun NotificationTypeHint(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = "أيقونة",
+                contentDescription = null,
                 tint = color,
                 modifier = Modifier.size(16.dp)
             )
@@ -469,6 +510,7 @@ private fun NotificationTypeHint(
     }
 }
 private fun formatNotifTime(timestamp: Long): String {
+    if (timestamp <= 0L) return "غير مؤرخ"
     val now = System.currentTimeMillis()
     val diff = now - timestamp
     return when {

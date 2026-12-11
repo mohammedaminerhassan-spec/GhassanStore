@@ -109,10 +109,13 @@ bool argon2idDecode(const std::string& stored, std::string& salt, std::string& h
         start = comma + 1;
     }
     // Sanity bounds: a crafted stored hash must not turn verify() into a
-    // memory/CPU bomb (m is KiB per lane).
-    if (params.m < 1024 || params.m > 1048576) return false;
+    // memory/CPU bomb (m is KiB per lane). Caps for VERIFY (stored params):
+    // m <= 262144 KiB (256 MiB) and total work m*t <= 524288 KiB-passes, so a
+    // tampered row cannot force multi-GB/CPU-heavy derivations at login.
+    if (params.m < 1024 || params.m > 262144) return false;
     if (params.t < 1 || params.t > 10) return false;
     if (params.p < 1 || params.p > 16) return false;
+    if (static_cast<uint64_t>(params.m) * static_cast<uint64_t>(params.t) > 524288ULL) return false;
     std::string decoded;
     if (!base64Decode(b64, decoded) || decoded.size() != kArgon2SaltSize + kArgon2HashSize) return false;
     salt = decoded.substr(0, kArgon2SaltSize);
@@ -206,9 +209,12 @@ bool PasswordService::verifyPbkdf2(const std::string& password, const std::strin
         if (dollarPos != std::string::npos) {
             uint32_t parsed = 0;
             if (!parseStrictUint(rest.substr(0, dollarPos), parsed)) return false;
+            // Reject out-of-range STORED iterations; never clamp. Clamping a
+            // tampered row (e.g. 1 or 999999999) to a valid count would both
+            // accept a weakened hash and turn verify into a CPU bomb.
+            if (parsed < static_cast<uint32_t>(kPbkdf2MinIterations) ||
+                parsed > static_cast<uint32_t>(kPbkdf2MaxIterations)) return false;
             iterations = static_cast<int>(parsed);
-            if (iterations < 10000) iterations = 10000;
-            if (iterations > 2000000) iterations = 2000000;
             b64 = rest.substr(dollarPos + 1);
         } else {
             iterations = 600000;

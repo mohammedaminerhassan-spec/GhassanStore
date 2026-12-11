@@ -82,9 +82,12 @@ inline std::string clientAddress(const drogon::HttpRequestPtr& req) {
     if (!isPrivateAddress(peer)) return peer;
     const std::vector<std::string> chain = splitAddresses(req->getHeader("x-forwarded-for"));
     for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
-        // Only a strictly-parsed, public IP may become the client identity:
-        // malformed/non-IP entries are skipped, never trusted as rate-limit keys.
-        if (!it->empty() && isValidIpAddress(*it) && !isPrivateAddress(*it)) return *it;
+        // Stop at the FIRST strictly-parsed entry from the right, private or
+        // public: that is the client identity as reported by the closest
+        // trusted proxy. Continuing left past a private entry let a spoofed
+        // left-hand XFF value win whenever the real client sat behind a
+        // private hop. Malformed/non-IP entries are skipped, never trusted.
+        if (!it->empty() && isValidIpAddress(*it)) return *it;
     }
     return peer;
 }

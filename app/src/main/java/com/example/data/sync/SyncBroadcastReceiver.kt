@@ -35,11 +35,13 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
                 .setConstraints(
                     androidx.work.Constraints.Builder()
                         .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                        .setRequiresBatteryNotLow(true)
                         .build()
                 )
                 .build()
+            // G-25: single unique flush work, KEEP (never restart a live flush).
             WorkManager.getInstance(context)
-                .enqueueUniqueWork("sync_on_boot", ExistingWorkPolicy.REPLACE, workRequest)
+                .enqueueUniqueWork(SyncManager.UNIQUE_SYNC_FLUSH, ExistingWorkPolicy.KEEP, workRequest)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to enqueue sync", e)
         }
@@ -91,11 +93,12 @@ class SyncBroadcastReceiver : BroadcastReceiver() {
                     .setConstraints(
                         androidx.work.Constraints.Builder()
                             .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                            .setRequiresBatteryNotLow(true)
                             .build()
                     )
                     .build()
                 WorkManager.getInstance(context.applicationContext)
-                    .enqueueUniqueWork("sync_on_connectivity", ExistingWorkPolicy.REPLACE, workRequest)
+                    .enqueueUniqueWork(SyncManager.UNIQUE_SYNC_FLUSH, ExistingWorkPolicy.KEEP, workRequest)
             } catch (_: Exception) {}
         }
     }

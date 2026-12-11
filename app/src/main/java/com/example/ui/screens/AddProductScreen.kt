@@ -130,7 +130,8 @@ fun AddProductScreen(
         hasLocationPermission = granted
         if (granted) locateProduct()
     }
-    val categories = listOf("إلكترونيات", "سيارات", "ملابس", "منازل", "هواتف", "حواسيب", "ساعات", "عقارات", "أدوات", "صحة وجمال", "رياضة", "كتب", "ألعاب", "خدمات", "أخرى")
+    // Single shared category source (was a divergent local 15-name list).
+    val categories = com.example.ui.state.CategoryConstants.NAMES
     val currencies = listOf("MAD", "USD", "EUR", "GBP", "SAR")
     // Four sections, four steps. The previous counter only tracked two of
     // them while the header advertised "4 خطوات", so the progress ring could
@@ -138,49 +139,61 @@ fun AddProductScreen(
     val mediaDone = productImages.isNotEmpty()
     val detailsDone = title.isNotBlank() && (price.toDoubleOrNull() ?: 0.0) > 0.0
     val locationDone = geoLat != 0.0 || geoLng != 0.0 || geoAddress.isNotBlank()
-    val contactDone = whatsappNumber.isNotBlank() && whatsappNumber != "+212"
+    // Step 4 is the التواصل section (FB/IG links); WhatsApp lives in section
+    // 2 but also satisfies the contact step for merchants who only add it.
+    val contactDone = (whatsappNumber.isNotBlank() && whatsappNumber != "+212") ||
+        facebookLink.isNotBlank() || instagramLink.isNotBlank()
     val filledSteps = listOf(mediaDone, detailsDone, locationDone, contactDone).count { it }
     val totalSteps = 4
-    val titleError = remember { mutableStateOf<String?>(null) }
-    val priceError = remember { mutableStateOf<String?>(null) }
-    val stockError = remember { mutableStateOf<String?>(null) }
-    val publishAttempted = remember { mutableStateOf(false) }
-    val scrollState = rememberScrollState()
+    var titleError by rememberSaveable { mutableStateOf<String?>(null) }
+    var priceError by rememberSaveable { mutableStateOf<String?>(null) }
+    var stockError by rememberSaveable { mutableStateOf<String?>(null) }
+    var publishAttempted by rememberSaveable { mutableStateOf(false) }
+    val scrollState = rememberSaveable(saver = androidx.compose.foundation.ScrollState.Saver) {
+        androidx.compose.foundation.ScrollState(0)
+    }
     val missingLabel = buildList {
         if (productImages.isEmpty()) add("الصور")
         if (title.isBlank()) add("الاسم")
         val p = price.toDoubleOrNull()
         if (p == null || !p.isFinite() || p <= 0.0) add("السعر")
     }.takeIf { it.isNotEmpty() }?.joinToString("، ", prefix = "ناقص: ")
+    var showCancelPublishConfirm by remember { mutableStateOf(false) }
+    fun requestBack() {
+        if (isLoading) showCancelPublishConfirm = true else onBack()
+    }
+    androidx.activity.compose.BackHandler(enabled = isLoading) {
+        showCancelPublishConfirm = true
+    }
     fun tryPublish() {
-        publishAttempted.value = true
+        publishAttempted = true
         val p = price.toDoubleOrNull()
         val parsedStock = stock.toIntOrNull()
-        titleError.value = when {
+        titleError = when {
             title.isBlank() -> "اكتب اسم المنتج"
             title.length > 200 -> "اسم المنتج طويل جداً (200 حرف كحد أقصى)"
             else -> null
         }
-        priceError.value = when {
+        priceError = when {
             // "NaN" parses successfully but fails both range comparisons.
             p == null || !p.isFinite() -> "أدخل سعراً صحيحاً"
             p <= 0.0 -> "أدخل سعراً صحيحاً"
             p > 1_000_000.0 -> "السعر خارج النطاق المسموح"
             else -> null
         }
-        stockError.value = when {
+        stockError = when {
             parsedStock == null -> "أدخل كمية صحيحة"
             parsedStock < 0 -> "الكمية لا يمكن أن تكون سالبة"
             parsedStock > 100_000 -> "الكمية خارج النطاق المسموح"
             else -> null
         }
-        if (titleError.value != null || priceError.value != null || stockError.value != null) {
+        if (titleError != null || priceError != null || stockError != null) {
             coroutineScope.launch { scrollState.animateScrollTo(0) }
         }
         when {
-            titleError.value != null -> Toast.makeText(context, titleError.value!!, Toast.LENGTH_SHORT).show()
-            priceError.value != null -> Toast.makeText(context, priceError.value!!, Toast.LENGTH_SHORT).show()
-            stockError.value != null -> Toast.makeText(context, stockError.value!!, Toast.LENGTH_SHORT).show()
+            titleError != null -> Toast.makeText(context, titleError!!, Toast.LENGTH_SHORT).show()
+            priceError != null -> Toast.makeText(context, priceError!!, Toast.LENGTH_SHORT).show()
+            stockError != null -> Toast.makeText(context, stockError!!, Toast.LENGTH_SHORT).show()
             // `p` is a local val, so the compiler can smart-cast it to a
             // non-null Double here because the null case was handled above.
             p == null -> Toast.makeText(context, "أدخل سعراً صحيحاً", Toast.LENGTH_SHORT).show()
@@ -218,13 +231,37 @@ fun AddProductScreen(
             }
         }
     }
+    if (showCancelPublishConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCancelPublishConfirm = false },
+            title = { Text("إلغاء النشر؟", fontWeight = FontWeight.Bold) },
+            text = { Text("جارٍ نشر المنتج الآن. الرجوع سيُلغي العملية ولن يُحفظ المنتج.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCancelPublishConfirm = false
+                    productViewModel.cancelAddProduct()
+                    onBack()
+                }) { Text("إلغاء والرجوع", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCancelPublishConfirm = false }) { Text("متابعة النشر") }
+            }
+        )
+    }
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
-            AddProductTopBar(onBack = onBack, filledSteps = filledSteps)
+            AddProductTopBar(onBack = ::requestBack, filledSteps = filledSteps)
         },
         bottomBar = {
-            AddProductPublishBar(isLoading = isLoading, onPublish = ::tryPublish, readinessLabel = missingLabel)
+            AddProductPublishBar(
+                isLoading = isLoading,
+                onPublish = ::tryPublish,
+                // Readiness line only after the first publish attempt (was:
+                // a permanent red "ناقص:..." nag over a fresh form).
+                readinessLabel = if (publishAttempted) missingLabel else null,
+                onCancelPublish = { productViewModel.cancelAddProduct() }
+            )
         }
     ) { padding ->
         Column(
@@ -350,19 +387,19 @@ fun AddProductScreen(
                     }
                 }
             }
-            EditorSectionCard(number = "2", title = "معلومات المنتج", subtitle = "الاسم والسعر والفئة") {
+            EditorSectionCard(number = "2", title = "معلومات المنتج", subtitle = "الاسم والسعر والفئة", animateEntrance = false) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     GsTextField(
                         value = title,
                         onValueChange = {
                             title = it
-                            if (publishAttempted.value) titleError.value = null
+                            if (publishAttempted) titleError = null
                         },
                         label = "اسم المنتج *",
                         placeholder = "مثال: iPhone 15",
                         leadingIcon = Icons.Default.ShoppingBag,
-                        isError = titleError.value != null,
-                        errorText = titleError.value,
+                        isError = titleError != null,
+                        errorText = titleError,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
@@ -373,12 +410,12 @@ fun AddProductScreen(
                                 // numeric keyboard and the parser agree.
                                 val filtered = it.filter { c -> c.isDigit() || c == '.' || c == ',' }
                                 price = filtered.replace(',', '.')
-                                if (publishAttempted.value) priceError.value = null
+                                if (publishAttempted) priceError = null
                             },
                             label = "السعر *",
                             leadingIcon = Icons.Default.AttachMoney,
-                            isError = priceError.value != null,
-                            errorText = priceError.value,
+                            isError = priceError != null,
+                            errorText = priceError,
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                                 keyboardType = KeyboardType.Decimal
                             ),
@@ -445,12 +482,12 @@ fun AddProductScreen(
                             value = stock,
                             onValueChange = {
                                 stock = it.filter { c -> c.isDigit() }.take(6)
-                                if (publishAttempted.value) stockError.value = null
+                                if (publishAttempted) stockError = null
                             },
                             label = "الكمية",
                             leadingIcon = Icons.Default.Inventory,
-                            isError = stockError.value != null,
-                            errorText = stockError.value,
+                            isError = stockError != null,
+                            errorText = stockError,
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                                 keyboardType = KeyboardType.Number
                             ),
@@ -476,7 +513,7 @@ fun AddProductScreen(
                     )
                 }
             }
-            EditorSectionCard(number = "3", title = "الموقع (اختياري)", subtitle = "اظهر منتجك على الخريطة") {
+            EditorSectionCard(number = "3", title = "الموقع (اختياري)", subtitle = "اظهر منتجك على الخريطة", animateEntrance = false) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
@@ -560,7 +597,7 @@ fun AddProductScreen(
                     )
                 }
             }
-            EditorSectionCard(number = "4", title = "التواصل", subtitle = "اختياري — زيد ثقة المشتري") {
+            EditorSectionCard(number = "4", title = "التواصل", subtitle = "اختياري — زيد ثقة المشتري", animateEntrance = false) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     GsTextField(
                         value = facebookLink,
@@ -647,7 +684,12 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
     }
 }
 @Composable
-private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit, readinessLabel: String? = null) {
+private fun AddProductPublishBar(
+    isLoading: Boolean,
+    onPublish: () -> Unit,
+    readinessLabel: String? = null,
+    onCancelPublish: (() -> Unit)? = null
+) {
     Surface(
         color = LocalAppColors.current.surface,
         shadowElevation = 8.dp,
@@ -680,6 +722,8 @@ private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit, read
                     color = Color.White,
                     strokeWidth = 2.5.dp
                 )
+                Spacer(Modifier.width(10.dp))
+                Text("جارٍ النشر…", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color.White)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(
@@ -697,6 +741,16 @@ private fun AddProductPublishBar(isLoading: Boolean, onPublish: () -> Unit, read
                 }
             }
         }
+        if (isLoading && onCancelPublish != null) {
+            TextButton(
+                onClick = onCancelPublish,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .heightIn(min = 48.dp)
+            ) {
+                Text("إلغاء النشر", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+            }
+        }
         }
     }
 }
@@ -705,12 +759,15 @@ private fun EditorSectionCard(
     number: String,
     title: String,
     subtitle: String,
+    animateEntrance: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    // Entrance stagger only on the first section (was: all four sections
+    // animated in on every entry, four simultaneous slide/fade passes).
     var visible by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
     AnimatedVisibility(
-        visible = visible,
+        visible = visible || !animateEntrance,
         enter = fadeIn(tween(400)) + slideInVertically(tween(400)) { it / 4 }
     ) {
         Column(

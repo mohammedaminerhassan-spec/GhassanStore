@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
@@ -46,44 +47,80 @@ class ProductViewModel @Inject constructor(
     private val _merchantProducts = MutableStateFlow<List<ProductEntity>>(emptyList())
     val merchantProducts: StateFlow<List<ProductEntity>> = _merchantProducts.asStateFlow()
     val favoriteProductIds: StateFlow<Set<String>> = engagementRepository.favoriteProductIds
+    /**
+     * Favorites-mode list source for Home (replaces its old 300-row catalogue
+     * collect + in-memory filter): resolved by id from Room, bounded at 500.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val favoriteProductsList: StateFlow<List<ProductEntity>> = favoriteProductIds
+        .map { it.take(500).toList() }
+        .distinctUntilChanged()
+        .flatMapLatest { ids ->
+            if (ids.isEmpty()) kotlinx.coroutines.flow.flowOf(emptyList())
+            else repository.observeProductsByIds(ids)
+        }
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000), emptyList())
     private val _showOnlyFavorites = MutableStateFlow(false)
     val showOnlyFavorites: StateFlow<Boolean> = _showOnlyFavorites.asStateFlow()
     fun setShowOnlyFavorites(show: Boolean) {
         _showOnlyFavorites.value = show
     }
     val products: StateFlow<List<ProductEntity>> = _allProducts.asStateFlow()
-    val filteredProducts: StateFlow<List<ProductEntity>> = combine(allProducts, favoriteProductIds, showOnlyFavorites) { products, favorites, showFav ->
-        if (showFav) products.filter { it.id in favorites } else products
-    }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000), emptyList())
+    // NOTE: `products` and `allProducts` are two names for the same backing
+    // flow. They cannot be merged to one name yet: Dashboard/AiChat/Chat
+    // screens (J shard) still collect `allProducts` while Home/Categories/
+    // ProductDetails collect `products`. Main agent: dedupe once J removes
+    // its catalogue collects.
+    // (VM-side filteredProducts deleted: zero screen readers — Home applies
+    // its own category/search/favorite filtering in derivedStateOf.)
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-    private val _draftTitle = MutableStateFlow("")
-    val draftTitle: StateFlow<String> = _draftTitle.asStateFlow()
-    private val _draftDescription = MutableStateFlow("")
-    val draftDescription: StateFlow<String> = _draftDescription.asStateFlow()
-    private val _draftPrice = MutableStateFlow("")
-    val draftPrice: StateFlow<String> = _draftPrice.asStateFlow()
-    private val _draftQuantity = MutableStateFlow(1)
-    val draftQuantity: StateFlow<Int> = _draftQuantity.asStateFlow()
-    private val _draftCategory = MutableStateFlow("")
-    val draftCategory: StateFlow<String> = _draftCategory.asStateFlow()
-    private val _draftCurrency = MutableStateFlow("MAD")
-    val draftCurrency: StateFlow<String> = _draftCurrency.asStateFlow()
-    private val _draftLogoUri = MutableStateFlow("")
-    val draftLogoUri: StateFlow<String> = _draftLogoUri.asStateFlow()
-    private val _draftImagesUris = MutableStateFlow("")
-    val draftImagesUris: StateFlow<String> = _draftImagesUris.asStateFlow()
-    private val _draftReelsUri = MutableStateFlow("")
-    val draftReelsUri: StateFlow<String> = _draftReelsUri.asStateFlow()
-    private val _draftWhatsAppNumber = MutableStateFlow("")
-    val draftWhatsAppNumber: StateFlow<String> = _draftWhatsAppNumber.asStateFlow()
+    // Draft field block deleted: grep showed zero screen readers (AddProduct
+    // owns its form state via rememberSaveable).
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
     fun setSearchQuery(q: String) { _searchQuery.value = q }
+    /**
+     * 300ms-debounced view of [searchQuery] for feed queries: Home feeds its
+     * text field into the VM-owned [searchQuery] and consumes this for both
+     * the Room paging source and the server pagedProducts source, so a query
+     * restart happens once per pause in typing, not per keystroke.
+     */
+    @OptIn(FlowPreview::class)
+    val debouncedSearchQuery: StateFlow<String> = _searchQuery
+        .debounce(300)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000), "")
+    /**
+     * Pure catalog merge for CategoriesBrowser (remote page wins, local
+     * matches fill in, deduped by id). Runs on the caller's dispatcher —
+     * the screen invokes it inside produceState(Dispatchers.Default).
+     */
+    fun mergeCatalogProducts(
+        remote: List<ProductEntity>,
+        local: List<ProductEntity>,
+        category: String,
+        query: String
+    ): List<ProductEntity> {
+        val cleanQuery = query.trim().lowercase()
+        val localMatches = local.filter { p ->
+            val catMatch = category == "الكل" || p.category.trim().equals(category, ignoreCase = true)
+            val qMatch = cleanQuery.isEmpty() ||
+                p.title.lowercase().contains(cleanQuery) ||
+                p.description.lowercase().contains(cleanQuery) ||
+                p.merchantName.lowercase().contains(cleanQuery) ||
+                p.category.lowercase().contains(cleanQuery)
+            catMatch && qMatch
+        }
+        val byId = LinkedHashMap<String, ProductEntity>()
+        remote.forEach { byId[it.id] = it }
+        localMatches.forEach { if (!byId.containsKey(it.id)) byId[it.id] = it }
+        return byId.values.toList()
+    }
     @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun pagedLocalProducts(category: String, query: String = ""): Flow<PagingData<ProductEntity>> =
         repository.getPagedLocalProducts(category, query).cachedIn(viewModelScope)
@@ -247,11 +284,12 @@ class ProductViewModel @Inject constructor(
         onResult: ((ProductAddResult) -> Unit)? = null
     ) {
         _isLoading.value = true
-        viewModelScope.launch {
+        publishJob?.cancel()
+        publishJob = viewModelScope.launch {
             try {
                 val result = repository.addProduct(title, description, category, quantity, price, currency, logoUri, imagesUris, reelsUri, null, latitude, longitude, address, commercialZone, facebookLink, instagramLink, whatsappNumber ?: "", barcodeValue, barcodeImageUri, barcodeType)
                 if (result.acceptedByServer) {
-                    clearDraft()
+                    // (draft state deleted with the draft block — nothing to clear)
                 } else if (result.savedLocally) {
                     _error.value = "تم الحفظ محلياً وسينشر تلقائياً عند توفر الاتصال"
                 } else {
@@ -260,9 +298,7 @@ class ProductViewModel @Inject constructor(
                 onResult?.invoke(result)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (e: Throwable) {
-                // Throwable: an OOM during multi-image copy/upload must become
-                // an error state, not a process kill on publish.
+            } catch (e: Exception) {
                 _error.value = userErrorString(e)
                 onResult?.invoke(ProductAddResult(false, false, "error", false))
             } finally {
@@ -270,6 +306,14 @@ class ProductViewModel @Inject constructor(
             }
         }
     }
+    private var publishJob: Job? = null
+    /** Cancel an in-flight publish (AddProduct back-confirm / cancel button). */
+    fun cancelAddProduct() {
+        publishJob?.cancel()
+        publishJob = null
+        _isLoading.value = false
+    }
+    val isPublishing: StateFlow<Boolean> = _isLoading.asStateFlow()
     fun updateProduct(product: ProductEntity, onResult: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch {
             val ok = try {
@@ -294,39 +338,13 @@ class ProductViewModel @Inject constructor(
             onResult?.invoke(ok)
         }
     }
-    fun purchaseProduct(id: String, count: Int, onComplete: (Boolean) -> Unit) {
-        viewModelScope.launch {
-            val success = repository.purchaseProduct(id, count)
-            onComplete(success)
-        }
-    }
+    // purchaseProduct deleted: zero UI callers (ProductDetails orders via
+    // OrdersViewModel.submitOrder / OrdersRepository.submitOrder).
     fun toggleFavorite(productId: String) {
         viewModelScope.launch { engagementRepository.toggleFavorite(productId) }
     }
     fun toggleShowOnlyFavorites() {
         _showOnlyFavorites.value = !_showOnlyFavorites.value
-    }
-    fun setDraftTitle(value: String) { _draftTitle.value = value }
-    fun setDraftDescription(value: String) { _draftDescription.value = value }
-    fun setDraftPrice(value: String) { _draftPrice.value = value }
-    fun setDraftQuantity(value: Int) { _draftQuantity.value = value }
-    fun setDraftCategory(value: String) { _draftCategory.value = value }
-    fun setDraftCurrency(value: String) { _draftCurrency.value = value }
-    fun setDraftLogoUri(value: String) { _draftLogoUri.value = value }
-    fun setDraftImagesUris(value: String) { _draftImagesUris.value = value }
-    fun setDraftReelsUri(value: String) { _draftReelsUri.value = value }
-    fun setDraftWhatsAppNumber(value: String) { _draftWhatsAppNumber.value = value }
-    fun clearDraft() {
-        _draftTitle.value = ""
-        _draftDescription.value = ""
-        _draftPrice.value = ""
-        _draftQuantity.value = 1
-        _draftCategory.value = ""
-        _draftCurrency.value = "MAD"
-        _draftLogoUri.value = ""
-        _draftImagesUris.value = ""
-        _draftReelsUri.value = ""
-        _draftWhatsAppNumber.value = ""
     }
     fun clearError() { _error.value = null }
 }

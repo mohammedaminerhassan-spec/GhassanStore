@@ -26,6 +26,7 @@ class SyncManager(private val context: Context) {
             .setConstraints(
                 androidx.work.Constraints.Builder()
                     .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true)
                     .build()
             )
             .setBackoffCriteria(
@@ -46,6 +47,7 @@ class SyncManager(private val context: Context) {
             .setConstraints(
                 androidx.work.Constraints.Builder()
                     .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true)
                     .build()
             )
             .setBackoffCriteria(
@@ -54,9 +56,11 @@ class SyncManager(private val context: Context) {
             )
             .addTag("manual_sync")
             .build()
+        // G-25: ONE unique name for every immediate flush; KEEP never
+        // restarts a running flush (SyncStore also mutex-guards internally).
         workManager.enqueueUniqueWork(
-            "manual_sync",
-            ExistingWorkPolicy.REPLACE,
+            UNIQUE_SYNC_FLUSH,
+            ExistingWorkPolicy.KEEP,
             syncRequest
         )
     }
@@ -70,6 +74,7 @@ class SyncManager(private val context: Context) {
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .setRequiresBatteryNotLow(true)
                     .build()
             )
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
@@ -88,5 +93,6 @@ class SyncManager(private val context: Context) {
     fun getWorkStatus() = workManager.getWorkInfosByTagLiveData("periodic_sync")
     companion object {
         const val TAG_REEL_UPLOAD = "reel_upload"
+        const val UNIQUE_SYNC_FLUSH = "sync_flush"
     }
 }

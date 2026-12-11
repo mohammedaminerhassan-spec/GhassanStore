@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -49,6 +50,8 @@ import com.example.ui.components.*
 import com.example.ui.components.GsDivider
 import androidx.paging.compose.collectAsLazyPagingItems
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
@@ -65,19 +68,27 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
-    val products by productViewModel.products.collectAsStateWithLifecycle()
+    // No 300-row catalogue collect here anymore: the grid is paging-driven
+    // and favorites mode resolves by id (favoriteProductsList).
     val favoriteProductIds by productViewModel.favoriteProductIds.collectAsStateWithLifecycle()
+    val favoriteProducts by productViewModel.favoriteProductsList.collectAsStateWithLifecycle()
     val showOnlyFavorites by productViewModel.showOnlyFavorites.collectAsStateWithLifecycle()
     val isLoading by productViewModel.isLoading.collectAsStateWithLifecycle()
     val isRefreshing by productViewModel.isRefreshing.collectAsStateWithLifecycle()
     val orders by ordersViewModel.orders.collectAsStateWithLifecycle()
     val ordersCount = orders.size
     val isOffline by rememberIsOffline()
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    // Room paging (localPagedProducts) is the single grid source, including
-    // search (server-synced Room rows queried by title/description via
-    // getPagedProductsByQuery). Only favorites mode still filters the
-    // bounded in-memory snapshot (see filteredProducts).
+    // Search text is screen-local (saveable); the VM-owned searchQuery
+    // StateFlow receives it debounced (300ms via snapshotFlow) and drives
+    // BOTH feed sources, so a keystroke no longer restarts paging.
+    var searchText by rememberSaveable { mutableStateOf("") }
+    val searchQuery by productViewModel.searchQuery.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        snapshotFlow { searchText }
+            .debounce(300)
+            .distinctUntilChanged()
+            .collect { productViewModel.setSearchQuery(it) }
+    }
     var activeCategory by rememberSaveable { mutableStateOf("الكل") }
     val localProductsFlow = remember(activeCategory, searchQuery) {
         productViewModel.pagedLocalProducts(
@@ -85,28 +96,34 @@ fun HomeScreen(
             searchQuery.trim()
         )
     }
-    val localPagedProducts = localProductsFlow.collectAsLazyPagingItems()
+    val localOnlyPagedProducts = localProductsFlow.collectAsLazyPagingItems()
+    // Server paging source (cursor via headers handled in ProductStore):
+    // used whenever the debounced query is non-empty.
+    val serverPagedProducts = productViewModel.pagedProducts.collectAsLazyPagingItems()
     val usePagedFeed = !showOnlyFavorites
+    val useServerSearch = usePagedFeed && searchQuery.isNotBlank()
+    val feedPagedProducts = if (useServerSearch) serverPagedProducts else localOnlyPagedProducts
     val serverPageRevision by productViewModel.serverPageRevision.collectAsStateWithLifecycle()
     // When a server page contains no products in the selected category, allow
     // a small auto-fill burst, then expose a manual continuation instead of
     // silently stopping or draining the entire remote catalogue.
     var emptyCategoryPageBurst by remember(activeCategory) { mutableIntStateOf(0) }
     var lastCategoryItemCount by remember(activeCategory) { mutableIntStateOf(0) }
-    val filteredProducts by remember(products, activeCategory, searchQuery, showOnlyFavorites, favoriteProductIds) {
+    // Favorites mode only: category/search filter over the id-resolved
+    // favorites list (no catalogue collect).
+    val filteredFavorites by remember(favoriteProducts, activeCategory, searchQuery) {
         derivedStateOf {
-            products.filter { product ->
+            favoriteProducts.filter { product ->
                 val matchesCategory = activeCategory == "الكل" || product.category == activeCategory
                 val matchesSearch = searchQuery.isEmpty() ||
                         product.title.contains(searchQuery, ignoreCase = true) ||
                         product.description.contains(searchQuery, ignoreCase = true)
-                val matchesFavorite = !showOnlyFavorites || favoriteProductIds.contains(product.id)
-                matchesCategory && matchesSearch && matchesFavorite
+                matchesCategory && matchesSearch
             }
         }
     }
-    val filteredProductPairs by remember(filteredProducts) {
-        derivedStateOf { filteredProducts.chunked(2) }
+    val filteredProductPairs by remember(filteredFavorites) {
+        derivedStateOf { filteredFavorites.chunked(2) }
     }
     // Infinite scroll: the next page of the feed is requested ONLY when the
     // user scrolls to the end of the list. The catalogue is never pulled in
@@ -122,25 +139,25 @@ fun HomeScreen(
         }
     }
     LaunchedEffect(activeCategory) {
-        lastCategoryItemCount = localPagedProducts.itemCount
+        lastCategoryItemCount = feedPagedProducts.itemCount
         emptyCategoryPageBurst = 0
     }
-    LaunchedEffect(activeCategory, localPagedProducts.itemCount) {
-        if (localPagedProducts.itemCount != lastCategoryItemCount) {
-            lastCategoryItemCount = localPagedProducts.itemCount
+    LaunchedEffect(activeCategory, feedPagedProducts.itemCount) {
+        if (feedPagedProducts.itemCount != lastCategoryItemCount) {
+            lastCategoryItemCount = feedPagedProducts.itemCount
             // Matching products arrived (or the selected feed was reset).
             emptyCategoryPageBurst = 0
         }
     }
     LaunchedEffect(
         nearEndOfFeed,
-        localPagedProducts.itemCount,
+        feedPagedProducts.itemCount,
         activeCategory,
         searchQuery,
         showOnlyFavorites,
         serverPageRevision
     ) {
-        if (nearEndOfFeed && usePagedFeed) {
+        if (nearEndOfFeed && usePagedFeed && !useServerSearch) {
             if (emptyCategoryPageBurst < 3) {
                 emptyCategoryPageBurst += 1
                 productViewModel.loadMoreProducts()
@@ -171,18 +188,20 @@ fun HomeScreen(
         LazyColumn(
             state = homeListState,
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 96.dp)
+            // Bottom inset comes from the NavHost/Scaffold padding only
+            // (was a hardcoded 96dp double-counted under the bottom bar).
+            contentPadding = PaddingValues(bottom = 16.dp)
         ) {
             item {
                 OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
+                    value = searchText,
+                    onValueChange = { searchText = it },
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     placeholder = { Text("ابحث عن منتج...", color = LocalAppColors.current.onSurfaceMuted) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
                     trailingIcon = {
-                        if (searchQuery.isNotBlank()) {
-                            IconButton(onClick = { searchQuery = "" }) {
+                        if (searchText.isNotBlank()) {
+                            IconButton(onClick = { searchText = "" }) {
                                 Icon(Icons.Default.Close, contentDescription = "مسح", tint = LocalAppColors.current.onSurfaceMuted)
                             }
                         }
@@ -193,7 +212,7 @@ fun HomeScreen(
                     ),
                     keyboardActions = androidx.compose.foundation.text.KeyboardActions(
                         onSearch = {
-                            val q = searchQuery.trim()
+                            val q = searchText.trim()
                             if (q.length >= 2) productViewModel.addSearchQuery(q)
                         }
                     ),
@@ -211,7 +230,7 @@ fun HomeScreen(
             item {
                 HeroBannerCarousel(onBannerClick = { category ->
                     activeCategory = category
-                    searchQuery = ""
+                    searchText = ""
                     productViewModel.setShowOnlyFavorites(false)
                 })
             }
@@ -240,15 +259,15 @@ fun HomeScreen(
                             fontSize = 18.sp,
                             color = LocalAppColors.current.onBackground
                         )
-                        if (usePagedFeed && localPagedProducts.itemCount > 0) {
+                        if (usePagedFeed && feedPagedProducts.itemCount > 0) {
                             Text(
-                                text = "تم تحميل ${localPagedProducts.itemCount} منتج — مرّر للمزيد",
+                                text = "تم تحميل ${feedPagedProducts.itemCount} منتج — مرّر للمزيد",
                                 fontSize = 12.sp,
                                 color = LocalAppColors.current.onSurfaceMuted
                             )
-                        } else if (filteredProducts.isNotEmpty()) {
+                        } else if (filteredFavorites.isNotEmpty()) {
                             Text(
-                                text = "${filteredProducts.size} منتج محلي مطابق",
+                                text = "${filteredFavorites.size} منتج محلي مطابق",
                                 fontSize = 12.sp,
                                 color = LocalAppColors.current.onSurfaceMuted
                             )
@@ -260,19 +279,22 @@ fun HomeScreen(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable {
-                                activeCategory = "الكل"
-                                searchQuery = ""
-                                productViewModel.setShowOnlyFavorites(false)
-                            }
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    activeCategory = "الكل"
+                                    searchText = ""
+                                    productViewModel.setShowOnlyFavorites(false)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 12.dp)
                         )
                     }
                 }
             }
 
-            if ((isLoading && filteredProducts.isEmpty()) ||
-                (usePagedFeed && localPagedProducts.itemCount == 0 &&
-                    localPagedProducts.loadState.refresh is androidx.paging.LoadState.Loading)) {
+            if ((isLoading && filteredFavorites.isEmpty()) ||
+                (usePagedFeed && feedPagedProducts.itemCount == 0 &&
+                    feedPagedProducts.loadState.refresh is androidx.paging.LoadState.Loading)) {
                 // ONE skeleton (was row + grid = ~55 shimmer transitions),
                 // all boxes driven by a single shared transition clock.
                 item {
@@ -280,8 +302,8 @@ fun HomeScreen(
                         ProductGridShimmer(count = 6)
                     }
                 }
-            } else if (usePagedFeed && localPagedProducts.itemCount == 0 &&
-                       localPagedProducts.loadState.refresh is androidx.paging.LoadState.Error) {
+            } else if (usePagedFeed && feedPagedProducts.itemCount == 0 &&
+                       feedPagedProducts.loadState.refresh is androidx.paging.LoadState.Error) {
                 item {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(24.dp),
@@ -289,11 +311,11 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("تعذر تحميل المنتجات", color = LocalAppColors.current.onBackground)
-                        TextButton(onClick = { localPagedProducts.retry() }) { Text("إعادة المحاولة") }
+                        TextButton(onClick = { feedPagedProducts.retry() }) { Text("إعادة المحاولة") }
                     }
                 }
-            } else if ((usePagedFeed && localPagedProducts.itemCount == 0 && !isLoading) ||
-                       (!usePagedFeed && filteredProducts.isEmpty())) {
+            } else if ((usePagedFeed && feedPagedProducts.itemCount == 0 && !isLoading) ||
+                       (!usePagedFeed && filteredFavorites.isEmpty())) {
                 item { EmptyProductsState(showOnlyFavorites = showOnlyFavorites) }
                 if (
                     usePagedFeed &&
@@ -317,7 +339,9 @@ fun HomeScreen(
                     }
                 }
             } else {
-                if (usePagedFeed && filteredProducts.size > 2 && activeCategory == "الكل") {
+                // Featured row peeks the paging snapshot (no catalogue collect).
+                val featuredItems = if (usePagedFeed) feedPagedProducts.itemSnapshotList.items else emptyList()
+                if (usePagedFeed && featuredItems.size > 2 && activeCategory == "الكل" && searchQuery.isBlank()) {
                     item {
                         Column(modifier = Modifier.padding(bottom = 8.dp)) {
                             Text(
@@ -332,7 +356,7 @@ fun HomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                items(filteredProducts.take(8), key = { "h_feat_" + it.id }) { product ->
+                                items(featuredItems.take(8), key = { "h_feat_" + it.id }) { product ->
                                     ProductItemCard(
                                         product = product,
                                         isFavorite = favoriteProductIds.contains(product.id),
@@ -356,7 +380,7 @@ fun HomeScreen(
 
                 if (usePagedFeed) {
                     items(
-                        (localPagedProducts.itemCount + 1) / 2,
+                        (feedPagedProducts.itemCount + 1) / 2,
                         // Stable key by row index. Keying on the peeked product id
                         // changed as soon as a paging placeholder resolved, which
                         // disposed and recreated every row (lost scroll state and
@@ -364,9 +388,9 @@ fun HomeScreen(
                         key = { rowIndex -> "paged_product_row_$rowIndex" }
                     ) { rowIndex ->
                         val firstIndex = rowIndex * 2
-                        val first = localPagedProducts[firstIndex]
+                        val first = feedPagedProducts[firstIndex]
                         val secondIndex = firstIndex + 1
-                        val second = if (secondIndex < localPagedProducts.itemCount) localPagedProducts[secondIndex] else null
+                        val second = if (secondIndex < feedPagedProducts.itemCount) feedPagedProducts[secondIndex] else null
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -397,18 +421,18 @@ fun HomeScreen(
                             }
                         }
                     }
-                    if (localPagedProducts.loadState.append is androidx.paging.LoadState.Loading) {
+                    if (feedPagedProducts.loadState.append is androidx.paging.LoadState.Loading) {
                         item {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) { CircularProgressIndicator(color = MaterialTheme.colorScheme.primary) }
+                            // Skeleton append row instead of a spinner jump.
+                            ShimmerEffectHost {
+                                ProductGridShimmer(count = 2)
+                            }
                         }
                     }
-                    if (localPagedProducts.loadState.append is androidx.paging.LoadState.Error) {
+                    if (feedPagedProducts.loadState.append is androidx.paging.LoadState.Error) {
                         item {
                             TextButton(
-                                onClick = { localPagedProducts.retry() },
+                                onClick = { feedPagedProducts.retry() },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("تعذر تحميل المزيد — إعادة المحاولة") }
                         }
@@ -562,6 +586,8 @@ private fun BannerCard(banner: BannerData, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
+            // Whole banner is the CTA (was: only the small inner chip).
+            .clickable { onClick() }
             .background(
                 Brush.linearGradient(colors = banner.gradient)
             )
@@ -623,15 +649,18 @@ private fun BannerCard(banner: BannerData, onClick: () -> Unit) {
                 onClick = onClick,
                 shape = RoundedCornerShape(AppRadius.sm),
                 color = Color.White.copy(alpha = 0.18f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text(
-                    text = banner.cta,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                )
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxHeight()) {
+                    Text(
+                        text = banner.cta,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                }
             }
         }
         Box(
@@ -760,12 +789,20 @@ fun CategoryRow(
 ) {
     val surfaceVariant = LocalAppColors.current.surfaceVariant
     val primary = MaterialTheme.colorScheme.primary
+    // Featured subset resolved from the shared CategoryConstants by name
+    // (single category source). "ملابس"/"المزيد" have no constant entry:
+    // ملابس is a legacy umbrella name (products store ملابس رجالية/نسائية…)
+    // and المزيد is a navigation action, so both stay local definitions.
     val categories = remember(surfaceVariant, primary) {
+        fun featured(name: String, fallbackIcon: androidx.compose.ui.graphics.vector.ImageVector) =
+            com.example.ui.state.CategoryConstants.byName(name)?.let { c ->
+                CategoryData(c.name, c.icon, primary, surfaceVariant)
+            } ?: CategoryData(name, fallbackIcon, primary, surfaceVariant)
         listOf(
-            CategoryData("سيارات", Icons.Default.DirectionsCar, primary, surfaceVariant),
-            CategoryData("إلكترونيات", Icons.Default.PhoneAndroid, primary, surfaceVariant),
+            featured("سيارات", Icons.Default.DirectionsCar),
+            featured("إلكترونيات", Icons.Default.PhoneAndroid),
             CategoryData("ملابس", Icons.Default.Checkroom, primary, surfaceVariant),
-            CategoryData("منازل", Icons.Default.Home, primary, surfaceVariant),
+            featured("منازل", Icons.Default.Home),
             CategoryData("المزيد", Icons.Default.GridView, primary, surfaceVariant)
         )
     }
@@ -789,7 +826,13 @@ fun CategoryRow(
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.clickable { onCategoryClick(category.name) }
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .selectable(
+                            selected = isSelected,
+                            onClick = { onCategoryClick(category.name) },
+                            role = androidx.compose.ui.semantics.Role.RadioButton
+                        )
                 ) {
                     Surface(
                         shape = RoundedCornerShape(AppRadius.md),
@@ -822,66 +865,7 @@ data class CategoryData(
     val iconColor: Color,
     val bgColor: Color
 )
-@Composable
-fun ProductSkeletonList() {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-    ) {
-        items(5, key = { it }) {
-            ProductItemSkeleton()
-        }
-    }
-}
-@Composable
-fun ProductItemSkeleton() {
-    GsCard(modifier = Modifier.width(160.dp), containerColor = LocalAppColors.current.surfaceVariant) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(115.dp)
-                    .shimmerEffect()
-            )
-            Column(modifier = Modifier.padding(10.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.7f)
-                        .height(14.dp)
-                        .shimmerEffect()
-                        .clip(RoundedCornerShape(4.dp))
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.5f)
-                        .height(16.dp)
-                        .shimmerEffect()
-                        .clip(RoundedCornerShape(4.dp))
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.3f)
-                        .height(10.dp)
-                        .shimmerEffect()
-                        .clip(RoundedCornerShape(4.dp))
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .size(32.dp)
-                        .shimmerEffect()
-                        .clip(CircleShape)
-                )
-            }
-        }
-    }
-}
+// ProductSkeletonList/ProductItemSkeleton deleted: grep-zero callers (ProductGridShimmer is the live skeleton).
 @Composable
 fun EmptyProductsState(showOnlyFavorites: Boolean) {
     Box(
@@ -1043,7 +1027,9 @@ fun ProductItemCard(
                     modifier = Modifier.padding(vertical = 4.dp)
                 ) {
                     Text(
-                        text = formatPrice(product.price, product.currency),
+                        text = remember(product.price, product.currency) {
+                            formatPrice(product.price, product.currency)
+                        },
                         color = LocalAppColors.current.warning,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 15.sp

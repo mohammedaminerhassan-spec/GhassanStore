@@ -3,6 +3,13 @@
     <!-- Include-only: ONLY the non-sensitive UI preferences are backed up.
          Everything else (encrypted session store, databases, files) is
          excluded by omission. Explicit <exclude> entries for paths that
-         are not included are invalid here (FullBackupContent lint). -->
+         are not included are invalid here (FullBackupContent lint).
+         ghassanstore_ui_prefs.xml is now excluded by an <exclude> for the
+         INCLUDED path (per-device working state: search history, drafts —
+         must not restore onto another device). Removing the <include>
+         instead would flip this file to the default back-up-everything
+         behavior. API 31+ devices use data_extraction_rules.xml, which
+         carries the same exclusion. -->
     <include domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
+    <exclude domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
 </full-backup-content>

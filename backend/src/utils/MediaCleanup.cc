@@ -80,34 +80,45 @@ bool fileSizeOfPath(const std::string& p, long long& out) {
 }
 }
 std::string MediaCleanup::storageMode() {
-    const char* m = std::getenv("STORAGE_MODE");
-    if (m && *m) return m;
-    return "local";
+    // M-11: cached static (env is process-lifetime config; signatures unchanged).
+    static const std::string mode = [] {
+        const char* m = std::getenv("STORAGE_MODE");
+        return (m && *m) ? std::string(m) : std::string("local");
+    }();
+    return mode;
 }
 std::string MediaCleanup::uploadBase() {
-    // Explicit deployment override wins (absolute path); the fallbacks keep
-    // the Docker layout working without configuration.
-    if (const char* env = std::getenv("UPLOAD_BASE_DIR"); env && *env && env[0] == '/') {
-        return env;
-    }
-    try {
-        std::error_code ec;
-        if (std::filesystem::is_directory("/app/uploads", ec) && !ec) return "/app/uploads";
-    } catch (...) {}
-    return "./uploads";
+    // M-11: cached static — the is_directory stat ran on every call.
+    static const std::string base = [] {
+        // Explicit deployment override wins (absolute path); the fallbacks keep
+        // the Docker layout working without configuration.
+        if (const char* env = std::getenv("UPLOAD_BASE_DIR"); env && *env && env[0] == '/') {
+            return std::string(env);
+        }
+        try {
+            std::error_code ec;
+            if (std::filesystem::is_directory("/app/uploads", ec) && !ec) return std::string("/app/uploads");
+        } catch (...) {}
+        return std::string("./uploads");
+    }();
+    return base;
 }
 std::string MediaCleanup::publicBaseUrl() {
-    const char* cdn = std::getenv("CDN_BASE_URL");
-    if (cdn && *cdn) {
-        const std::string b = trimSlashRight(cdn);
-        if (!b.empty() && b != "http://" && b != "https://") return b;
-    }
-    const char* base = std::getenv("BASE_URL");
-    if (base && *base) {
-        const std::string b = trimSlashRight(base);
-        if (!b.empty() && b != "http://" && b != "https://") return b;
-    }
-    return "";
+    // M-11: cached static — getenv + string churn on every validation call.
+    static const std::string base = [] {
+        const char* cdn = std::getenv("CDN_BASE_URL");
+        if (cdn && *cdn) {
+            const std::string b = trimSlashRight(cdn);
+            if (!b.empty() && b != "http://" && b != "https://") return b;
+        }
+        const char* envBase = std::getenv("BASE_URL");
+        if (envBase && *envBase) {
+            const std::string b = trimSlashRight(envBase);
+            if (!b.empty() && b != "http://" && b != "https://") return b;
+        }
+        return std::string();
+    }();
+    return base;
 }
 std::string MediaCleanup::publicUrlFor(const std::string& filename) {
     const std::string local = std::string(kProductsPrefix) + filename;
@@ -310,17 +321,23 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
     // The object store serves the public media from its own domain or from
     // a CDN in front of it. Both have to be accepted, otherwise a product
     // created with a direct upload would be rejected by its own URL check.
-    const std::string uploadPublicBase = ::utils::Presigner::instance().config().publicBase;
-    if (!uploadPublicBase.empty()) {
-        const std::string hh = hostOfBase(uploadPublicBase);
+    // M-10: snapshot the presigner config ONCE per validation (was two
+    // config() copies + two mutex-locked snapshots per call).
+    const auto presignCfg = ::utils::Presigner::instance().config();
+    if (!presignCfg.publicBase.empty()) {
+        const std::string hh = hostOfBase(presignCfg.publicBase);
         if (!hh.empty() && (host == hh || endsWith("." + hh))) return true;
     }
-    const std::string uploadEndpoint = ::utils::Presigner::instance().config().endpoint;
-    if (!uploadEndpoint.empty()) {
-        const std::string hh = hostOfBase(uploadEndpoint);
+    if (!presignCfg.endpoint.empty()) {
+        const std::string hh = hostOfBase(presignCfg.endpoint);
         if (!hh.empty() && (host == hh || endsWith("." + hh))) return true;
     }
-    if (const char* extra = std::getenv("STORAGE_PUBLIC_HOSTS")) {
+    // M-10: STORAGE_PUBLIC_HOSTS parsed once and cached (was getenv+split+
+    // lowercase on every URL validation).
+    static const std::vector<std::string> extraHosts = [] {
+        std::vector<std::string> hosts;
+        const char* extra = std::getenv("STORAGE_PUBLIC_HOSTS");
+        if (!extra) return hosts;
         const std::string list = extra;
         size_t i = 0;
         while (i < list.size()) {
@@ -331,11 +348,15 @@ bool MediaCleanup::isAllowedMediaUrl(const std::string& u, bool allowEmpty) {
             if (a != std::string::npos) {
                 one = one.substr(a, b2 - a + 1);
                 for (auto& c : one) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                if (!one.empty() && (host == one || endsWith("." + one))) return true;
+                if (!one.empty()) hosts.push_back(std::move(one));
             }
             if (j == std::string::npos) break;
             i = j + 1;
         }
+        return hosts;
+    }();
+    for (const auto& one : extraHosts) {
+        if (host == one || endsWith("." + one)) return true;
     }
     return false;
 }
@@ -610,6 +631,37 @@ void MediaCleanup::sweepExpired(int retainDays, int orphanGraceDays, std::size_t
             "AND kind IN ('product','reel') "
             "AND created_at < NOW() - make_interval(days => $2::int)",
             retain, grace);
+    } catch (...) {}
+    // M-18 follow-up: orphan-age the remaining kinds ONLY with a per-kind
+    // live-reference check (age alone would delete bytes still referenced
+    // while ref_table stays empty). Reference columns verified against
+    // schema.sql: comments.image_url; merchants.avatar_uri/cover_uri;
+    // messages.media_url/thumbnail_url ('private' assets are referenced
+    // from messages rows like 'chat'). Bounded by the same sweep batch;
+    // assets without a public_url cannot be ref-checked and are excluded.
+    try {
+        db->execSqlSync(
+            "UPDATE media_assets SET deleted_at = created_at + make_interval(days => $1::int) "
+            "WHERE id IN ("
+            "  SELECT m.id FROM media_assets m "
+            "  WHERE m.deleted_at IS NULL AND m.purged_at IS NULL AND m.ref_table = '' AND m.ref_id = '' "
+            "  AND m.kind IN ('comment','avatar','chat','private') "
+            "  AND m.public_url <> '' "
+            "  AND m.created_at < NOW() - make_interval(days => $2::int) "
+            "  AND ("
+            "    (m.kind = 'comment' AND NOT EXISTS ("
+            "      SELECT 1 FROM comments c WHERE c.image_url = m.public_url)) "
+            "    OR (m.kind = 'avatar' AND NOT EXISTS ("
+            "      SELECT 1 FROM merchants mm "
+            "      WHERE mm.avatar_uri = m.public_url OR mm.cover_uri = m.public_url)) "
+            "    OR ((m.kind = 'chat' OR m.kind = 'private') AND NOT EXISTS ("
+            "      SELECT 1 FROM messages msg "
+            "      WHERE msg.media_url = m.public_url OR msg.thumbnail_url = m.public_url)) "
+            "  ) "
+            "  ORDER BY m.created_at ASC "
+            "  LIMIT $3"
+            ")",
+            retain, grace, static_cast<long long>(batch));
     } catch (...) {}
     drogon::orm::Result rows{nullptr};
     try {

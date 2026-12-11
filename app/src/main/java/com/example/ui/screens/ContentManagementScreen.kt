@@ -55,7 +55,9 @@ fun ContentManagementScreen(
     onNavigateToReelEditor: () -> Unit,
     initialOpenAddProduct: Boolean = false,
     onPublishSuccess: () -> Unit = {},
-    onNavigateToAddProduct: () -> Unit = {}
+    onNavigateToAddProduct: () -> Unit = {},
+    onOpenProduct: (String) -> Unit = {},
+    onOpenReelTracking: ((String) -> Unit)? = null
 ) {
     val sessionUser by productViewModel.currentUser.collectAsStateWithLifecycle()
     val merchantProducts by productViewModel.merchantProducts.collectAsStateWithLifecycle()
@@ -77,6 +79,15 @@ fun ContentManagementScreen(
     }
     val reels = remember(merchantReels, myId) {
         if (myId.isBlank()) emptyList() else merchantReels.filter { it.merchantId == myId }
+    }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val visibleProducts = remember(products, searchQuery) {
+        if (searchQuery.isBlank()) products
+        else products.filter { it.title.contains(searchQuery, ignoreCase = true) }
+    }
+    val visibleReels = remember(reels, searchQuery) {
+        if (searchQuery.isBlank()) reels
+        else reels.filter { it.description.contains(searchQuery, ignoreCase = true) }
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -137,15 +148,37 @@ fun ContentManagementScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("ابحث في محتواك…") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "بحث") },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "مسح البحث")
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp)
+            )
+            Spacer(Modifier.height(12.dp))
             if (selectedTab == 0) {
-                ProductsList(products = products,
+                ProductsList(products = visibleProducts,
                     onEdit = { editingProduct = it },
                     onDelete = { product -> pendingDeleteProduct = product },
                     onAdd = { showAddProductSheet = true },
+                    onOpenProduct = onOpenProduct,
+                    hasAnyProducts = products.isNotEmpty(),
                     animProgress = { animProgress.value })
             } else {
-                ReelsList(reels = reels,
+                ReelsList(reels = visibleReels,
                     onDelete = { reel -> pendingDeleteReel = reel },
+                    onAddReel = onNavigateToReelEditor,
+                    onOpenReelTracking = onOpenReelTracking,
+                    hasSearchQuery = searchQuery.isNotBlank(),
                     animProgress = { animProgress.value })
             }
         }
@@ -235,6 +268,8 @@ private fun ProductsList(
     onEdit: (ProductEntity) -> Unit,
     onDelete: (ProductEntity) -> Unit,
     onAdd: () -> Unit,
+    onOpenProduct: (String) -> Unit = {},
+    hasAnyProducts: Boolean = true,
     animProgress: () -> Float
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -250,14 +285,30 @@ private fun ProductsList(
                 }
             }
         }
+        if (products.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Inventory2, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(40.dp))
+                    Text(
+                        text = if (hasAnyProducts) "لا توجد نتائج مطابقة للبحث" else "لا توجد منتجات بعد",
+                        color = LocalAppColors.current.onSurfaceMuted,
+                        fontSize = 14.sp
+                    )
+                }
+            }
+        }
         items(products, key = { it.id }) { product ->
-            ProductManagementCard(product = product, onEdit = { onEdit(product) }, onDelete = { onDelete(product) }, animProgress = animProgress)
+            ProductManagementCard(product = product, onEdit = { onEdit(product) }, onDelete = { onDelete(product) }, onOpen = { onOpenProduct(product.id) }, animProgress = animProgress)
         }
         item { Spacer(Modifier.height(80.dp)) }
     }
 }
 @Composable
-private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, onDelete: () -> Unit, animProgress: () -> Float) {
+private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, onDelete: () -> Unit, onOpen: () -> Unit = {}, animProgress: () -> Float) {
     val displayImage = remember(product.logoUri, product.imagesUris) {
         val raw = when {
             product.logoUri.isNotBlank() && product.logoUri != "default_logo" && product.logoUri != "placeholder" -> product.logoUri
@@ -267,6 +318,7 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
         if (raw.isBlank()) "" else com.example.core.util.MediaUtils.resolveMediaUrl(raw)
     }
     Card(
+        onClick = onOpen,
         // Read the animation in the draw phase: reading it in composition
         // recomposed the whole list on every frame.
         modifier = Modifier.fillMaxWidth().graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
@@ -306,17 +358,53 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
     }
 }
 @Composable
-private fun ReelsList(reels: List<ReelEntity>, onDelete: (ReelEntity) -> Unit, animProgress: () -> Float) {
+private fun ReelsList(
+    reels: List<ReelEntity>,
+    onDelete: (ReelEntity) -> Unit,
+    onAddReel: () -> Unit = {},
+    onOpenReelTracking: ((String) -> Unit)? = null,
+    hasSearchQuery: Boolean = false,
+    animProgress: () -> Float
+) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Box(
+                modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primary).clickable { onAddReel() },
+                contentAlignment = Alignment.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.VideoCall, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Text("إنشاء ريلز جديد", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+            }
+        }
+        if (reels.isEmpty()) {
+            item {
+                Text(
+                    text = if (hasSearchQuery) "لا توجد نتائج مطابقة للبحث" else "لا توجد ريلز بعد — أنشئ أول ريلز من الزر أعلاه",
+                    color = LocalAppColors.current.onSurfaceMuted,
+                    fontSize = 14.sp,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+            }
+        }
         items(reels, key = { it.id }) { reel ->
-            ReelManagementCard(reel = reel, onDelete = { onDelete(reel) }, animProgress = animProgress)
+            ReelManagementCard(
+                reel = reel,
+                onDelete = { onDelete(reel) },
+                onOpen = onOpenReelTracking?.let { open -> { open(reel.id) } },
+                animProgress = animProgress
+            )
         }
         item { Spacer(Modifier.height(80.dp)) }
     }
 }
 @Composable
-private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, animProgress: () -> Float) {
+private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, onOpen: (() -> Unit)? = null, animProgress: () -> Float) {
     Card(
+        onClick = onOpen ?: {},
         // Read the animation in the draw phase: reading it in composition
         // recomposed the whole list on every frame.
         modifier = Modifier.fillMaxWidth().graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
@@ -366,7 +454,13 @@ private fun SimpleAddProductSheet(
     var category by rememberSaveable { mutableStateOf("إلكترونيات") }
     var currency by rememberSaveable { mutableStateOf("MAD") }
     var description by rememberSaveable { mutableStateOf("") }
-    var whatsappNumber by rememberSaveable { mutableStateOf("+212") }
+    val sessionUser by productViewModel.currentUser.collectAsStateWithLifecycle()
+    // Prefilled from the seller's own phone (editors previously had NO field
+    // and every product saved the literal "+212" prefix as its WhatsApp).
+    var whatsappNumber by rememberSaveable(sessionUser?.id) {
+        mutableStateOf(sessionUser?.phone?.takeIf { it.isNotBlank() } ?: "+212")
+    }
+    var isSubmitting by remember { mutableStateOf(false) }
     var categoryExpanded by rememberSaveable { mutableStateOf(false) }
     var currencyExpanded by rememberSaveable { mutableStateOf(false) }
     var productImages by rememberSaveable(stateSaver = listSaver<List<String>, String>(save = { it }, restore = { it })) { mutableStateOf(listOf<String>()) }
@@ -376,7 +470,7 @@ private fun SimpleAddProductSheet(
     val categories = listOf("إلكترونيات", "سيارات", "ملابس", "منازل", "هواتف", "حواسيب", "ساعات", "عقارات", "أدوات", "صحة وجمال", "رياضة", "كتب", "ألعاب", "خدمات", "أخرى")
     val currencies = listOf("MAD", "USD", "EUR", "GBP", "SAR")
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
         containerColor = LocalAppColors.current.surfaceVariant,
         dragHandle = { BottomSheetDefaults.DragHandle(color = LocalAppColors.current.borderBright) }
     ) {
@@ -404,6 +498,7 @@ private fun SimpleAddProductSheet(
                 }
             }
             GsTextField(value = stock, onValueChange = { stock = it }, label = "الكمية المتاحة", leadingIcon = Icons.Default.Inventory, modifier = Modifier.fillMaxWidth())
+            GsTextField(value = whatsappNumber, onValueChange = { whatsappNumber = it }, label = "رقم واتساب للطلبات", placeholder = "+2126XXXXXXXX", leadingIcon = Icons.Default.Phone, modifier = Modifier.fillMaxWidth())
             GsTextField(value = description, onValueChange = { description = it }, label = "الوصف التسويقي", placeholder = "اكتب وصفاً جذاباً...", modifier = Modifier.fillMaxWidth().height(100.dp), singleLine = false)
             Text("صور المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
@@ -419,7 +514,7 @@ private fun SimpleAddProductSheet(
                 items(productImages.size) { index ->
                     Box(modifier = Modifier.size(100.dp).clip(RoundedCornerShape(AppRadius.md)).background(LocalAppColors.current.surfaceVariant)) {
                         AsyncImage(model = productImages[index], contentDescription = "Image $index", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        IconButton(onClick = { productImages = productImages.toMutableList().also { it.removeAt(index) } }, modifier = Modifier.align(Alignment.TopEnd).size(28.dp).padding(4.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape)) {
+                        IconButton(onClick = { productImages = productImages.toMutableList().also { it.removeAt(index) } }, modifier = Modifier.align(Alignment.TopEnd).size(48.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape)) {
                             Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                     }
@@ -428,31 +523,48 @@ private fun SimpleAddProductSheet(
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
+                    if (isSubmitting) return@Button
                     val p = price.toDoubleOrNull()
                     when {
                         title.isBlank() -> Toast.makeText(context, "اكتب اسم المنتج", Toast.LENGTH_SHORT).show()
                         p == null || p <= 0 -> Toast.makeText(context, "أدخل سعراً صحيحاً", Toast.LENGTH_SHORT).show()
                         else -> {
+                            isSubmitting = true
                             productViewModel.addProduct(title, description, category, stock.toIntOrNull() ?: 10, p, currency, productImages.firstOrNull() ?: "", productImages.joinToString(","), "", whatsappNumber) { result ->
+                                isSubmitting = false
                                 when {
-                                    result.acceptedByServer && result.isVisible && result.moderationStatus == "approved" ->
+                                    result.acceptedByServer && result.isVisible && result.moderationStatus == "approved" -> {
                                         Toast.makeText(context, "تم نشر المنتج بنجاح", Toast.LENGTH_SHORT).show()
-                                    result.acceptedByServer && result.moderationStatus == "pending" ->
+                                        onDismiss()
+                                    }
+                                    result.acceptedByServer && result.moderationStatus == "pending" -> {
                                         Toast.makeText(context, "تم إرسال المنتج للمراجعة، وسيظهر بعد الموافقة", Toast.LENGTH_LONG).show()
-                                    result.savedLocally ->
+                                        onDismiss()
+                                    }
+                                    result.savedLocally -> {
                                         Toast.makeText(context, "تم الحفظ محلياً — سيُنشر عند توفر الاتصال", Toast.LENGTH_LONG).show()
+                                        onDismiss()
+                                    }
                                     else ->
+                                        // Keep the sheet open on failure so the
+                                        // typed form isn't lost.
                                         Toast.makeText(context, "تعذر إرسال المنتج", Toast.LENGTH_LONG).show()
                                 }
                             }
-                            onDismiss()
                         }
                     }
                 },
+                enabled = !isSubmitting,
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                 shape = RoundedCornerShape(AppRadius.sm)
-            ) { Text("نشر المنتج في المتجر", color = Color.White, fontWeight = FontWeight.Bold) }
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                } else {
+                    Text("نشر المنتج في المتجر", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("إلغاء", color = LocalAppColors.current.onSurfaceMuted) }
         }
     }
@@ -468,6 +580,7 @@ private fun EditProductDialog(
     var price by remember { mutableStateOf(product.price.toString()) }
     var stock by remember { mutableStateOf(product.quantity.toString()) }
     var description by remember { mutableStateOf(product.description) }
+    var editError by remember { mutableStateOf<String?>(null) }
     var productImages by remember {
         mutableStateOf(
             if (product.imagesUris.isNotBlank()) product.imagesUris.split(",")
@@ -483,7 +596,10 @@ private fun EditProductDialog(
         containerColor = LocalAppColors.current.surfaceVariant,
         title = { Text("تعديل المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
                 GsTextField(value = title, onValueChange = { title = it }, label = "اسم المنتج", modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                     GsTextField(value = price, onValueChange = { price = it }, label = "السعر", modifier = Modifier.weight(1f))
@@ -501,19 +617,33 @@ private fun EditProductDialog(
                     items(productImages.size) { index ->
                         Box(modifier = Modifier.size(80.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceVariant)) {
                             AsyncImage(model = productImages[index], contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                            IconButton(onClick = { productImages = productImages.toMutableList().also { it.removeAt(index) } }, modifier = Modifier.align(Alignment.TopEnd).size(24.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape)) {
+                            IconButton(onClick = { productImages = productImages.toMutableList().also { it.removeAt(index) } }, modifier = Modifier.align(Alignment.TopEnd).size(48.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape)) {
                                 Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                             }
                         }
                     }
                 }
+                editError?.let { errorText ->
+                    Text(errorText, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                }
             }
         },
         confirmButton = {
             Button(onClick = {
-                val newPrice = price.toDoubleOrNull() ?: product.price
-                val newStock = stock.toIntOrNull() ?: product.quantity
-                onSave(product.copy(title = title, price = newPrice, quantity = newStock, description = description, imagesUris = productImages.joinToString(","), logoUri = productImages.firstOrNull() ?: ""))
+                val parsedPrice = price.toDoubleOrNull()
+                val parsedStock = stock.toIntOrNull()
+                val hadImages = product.imagesUris.isNotBlank() ||
+                    (product.logoUri.isNotBlank() && product.logoUri != "default_logo")
+                editError = when {
+                    title.isBlank() -> "اسم المنتج مطلوب"
+                    parsedPrice == null || parsedPrice <= 0 -> "أدخل سعراً صحيحاً أكبر من صفر"
+                    parsedStock == null || parsedStock < 0 -> "أدخل كمية صحيحة (0 أو أكثر)"
+                    hadImages && productImages.isEmpty() -> "لا يمكن حذف جميع الصور — أضف صورة واحدة على الأقل أو ألغِ الحذف"
+                    else -> null
+                }
+                if (editError == null) {
+                    onSave(product.copy(title = title.trim(), price = parsedPrice!!, quantity = parsedStock!!, description = description, imagesUris = productImages.joinToString(","), logoUri = productImages.firstOrNull() ?: ""))
+                }
             }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) { Text("حفظ", color = Color.White) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء", color = LocalAppColors.current.onSurfaceMuted) } }

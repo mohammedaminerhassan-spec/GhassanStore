@@ -2,15 +2,18 @@ package com.example.data.repository
 internal fun parseErrorCode(response: retrofit2.Response<*>): String {
     return try {
         response.errorBody()?.use { body ->
-            // Error bodies are one-shot and unbounded in theory: a proxy HTML
-            // error page must not be slurped whole just to read a code.
-            val length = body.contentLength()
-            if (length > 64L * 1024L) return@use ""
-            var raw = body.string()
-            if (raw.length > 64 * 1024) raw = raw.substring(0, 64 * 1024)
+            // M-13: bounded peek — contentLength is -1 for chunked bodies, so
+            // body.string() could slurp an unbounded proxy HTML error page.
+            // request() stops at EOF/64KiB without consuming more than that.
+            val source = body.source()
+            val available = try { source.request(64L * 1024L) } catch (_: Exception) { false }
+            if (!available && source.buffer.size == 0L) return@use ""
+            val raw = source.buffer.snapshot().utf8()
             val json = org.json.JSONObject(raw)
             json.optString("error").ifEmpty { json.optString("code") }
         } ?: ""
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: Exception) {
         ""
     }

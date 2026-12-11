@@ -6,7 +6,7 @@ import com.example.core.security.SecureStorageUnavailableException
 import com.example.core.security.StorageKeys
 import com.example.data.ai.remote.AuthApiService
 import com.example.data.ai.remote.LoginResponseDto
-import com.example.data.ai.remote.TokenStore
+import com.example.core.security.TokenStore
 import com.example.data.database.ShopDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob

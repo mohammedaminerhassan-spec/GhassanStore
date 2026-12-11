@@ -107,6 +107,20 @@ class ChatWebSocketClient @Inject constructor(
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val events: SharedFlow<ChatWsEvent> = _events.asSharedFlow()
+    // G-19: NewMessage gets its own deep-buffer flow — ephemeral typing /
+    // presence floods on `events` can no longer evict undelivered messages.
+    // NOTE for UI shard: ChatViewModel must collect `messageEvents` for
+    // NewMessage and `events` for everything else.
+    private val _messageEvents = MutableSharedFlow<ChatWsEvent.NewMessage>(
+        replay = 0,
+        extraBufferCapacity = 8192,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val messageEvents: SharedFlow<ChatWsEvent.NewMessage> = _messageEvents.asSharedFlow()
+    private val connectLock = Any()
+    private fun currentToken(): String? =
+        com.example.core.security.TokenStore.getToken()
+            ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
     private val _connectionState = MutableStateFlow(false)
     val connectionState: StateFlow<Boolean> = _connectionState.asStateFlow()
     private val _liveEvents = MutableSharedFlow<ChatLiveEvent>(
@@ -118,7 +132,7 @@ class ChatWebSocketClient @Inject constructor(
     @Volatile
     var onReconnected: (() -> Unit)? = null
     fun connect(url: String) {
-        if (secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) return
+        if (currentToken().isNullOrBlank()) return
         // A malformed BASE_URL used to throw from Request.Builder().url() on
         // every reconnect attempt. Fail once, quietly, instead.
         if (url.toHttpUrlOrNull() == null) {
@@ -129,7 +143,6 @@ class ChatWebSocketClient @Inject constructor(
         targetUrl = url
         scope = appScope
         reconnectAttempt = 0
-        generation.incrementAndGet()
         doConnect()
     }
     // Process-lifetime entry point (MainActivity on login, ChatInboxPersister
@@ -145,12 +158,17 @@ class ChatWebSocketClient @Inject constructor(
         connect("$wsBase/api/v1/ws/chat")
     }
     private fun doConnect() {
+        // G-21: socket creation is serialized; generation bumps inside the
+        // lock so concurrent connects cannot leak orphan sockets.
+        synchronized(connectLock) { doConnectLocked() }
+    }
+    private fun doConnectLocked() {
         try {
+        val gen = generation.incrementAndGet()
         webSocket?.close(1000, "Reconnecting")
         webSocket = null
         _connectionState.value = false
-        val gen = generation.get()
-        val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+        val token = currentToken()
         val request = Request.Builder()
             .url(targetUrl)
             .apply { if (token != null) addHeader("Authorization", "Bearer $token") }
@@ -188,7 +206,9 @@ class ChatWebSocketClient @Inject constructor(
                             val convId = json.optString("conversationId", "")
                             val msgJson = json.optJSONObject("message") ?: return
                             val msg = parseMessage(msgJson)
-                            _events.tryEmit(ChatWsEvent.NewMessage(convId, msg))
+                            if (!_messageEvents.tryEmit(ChatWsEvent.NewMessage(convId, msg))) {
+                                Log.w("ChatWS", "messageEvents buffer full — message conv=$convId may need REST resync")
+                            }
                         }
                         "typing" -> {
                             val convId = json.optString("conversationId", "")
@@ -407,17 +427,29 @@ class ChatWebSocketClient @Inject constructor(
         val ws = webSocket ?: return false
         return try { ws.send(json.toString()) } catch (_: Throwable) { false }
     }
+    /** G-10: persister-side delayed reconnect (never a hard disconnect). */
+    fun reconnectDelayed() {
+        if (targetUrl.isBlank()) {
+            connectDefault()
+            return
+        }
+        scheduleReconnect()
+    }
     private fun scheduleReconnect() {
         // No token (logged out) or no scope (not connected yet): nothing to retry.
-        if (secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) return
+        if (currentToken().isNullOrBlank()) return
         reconnectJob?.cancel()
         val delay = calculateBackoff()
         reconnectAttempt++
         val gen = generation.get()
         reconnectJob = scope?.launch {
-            kotlinx.coroutines.delay(delay)
-            if (gen != generation.get()) return@launch
-            if (!com.example.data.calls.AppForeground.isForeground) return@launch
+            // G-20: background waits reschedule instead of dying silently —
+            // the loop simply re-checks foreground after each backoff.
+            while (true) {
+                kotlinx.coroutines.delay(delay)
+                if (gen != generation.get()) return@launch
+                if (com.example.data.calls.AppForeground.isForeground) break
+            }
             try {
                 doConnect()
             } catch (e: CancellationException) {
@@ -440,23 +472,35 @@ class ChatWebSocketClient @Inject constructor(
         reconnectJob = null
         try { webSocket?.close(1000, "User disconnected") } catch (_: Throwable) {}
         webSocket = null
-        synchronized(subscribedConversations) { subscribedConversations.clear() }
+        // G-19/M-19: subscriptions survive a plain disconnect (reconnect
+        // resubscribes them in onOpen); logout uses clearSubscriptions().
         reconnectAttempt = 0
         hadConnectedBefore = false
         _connectionState.value = false
     }
-    // The reconnect loop used to keep retrying every 30 s while the app was in
-    // the background, waking the radio for nothing: messages are persisted on
-    // the server and re-synced when the socket comes back.
+    fun clearSubscriptions() {
+        synchronized(subscribedConversations) { subscribedConversations.clear() }
+    }
+    // G-20: in background FCM is the wakeup path — close the socket (its
+    // 25s ping otherwise holds the radio forever) unless a call is live.
+    // Messages persist server-side and re-sync on foreground reconnect.
     fun onAppBackground() {
         reconnectJob?.cancel()
         reconnectJob = null
+        val callActive = try {
+            com.example.data.calls.CallSessionManager.session.value != null
+        } catch (_: Exception) { false }
+        if (!callActive) {
+            generation.incrementAndGet()
+            try { webSocket?.close(1001, "Background") } catch (_: Throwable) {}
+            webSocket = null
+            _connectionState.value = false
+        }
     }
     fun onAppForeground() {
         if (!targetUrl.isNullOrBlank() && webSocket == null &&
-            !secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN).isNullOrBlank()) {
+            !currentToken().isNullOrBlank()) {
             reconnectAttempt = 0
-            generation.incrementAndGet()
             doConnect()
         }
     }

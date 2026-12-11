@@ -63,6 +63,8 @@ class ServerProductPagingSource(
                 prevKey = null,
                 nextKey = if (hasMore) nextCursor else null
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             LoadResult.Error(e)
         }

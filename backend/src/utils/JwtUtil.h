@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <string_view>
 #include <memory>
 #include <chrono>
 #include <mutex>
@@ -15,6 +16,20 @@ public:
     std::string generateAccessToken(const std::string& userId, const std::string& email);
     std::string generateRefreshToken(const std::string& userId);
     std::string verifyAccessToken(const std::string& token) const;
+    // M-2 combined verification: one HMAC+parse yields both uid and exp.
+    // ChatWsController previously called verifyAccessToken() then tokenExp()
+    // (a second base64 decode + simdjson parse of the same token per
+    // connect); it should migrate to this to remove the double parse.
+    // Old APIs above stay working for parallel callers.
+    struct AccessVerification {
+        bool ok{false};
+        std::string userId;
+        long long expSec{0};
+    };
+    AccessVerification verifyAccessTokenWithExp(std::string_view token) const;
+    AccessVerification verifyAccessTokenWithExp(const std::string& token) const {
+        return verifyAccessTokenWithExp(std::string_view(token));
+    }
     // Full verification for type=refresh tokens (signature, exp/iat, iss/aud,
     // sub). Returns the subject userId, or "" on any failure. Callers must
     // use this instead of re-implementing checks against the raw secret.
@@ -47,7 +62,15 @@ private:
         mutable std::mutex mtx;
         std::unordered_map<std::string, VerifyCacheEntry> map;
         std::list<std::string> lru;
+        // M-2 negative cache: digest -> failure time. Forged-token floods
+        // repeat the same bad token; caching the rejection for a few
+        // seconds (bounded per shard) skips repeat HMAC+parse. Tokens are
+        // immutable, so a rejected token cannot become valid later (exp
+        // only shrinks validity), making this safe.
+        std::unordered_map<std::string, std::chrono::steady_clock::time_point> neg;
     };
+    static constexpr std::size_t kNegCacheMax = 1024;
+    static constexpr long kNegCacheTtlSec = 5;
     static constexpr std::size_t kShards = 4;
     // The cache was 4096 entries with a 20 s TTL. With a 15 minute access
     // token lifetime and a busy marketplace, that is a 3x miss rate on every

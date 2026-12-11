@@ -13,7 +13,6 @@
 # -----------------------------------------------------------------------------
 # Optimization Settings
 # -----------------------------------------------------------------------------
--optimizationpasses 7
 -allowaccessmodification
 -overloadaggressively
 -repackageclasses ''
@@ -36,9 +35,12 @@
 -if interface * { @retrofit2.http.* <methods>; }
 -keep,allowobfuscation interface <1>
 
-# Moshi - keep all @JsonClass annotated classes and adapters
--keep class com.example.data.ai.dto.** { *; }
--keep class com.example.data.ai.remote.** { *; }
+# Moshi - narrowed: generated adapters + class NAMES for DTOs (Moshi looks
+# up <Class>$JsonAdapter reflectively, so names must survive; fields and
+# bodies may obfuscate consistently). Remote interfaces are Retrofit
+# proxies (annotation-driven): names kept, bodies obfuscatable.
+-keepnames class com.example.data.ai.dto.**
+-keepnames interface com.example.data.ai.remote.**
 -keep class * implements com.squareup.moshi.JsonAdapter { *; }
 -keep @com.squareup.moshi.JsonClass class * { *; }
 -keep class kotlin.Metadata { *; }
@@ -47,9 +49,12 @@
 -dontwarn kotlin.Unit
 
 # -----------------------------------------------------------------------------
-# Database (Room) - Keep DAOs, Entities, Database
+# Database (Room) - narrowed: entity/DAO class names preserved for Room's
+# reflective lookups; generated impls are kept by the rules below and
+# consumer rules. (Entities themselves are obfuscatable — R8 renames the
+# generated DAO field accesses consistently.)
 # -----------------------------------------------------------------------------
--keep class com.example.data.database.** { *; }
+-keepnames class com.example.data.database.**
 -keepclassmembers class * extends androidx.room.RoomDatabase {
     abstract <methods>;
 }
@@ -106,13 +111,6 @@
 -keep class io.agora.rtc.** { *; }
 -dontwarn io.agora.**
 
-# CameraX (consumer rules handle required keeps)
--dontwarn androidx.camera.**
-
-# OSMDroid
--dontwarn org.osmdroid.**
--keep class org.osmdroid.** { *; }
-
 # Coil (Image Loading - consumer rules handle required keeps)
 -dontwarn coil3.**
 
@@ -135,12 +133,6 @@
 # -----------------------------------------------------------------------------
 -keep class okhttp3.WebSocket { *; }
 -keep class okhttp3.WebSocketListener { *; }
-
-# -----------------------------------------------------------------------------
-# Serialization (Kotlinx Serialization, if used)
-# -----------------------------------------------------------------------------
--keep class kotlinx.serialization.** { *; }
--keep @kotlinx.serialization.Serializable class * { *; }
 
 # -----------------------------------------------------------------------------
 # Security - Remove debug logging, keep security-related code

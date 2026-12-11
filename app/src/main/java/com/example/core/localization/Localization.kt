@@ -1,4 +1,6 @@
 package com.example.core.localization
+import android.util.Log
+import com.example.BuildConfig
 enum class AppLanguage(val code: String, val displayName: String, val isRtl: Boolean) {
     ARABIC("ar", "العربية", true),
     AMAZIGH("am", "ⵜⴰⵎⴰⵣⵉⵖⵜ", false),
@@ -252,7 +254,23 @@ object Localization {
             "pro_store_name_required" to "يرجى إدخال اسم المتجر (حرفان على الأقل)",
             "pro_mode_welcome_title" to "تم التفعيل بنجاح",
             "pro_mode_welcome_body" to "مرحباً بك في الوضع الاحترافي، استمتع بمزايا تجارية مميزة",
-            "understood_btn" to "مفهوم"
+            "understood_btn" to "مفهوم",
+            "no_mail_app" to "لا يوجد تطبيق بريد مثبت على جهازك",
+            "error_password_required" to "أدخل كلمة المرور",
+            "error_password_mismatch" to "كلمتا المرور غير متطابقتين",
+            "error_identifier_required" to "أدخل البريد الإلكتروني أو رقم الهاتف",
+            "error_account_exists" to "هذا الحساب موجود مسبقاً. جرّب تسجيل الدخول.",
+            "error_password_weak" to "كلمة المرور ضعيفة. استخدم 8 أحرف على الأقل.",
+            "pro_mode_free_note" to "مجاني — لا يتطلب اشتراكاً مدفوعاً، ويمكنك تحديث بيانات متجرك في أي وقت.",
+            "chat_typing" to "يكتب الآن...",
+            "chat_reconnecting" to "جارٍ إعادة الاتصال…",
+            "chat_sending" to "جارٍ الإرسال",
+            "chat_uploading" to "جارٍ الرفع…",
+            "chat_seen" to "تمت القراءة",
+            "chat_delivered" to "تم الإرسال",
+            "chat_send_failed" to "فشل الإرسال",
+            "chat_retry" to "إعادة المحاولة",
+            "chat_delete_failed_message" to "حذف الرسالة الفاشلة"
         ),
         AppLanguage.ENGLISH to mapOf(
             "agree_terms" to "I agree to the",
@@ -499,7 +517,23 @@ object Localization {
             "pro_store_name_required" to "Please enter a store name (at least 2 characters)",
             "pro_mode_welcome_title" to "Professional Mode Active",
             "pro_mode_welcome_body" to "Welcome to Professional Mode! Enjoy exclusive business features.",
-            "understood_btn" to "Got it"
+            "understood_btn" to "Got it",
+            "no_mail_app" to "No email app installed on your device",
+            "error_password_required" to "Enter password",
+            "error_password_mismatch" to "Passwords do not match",
+            "error_identifier_required" to "Enter email or phone number",
+            "error_account_exists" to "This account already exists. Try signing in.",
+            "error_password_weak" to "Weak password. Use at least 8 characters.",
+            "pro_mode_free_note" to "Free — no paid subscription required, and you can update your store info anytime.",
+            "chat_typing" to "Typing…",
+            "chat_reconnecting" to "Reconnecting…",
+            "chat_sending" to "Sending…",
+            "chat_uploading" to "Uploading…",
+            "chat_seen" to "Seen",
+            "chat_delivered" to "Delivered",
+            "chat_send_failed" to "Send failed",
+            "chat_retry" to "Retry",
+            "chat_delete_failed_message" to "Delete failed message"
         ),
         AppLanguage.FRENCH to mapOf(
             "agree_terms" to "J'accepte les",
@@ -746,7 +780,23 @@ object Localization {
             "pro_store_name_required" to "Veuillez saisir un nom de boutique (2 caractères min.)",
             "pro_mode_welcome_title" to "Mode Pro Activé",
             "pro_mode_welcome_body" to "Bienvenue en Mode Professionnel, profitez d'avantages commerciaux exclusifs.",
-            "understood_btn" to "Compris"
+            "understood_btn" to "Compris",
+            "no_mail_app" to "Aucune application e-mail installée sur votre appareil",
+            "error_password_required" to "Saisissez le mot de passe",
+            "error_password_mismatch" to "Les mots de passe ne correspondent pas",
+            "error_identifier_required" to "Saisissez l'e-mail ou le numéro de téléphone",
+            "error_account_exists" to "Ce compte existe déjà. Essayez de vous connecter.",
+            "error_password_weak" to "Mot de passe faible. Utilisez au moins 8 caractères.",
+            "pro_mode_free_note" to "Gratuit — aucun abonnement payant requis, et vous pouvez mettre à jour les informations de votre boutique à tout moment.",
+            "chat_typing" to "En train d'écrire…",
+            "chat_reconnecting" to "Reconnexion…",
+            "chat_sending" to "Envoi…",
+            "chat_uploading" to "Téléversement…",
+            "chat_seen" to "Lu",
+            "chat_delivered" to "Envoyé",
+            "chat_send_failed" to "Échec de l'envoi",
+            "chat_retry" to "Réessayer",
+            "chat_delete_failed_message" to "Supprimer le message échoué"
         ),
         AppLanguage.AMAZIGH to mapOf(
             "agree_terms" to "ⵣⵉⴷⵖ ⵖⴰⴼ",
@@ -993,10 +1043,36 @@ object Localization {
             "pro_store_name_required" to "Sekcem isem n tḥanut (2 isekkilen ma drus)",
             "pro_mode_welcome_title" to "Askar Amsadur Yermed",
             "pro_mode_welcome_body" to "Ansuf ɣer Waskar Amsadur, faṛes s yizerfan n tnezzut.",
-            "understood_btn" to "Fehmeɣ"
+            "understood_btn" to "Fehmeɣ",
+            "no_mail_app" to "Ulac usnas n imayl yettwasbed deg umahil-ik",
+            "error_password_required" to "Sekcem awal uffir",
+            "error_password_mismatch" to "Sin wawalen n uffir ur yettwassen ara",
+            "error_identifier_required" to "Sekcem imayl neɣ uṭṭun n tiliɣri",
+            "error_account_exists" to "Amiḍan-agi yella yakan. Kuf.",
+            "error_password_weak" to "Awal uffir ugaraz. Rnu 8 isekkilen ma drus.",
+            "pro_mode_free_note" to "Igellu — ur ilaq ara aḥric. Tzemred ad tseklesd isefka n thanut-ik akken tebɣid.",
+            "chat_typing" to "Yella yettura…",
+            "chat_reconnecting" to "Yella yettulḍ…",
+            "chat_sending" to "Yella yezen…",
+            "chat_uploading" to "Yella yesuffeɣ tura…",
+            "chat_seen" to "Yettwaẓer",
+            "chat_delivered" to "Yettwazen",
+            "chat_send_failed" to "Azen yuḥel",
+            "chat_retry" to "Aḥawel tikelt",
+            "chat_delete_failed_message" to "Kkes izlan yuḥlen"
         )
     )
     fun getString(key: String, language: AppLanguage): String {
-        return translations[language]?.get(key) ?: translations[AppLanguage.ARABIC]?.get(key) ?: key
+        val value = translations[language]?.get(key) ?: translations[AppLanguage.ARABIC]?.get(key)
+        if (value == null) {
+            // F-60: a missing key renders the raw key to the user. Loud in
+            // debug builds so typos/missing translations surface in QA
+            // instead of in production.
+            if (BuildConfig.DEBUG) {
+                Log.w("Localization", "missing translation key='$key' lang=$language")
+            }
+            return key
+        }
+        return value
     }
 }

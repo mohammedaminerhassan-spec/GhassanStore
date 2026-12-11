@@ -37,23 +37,49 @@ fun AccountSettingsScreen(
     onBack: () -> Unit = {}
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
-    val isLoading by authViewModel.isLoading.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var accountInfo by remember { mutableStateOf<UserDto?>(null) }
+    var accountLoading by remember { mutableStateOf(true) }
+    var accountLoadFailed by remember { mutableStateOf(false) }
+    var accountRetryKey by remember { mutableIntStateOf(0) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var deletePassword by remember { mutableStateOf("") }
     // NOT saveable: a saveable flag re-fired deleteAccount() from
     // LaunchedEffect after process death with the password already reset
     // to "" — a destructive replay with wrong credentials.
     var isDeleting by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        accountInfo = shopViewModel.fetchCurrentAccount()
+    LaunchedEffect(accountRetryKey) {
+        accountLoading = true
+        accountLoadFailed = false
+        accountInfo = try {
+            shopViewModel.fetchCurrentAccount()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        accountLoading = false
+        if (accountInfo == null) accountLoadFailed = true
     }
-    val provider = accountInfo?.authProvider ?: "email"
+    // Provider is only claimed once the account actually loaded; defaulting
+    // to "email" mislabelled Google/Facebook users during load/failure.
+    val provider = accountInfo?.authProvider
     val providerLabel = when (provider) {
         "google" -> Localization.getString("login_method_google", lang)
         "facebook" -> Localization.getString("login_method_facebook", lang)
-        else -> Localization.getString("login_method_email", lang)
+        "email" -> Localization.getString("login_method_email", lang)
+        else -> null
+    }
+    LaunchedEffect(isDeleting) {
+        if (!isDeleting) return@LaunchedEffect
+        kotlinx.coroutines.delay(15_000)
+        if (isDeleting) {
+            // Watchdog: never leave the delete button stuck in "deleting"
+            // if the VM never emits a result.
+            isDeleting = false
+            deletePassword = ""
+            Toast.makeText(context, Localization.getString("delete_account_failed", lang), Toast.LENGTH_LONG).show()
+        }
     }
     Scaffold(
         containerColor = LocalAppColors.current.background,
@@ -88,51 +114,86 @@ fun AccountSettingsScreen(
                         .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .background(
-                                Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF4F46E5))),
-                                CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    if (accountLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(36.dp), color = Color(0xFF8B5CF6))
+                        Spacer(Modifier.height(12.dp))
                         Text(
-                            text = (accountInfo?.name ?: "؟").take(1).uppercase(),
-                            color = Color.White,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 28.sp
+                            text = "…",
+                            fontSize = 18.sp,
+                            color = LocalAppColors.current.onSurfaceMuted
                         )
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = accountInfo?.name ?: "—",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = LocalAppColors.current.onBackground
-                    )
-                    Text(
-                        text = accountInfo?.email ?: "—",
-                        fontSize = 13.sp,
-                        color = LocalAppColors.current.onSurfaceMuted
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = Color(0xFF8B5CF6),
-                            modifier = Modifier.size(16.dp)
-                        )
+                    } else if (accountLoadFailed) {
                         Text(
-                            text = Localization.getString("login_method", lang) + ": " + providerLabel,
-                            fontSize = 12.5.sp,
+                            text = "تعذر تحميل بيانات الحساب",
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF8B5CF6)
+                            color = LocalAppColors.current.onBackground
                         )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(onClick = { accountRetryKey++ }) {
+                            Text("إعادة المحاولة")
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .background(
+                                    Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFF4F46E5))),
+                                    CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val avatarUrl = accountInfo?.resolvedAvatar?.takeIf { it.isNotBlank() }
+                            if (avatarUrl != null) {
+                                coil3.compose.AsyncImage(
+                                    model = com.example.ui.components.rememberThumbRequest(
+                                        com.example.core.util.MediaUtils.resolveMediaUrl(avatarUrl), 192
+                                    ),
+                                    contentDescription = accountInfo?.name ?: "",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                )
+                            } else {
+                                Text(
+                                    text = (accountInfo?.name ?: "؟").take(1).uppercase(),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 28.sp
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = accountInfo?.name ?: "—",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = LocalAppColors.current.onBackground
+                        )
+                        Text(
+                            text = accountInfo?.email ?: "—",
+                            fontSize = 13.sp,
+                            color = LocalAppColors.current.onSurfaceMuted
+                        )
+                        providerLabel?.let { label ->
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = Color(0xFF8B5CF6),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = Localization.getString("login_method", lang) + ": " + label,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF8B5CF6)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -208,15 +269,25 @@ fun AccountSettingsScreen(
                     )
                     Spacer(Modifier.height(12.dp))
                     // Step-up: password accounts must re-enter their password.
-                    // Social-only accounts leave this empty (backend skips it).
-                    OutlinedTextField(
-                        value = deletePassword,
-                        onValueChange = { deletePassword = it },
-                        label = { Text("كلمة المرور") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    // Social-only accounts don't get the field at all (the
+                    // backend skips the check for them); showing an empty
+                    // password box to a Google user only confused them.
+                    if (provider == "email" || provider == null) {
+                        OutlinedTextField(
+                            value = deletePassword,
+                            onValueChange = { deletePassword = it },
+                            label = { Text(Localization.getString("password_hint", lang).takeIf { it != "password_hint" } ?: "كلمة المرور") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = "سيتم تأكيد الحذف عبر حسابك المرتبط (${providerLabel ?: provider}) دون كلمة مرور.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.onSurfaceMuted
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -228,6 +299,7 @@ fun AccountSettingsScreen(
                         // still in memory here); no effect-driven replay.
                         authViewModel.deleteAccount(deletePassword.ifBlank { null })
                     },
+                    enabled = provider != "email" && provider != null || deletePassword.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
                     shape = RoundedCornerShape(12.dp)
                 ) {

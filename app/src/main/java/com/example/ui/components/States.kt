@@ -19,7 +19,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.theme.*
@@ -31,6 +30,13 @@ import com.example.ui.theme.*
  */
 val LocalShimmerTransition = compositionLocalOf<InfiniteTransition?> { null }
 
+/**
+ * MANDATORY host: wrap every skeleton screen in [ShimmerEffectHost] so all
+ * shimmer boxes share ONE infinite-transition clock. Without a host each
+ * [shimmerEffect] call spins up its own transition (the old Home loading
+ * state ran ~55 of them). The per-box fallback exists only so a stray
+ * box outside a host still animates — new code must always host.
+ */
 @Composable
 fun ShimmerEffectHost(content: @Composable () -> Unit) {
     val transition = rememberInfiniteTransition(label = "shimmer_host")
@@ -52,11 +58,10 @@ fun Modifier.shimmerEffect(): Modifier = composed {
         ),
         label = "shimmer_translate"
     )
-    val colors = listOf(
-        LocalAppColors.current.surface,
-        LocalAppColors.current.surfaceHigh,
-        LocalAppColors.current.surface
-    )
+    val appColors = LocalAppColors.current
+    val colors = remember(appColors.surface, appColors.surfaceHigh) {
+        listOf(appColors.surface, appColors.surfaceHigh, appColors.surface)
+    }
     // Read the animated value inside the draw phase: reading it in
     // composition made every shimmer box recompose at 60 fps.
     drawBehind {
@@ -68,14 +73,6 @@ fun Modifier.shimmerEffect(): Modifier = composed {
             )
         )
     }
-}
-@Composable
-fun ShimmerBox(modifier: Modifier = Modifier, cornerRadius: Dp = AppRadius.sm) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(cornerRadius))
-            .shimmerEffect()
-    )
 }
 @Composable
 fun LoadingState(
@@ -98,23 +95,6 @@ fun LoadingState(
             color = LocalAppColors.current.onSurfaceMuted,
             fontWeight = FontWeight.Medium
         )
-    }
-}
-@Composable
-fun LoadingOverlay(isVisible: Boolean) {
-    if (isVisible) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.6f)),
-            contentAlignment = Alignment.Center
-        ) {
-            CircularProgressIndicator(
-                color = BrandLight,
-                strokeWidth = 3.dp,
-                modifier = Modifier.size(48.dp)
-            )
-        }
     }
 }
 @Composable

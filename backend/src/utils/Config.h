@@ -1,13 +1,10 @@
 #pragma once
 #include <string>
-#include <optional>
-#include <vector>
-#include <unordered_map>
-#include <mutex>
-#include <stdexcept>
 #include <algorithm>
 #include <cstdlib>
 #include <cctype>
+#include <charconv>
+#include <trantor/utils/Logger.h>
 #include "ApiUtil.h"
 namespace utils {
 // Strict boolean environment parsing for safety escape hatches.
@@ -34,169 +31,59 @@ inline bool strictEnvBool(const char* name, bool* ignored = nullptr) {
     if (ignored) *ignored = true;
     return false;
 }
-// RFC 3986 userinfo percent-encoding for Redis URLs: passwords containing
-// @:/%#? would otherwise corrupt the URL authority or redirect the host.
-inline std::string uriEncodeUserinfo(const std::string& v) {
-    static const char* hex = "0123456789ABCDEF";
-    std::string o;
-    o.reserve(v.size());
-    for (unsigned char c : v) {
-        const bool unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                                (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~';
-        if (unreserved) {
-            o.push_back(static_cast<char>(c));
-        } else {
-            o.push_back('%');
-            o.push_back(hex[(c >> 4) & 0x0F]);
-            o.push_back(hex[c & 0x0F]);
-        }
+// THE single strict integer env parser (H-8/H-10), reused by Config,
+// Governor and WorkerPools. Whole-string std::from_chars parse after
+// trimming: junk ("12abc"), negatives where lo>=0 would wrap under stoull,
+// and out-of-range values never silently become a different number —
+// unparsable -> fallback (invalid flag + WARN naming the variable, value
+// never echoed), out-of-range -> clamped to [lo,hi] (WARN). Negative values
+// parse fine but clamp to lo.
+inline long long strictEnvInt(const char* name, long long fallback, long long lo, long long hi,
+                              bool* clamped = nullptr, bool* invalid = nullptr) {
+    if (clamped) *clamped = false;
+    if (invalid) *invalid = false;
+    const char* raw = std::getenv(name);
+    if (!raw || !*raw) return fallback;
+    std::string s(raw);
+    const auto b = s.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) return fallback;
+    const auto l = s.find_last_not_of(" \t\r\n");
+    s = s.substr(b, l - b + 1);
+    long long v = 0;
+    const auto res = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (res.ec != std::errc() || res.ptr != s.data() + s.size()) {
+        if (invalid) *invalid = true;
+        LOG_WARN << "[Config] env " << name << " is not a valid integer; using fallback " << fallback;
+        return fallback;
     }
-    return o;
-}
-inline std::string escapeConnArg(const std::string& v) {
-    std::string o;
-    o.reserve(v.size() + 2);
-    o.push_back('\'');
-    for (char c : v) {
-        if (c == '\\' || c == '\'') o.push_back('\\');
-        o.push_back(c);
+    if (v < lo || v > hi) {
+        if (clamped) *clamped = true;
+        const long long c = v < lo ? lo : hi;
+        LOG_WARN << "[Config] env " << name << "=" << v << " clamped to " << c;
+        return c;
     }
-    o.push_back('\'');
-    return o;
+    return v;
 }
+// H-8/H-10 single config source: AppConfig keeps ONLY the fields actually
+// read via Config::get() (grep-verified across backend/src: main.cc reads
+// database.maxConnections, jwt.issuer, jwt.audience, server.drogonThreads).
+// Every other setting is read from the environment directly at its point of
+// use (strictEnvInt / getenv); the former Redis/Fcm/Agora/PayPal/Media/
+// WorkerPool/Governor/Logging config structs were dead and are deleted.
 struct DatabaseConfig {
-    std::string host;
-    int port = 5432;
-    std::string dbname;
-    std::string user;
-    std::string password;
-    std::string sslmode = "require";
     int maxConnections = 16;
 };
-struct RedisConfig {
-    std::string host = "127.0.0.1";
-    int port = 6379;
-    std::string username;
-    std::string password;
-    int poolSize = 16;
-};
 struct JwtConfig {
-    std::string secret;
     std::string issuer = "ghassanstore";
     std::string audience = "ghassanstore-api";
-    int accessTokenTtlMinutes = 15;
-    int refreshTokenTtlDays = 7;
-};
-struct FcmConfig {
-    std::string projectId;
-    std::string serviceAccountJson;
-};
-struct AgoraConfig {
-    std::string appId;
-    std::string appCertificate;
-};
-struct PayPalConfig {
-    std::string clientId;
-    std::string secret;
-    std::string mode = "sandbox";
-    std::string webhookId;
-    std::string baseUrl;
-    std::string currency = "USD";
-    std::string monthlyAmount = "49.00";
-    std::string yearlyAmount = "499.00";
-};
-struct MediaConfig {
-    std::string storageMode = "local";
-    std::string cdnBaseUrl;
-    std::string uploadEndpoint;
-    std::string uploadBucket;
-    std::string uploadRegion = "auto";
-    std::string uploadAccessKeyId;
-    std::string uploadSecretAccessKey;
-    std::string uploadPublicBase;
-    long long uploadMaxBytes = 64 * 1024 * 1024;
-    int uploadExpires = 900;
-    long long dailyQuotaMb = 512;
-    int purgeRetainDays = 7;
-    int orphanGraceDays = 1;
-};
-struct WorkerPoolConfig {
-    int cpuThreads = 2;
-    int criticalThreads = 3;
-    int callThreads = 1;
-    int adminThreads = 1;
-    int healthThreads = 1;
-    int readThreads = 4;
-    int chatThreads = 2;
-    int notifThreads = 2;
-    int mediaThreads = 1;
-    int webhookThreads = 1;
-    int moderationThreads = 2;
-    int aiThreads = 2;
-    int authThreads = 2;
-    int analyticsThreads = 1;
-    int metricsThreads = 1;
-    // Queue capacities
-    size_t cpuQueueCapacity = 128;
-    size_t criticalQueueCapacity = 128;
-    size_t callQueueCapacity = 32;
-    size_t adminQueueCapacity = 16;
-    size_t healthQueueCapacity = 8;
-    size_t readQueueCapacity = 128;
-    size_t chatQueueCapacity = 128;
-    size_t notifQueueCapacity = 128;
-    size_t mediaQueueCapacity = 16;
-    size_t webhookQueueCapacity = 64;
-    size_t moderationQueueCapacity = 32;
-    size_t aiQueueCapacity = 32;
-    size_t authQueueCapacity = 32;
-    size_t analyticsQueueCapacity = 64;
-    size_t metricsQueueCapacity = 64;
-};
-struct GovernorConfig {
-    int lightLimit = 2048;
-    int normalLimit = 128;
-    int heavyLimit = 12;
-    int bulkLimit = 2;
-};
-struct LoggingConfig {
-    std::string level = "INFO";
 };
 struct ServerConfig {
     int drogonThreads = 2;
-    int wsMaxConnections = 8000;
-    bool wsMultiInstance = false;
-    int shutdownDrainSeconds = 5;
 };
 struct AppConfig {
     DatabaseConfig database;
-    RedisConfig redis;
     JwtConfig jwt;
-    FcmConfig fcm;
-    AgoraConfig agora;
-    PayPalConfig paypal;
-    MediaConfig media;
-    WorkerPoolConfig workerPools;
-    GovernorConfig governor;
-    LoggingConfig logging;
     ServerConfig server;
-    std::string env = "prod";
-    bool isProd() const {
-        std::string e = env;
-        std::transform(e.begin(), e.end(), e.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        const auto b = e.find_first_not_of(" \t\r\n");
-        if (b == std::string::npos) return true;
-        const auto l = e.find_last_not_of(" \t\r\n");
-        e = e.substr(b, l - b + 1);
-        return e != "dev" && e != "staging";
-    }
-    int pbkdf2Iterations = 600000;
-    std::string baseUrl;
-    std::string emailFrom;
-    std::string resetFromEmail;
-    std::string resendApiKey;
-    std::string resendFromEmail;
 };
 class Config {
 public:
@@ -211,9 +98,5 @@ private:
     Config() = default;
     AppConfig config_;
     static std::string getEnv(const std::string& key, const std::string& defaultValue = "");
-    static int getEnvInt(const std::string& key, int defaultValue);
-    static long long getEnvLong(const std::string& key, long long defaultValue);
-    static bool getEnvBool(const std::string& key, bool defaultValue);
-    static size_t getEnvSize(const std::string& key, size_t defaultValue);
 };
 } // namespace utils

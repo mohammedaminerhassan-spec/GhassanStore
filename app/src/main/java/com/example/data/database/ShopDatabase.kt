@@ -5,9 +5,6 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.BuildConfig
 import com.example.core.util.MediaUtils
-import com.example.data.ai.local.AiCacheDao
-import com.example.data.ai.local.AiCacheEntity
-import com.example.data.ai.local.AiCacheType
 import kotlinx.coroutines.flow.Flow
 @Entity(
     tableName = "products",
@@ -17,7 +14,8 @@ import kotlinx.coroutines.flow.Flow
         Index("dateAdded"),
         Index(value = ["merchantId", "dateAdded"]),
         Index(value = ["dateAdded", "id"]),
-        Index(value = ["category", "dateAdded", "id"])
+        Index(value = ["category", "dateAdded", "id"]),
+        Index(value = ["isVisible", "moderationStatus", "dateAdded", "id"])
     ]
 )
 data class ProductEntity(
@@ -48,8 +46,11 @@ data class ProductEntity(
     val barcodeValue: String = "",
     val barcodeImageUri: String = "",
     val barcodeType: String = "",
-    @ColumnInfo(defaultValue = "0") val isVisible: Boolean = true,
-    @ColumnInfo(defaultValue = "'unknown'") val moderationStatus: String = "approved"
+    @ColumnInfo(defaultValue = "0") val isVisible: Boolean = false,
+    @ColumnInfo(defaultValue = "'unknown'") val moderationStatus: String = "unknown",
+    // Offline-outbox poison control (v24): failed flush attempts + next due time.
+    @ColumnInfo(defaultValue = "0") val attemptCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val nextRetryAt: Long = 0L
 ) {
     fun resolved() = copy(
         logoUri = MediaUtils.resolveMediaUrl(logoUri),
@@ -62,7 +63,8 @@ data class ProductEntity(
     tableName = "reels",
     indices = [
         Index("merchantId"),
-        Index(value = ["isDeleted", "isVisible", "dateAdded", "id"])
+        Index(value = ["isDeleted", "isVisible", "dateAdded", "id"]),
+        Index("productId")
     ]
 )
 data class ReelEntity(
@@ -90,7 +92,10 @@ data class ReelEntity(
 }
 @Entity(
     tableName = "reel_outbox",
-    indices = [Index("status"), Index("merchantId")]
+    indices = [
+        Index("status"), Index("merchantId"),
+        Index(value = ["merchantId", "status", "createdAt"])
+    ]
 )
 data class ReelOutboxEntity(
     @PrimaryKey val id: String,
@@ -104,7 +109,11 @@ data class ReelOutboxEntity(
     val failureReason: String = "",
     val retryCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    // Direct-upload resume (v24): presigned object persisted BEFORE the PUT,
+    // so a retry can complete the same object instead of re-uploading bytes.
+    val presignObjectKey: String = "",
+    val presignSizeBytes: Long = 0L
 )
 @Entity(tableName = "merchants")
 data class MerchantEntity(
@@ -162,7 +171,14 @@ data class CommentEntity(
 )
 @Entity(
     tableName = "messages",
-    indices = [Index("conversationId"), Index("idempotencyKey"), Index(value = ["conversationId", "conversationSeq"])]
+    indices = [
+        Index("conversationId"),
+        // Unique (v24): writers must store a non-empty unique key per row
+        // (server rows use their own id; migration backfills legacy '' rows).
+        Index(value = ["idempotencyKey"], unique = true),
+        Index(value = ["conversationId", "conversationSeq"]),
+        Index(value = ["conversationId", "status", "timestamp"])
+    ]
 )
 data class MessageEntity(
     @PrimaryKey val id: String,
@@ -181,7 +197,10 @@ data class MessageEntity(
     val fileSize: Long = 0L,
     val mimeType: String = "",
     val thumbnailUrl: String = "",
-    val productJson: String = ""
+    val productJson: String = "",
+    // Chat outbox poison control (v24): attempts + next due time; status FAILED is terminal.
+    @ColumnInfo(defaultValue = "0") val attemptCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val nextRetryAt: Long = 0L
 )
 @Entity(
     tableName = "conversations",
@@ -197,7 +216,9 @@ data class ConversationEntity(
     val lastMessageAt: Long = System.currentTimeMillis(),
     val unreadCount: Int = 0,
     val isOnline: Boolean = false,
-    val lastSeq: Long = 0L
+    val lastSeq: Long = 0L,
+    // True once the server confirmed there is no older history (v24).
+    @ColumnInfo(defaultValue = "0") val historyExhausted: Boolean = false
 )
 @Entity(
     tableName = "followers",
@@ -217,6 +238,19 @@ data class NotificationEntity(
     val type: String = "INFO",
     val isRead: Boolean = false,
     val metadataJson: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    // Owning account (v24) so persisted pushes never bleed across accounts.
+    @ColumnInfo(defaultValue = "''") val ownerId: String = ""
+)
+@Entity(
+    tableName = "pending_deletes",
+    indices = [Index("merchantId")]
+)
+data class PendingDeleteEntity(
+    @PrimaryKey val id: String,
+    val reelId: String,
+    val commentId: String,
+    val merchantId: String,
     val createdAt: Long = System.currentTimeMillis()
 )
 @Dao
@@ -250,19 +284,16 @@ interface ShopDao {
         clearFollowers()
         clearNotifications()
         clearCredentials()
-        clearAiCache()
     }
     @Query("DELETE FROM local_credentials")
     suspend fun clearCredentials()
-    @Query("DELETE FROM ai_cache")
-    suspend fun clearAiCache()
     // ---- H4: owner-scoped logout wipe -------------------------------------
     // Deletes every OTHER account's rows while preserving the outgoing
     // owner's unsynced work: local_ pending products (re-uploaded next
     // login by SyncStore) and reel_outbox rows (+ their reel rows).
-    // Tables without an owner column (chat_history, local_notifications,
-    // ai_cache) are session-scoped caches and are fully deleted by the
-    // caller via clearChatHistory()/clearNotifications()/clearAiCache().
+    // Tables without an owner column (chat_history, local_notifications)
+    // are session-scoped caches and are fully deleted by the
+    // caller via clearChatHistory()/clearNotifications().
     // Order matters: messages before conversations (subquery), reels
     // before reel_outbox is not required (outbox is preserved, reels
     // preserve via NOT EXISTS against it).
@@ -284,6 +315,26 @@ interface ShopDao {
     suspend fun deleteCommentsNotOfOwner(owner: String)
     @Query("DELETE FROM followers WHERE followerId != :owner")
     suspend fun deleteFollowersNotOfOwner(owner: String)
+    // ---- G-13: preserve EVERY account's unsynced work on logout -----------
+    // Pending rows are owner-tagged; the next login of that owner flushes
+    // them (SyncStore filters by current owner). Only synced caches of
+    // other accounts are deleted.
+    @Query("DELETE FROM products WHERE substr(id, 1, 6) <> 'local_'")
+    suspend fun deleteSyncedProductsKeepAllPending()
+    @Query("DELETE FROM reels WHERE NOT EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id)")
+    suspend fun deleteSyncedReelsKeepAllPending()
+    @Query("DELETE FROM reel_outbox WHERE status NOT IN ('PENDING','UPLOADING','FAILED')")
+    suspend fun deleteFinishedReelOutbox()
+    @Query("DELETE FROM conversations WHERE user1Id != :owner AND user2Id != :owner AND id NOT IN (SELECT DISTINCT conversationId FROM messages WHERE status = 'PENDING') AND substr(id,1,6) <> 'local_'")
+    suspend fun deleteConversationsKeepPending(owner: String)
+    @Query("DELETE FROM messages WHERE status <> 'PENDING' AND conversationId NOT IN (SELECT id FROM conversations)")
+    suspend fun deleteOrphanSentMessages()
+    @Query("DELETE FROM comments WHERE timestamp < :recentCutoff")
+    suspend fun deleteOldComments(recentCutoff: Long)
+    @Query("DELETE FROM merchants WHERE id != :owner AND id NOT IN (SELECT DISTINCT merchantId FROM products WHERE substr(id,1,6) = 'local_') AND id NOT IN (SELECT DISTINCT merchantId FROM reel_outbox)")
+    suspend fun deleteMerchantsKeepPendingOwners(owner: String)
+    @Query("DELETE FROM pending_deletes WHERE merchantId != :owner")
+    suspend fun deletePendingDeletesNotOfOwner(owner: String)
     /**
      * One atomic "store an incoming message and its side effects" step.
      * The check-then-insert used to run as separate statements from two
@@ -321,10 +372,56 @@ interface ShopDao {
                 insertReel(reel.copy(productId = serverId))
             }
             updateReelOutboxProductId(localId, serverId)
+            // G-06: reels that FAILED while the product was still local_
+            // (404s) become publishable now that the server id exists.
+            resetFailedReelOutboxForProduct(serverId)
         }
     }
+    @Query("UPDATE reel_outbox SET status = 'PENDING', failureReason = '', retryCount = 0, updatedAt = :now WHERE productId = :productId AND status = 'FAILED'")
+    suspend fun resetFailedReelOutboxForProduct(productId: String, now: Long = System.currentTimeMillis())
+    @Query("SELECT * FROM reel_outbox WHERE productId = :productId ORDER BY createdAt ASC")
+    suspend fun getReelOutboxForProduct(productId: String): List<ReelOutboxEntity>
+    /** Transactional delete cascade (G-29): no FKs exist, so do it explicitly. */
+    @androidx.room.Transaction
+    suspend fun deleteProductCascade(productId: String) {
+        deleteCommentsForProduct(productId)
+        deleteReelOutboxForProduct(productId)
+        deleteReelsForProduct(productId)
+        deleteProductById(productId)
+    }
+    @Query("DELETE FROM comments WHERE reelId IN (SELECT id FROM reels WHERE productId = :productId)")
+    suspend fun deleteCommentsForProduct(productId: String)
+    @Query("DELETE FROM reel_outbox WHERE productId = :productId")
+    suspend fun deleteReelOutboxForProduct(productId: String)
+    @Query("DELETE FROM reels WHERE productId = :productId")
+    suspend fun deleteReelsForProduct(productId: String)
+    @androidx.room.Transaction
+    suspend fun deleteReelCascade(reelId: String) {
+        deleteCommentByIdForReel(reelId)
+        deleteReelOutbox(reelId)
+        deleteReelRowById(reelId)
+    }
+    @Query("DELETE FROM comments WHERE reelId = :reelId")
+    suspend fun deleteCommentByIdForReel(reelId: String)
+    @Query("DELETE FROM reels WHERE id = :reelId")
+    suspend fun deleteReelRowById(reelId: String)
+    /**
+     * Transactional local_ conversation remap (G-11): moves messages and
+     * the conversation row to the server id in one step.
+     */
+    @androidx.room.Transaction
+    suspend fun remapLocalConversation(localId: String, serverId: String) {
+        updateMessagesConversationId(localId, serverId)
+        deleteConversationRow(localId)
+    }
+    @Query("UPDATE messages SET conversationId = :newId WHERE conversationId = :oldId")
+    suspend fun updateMessagesConversationId(oldId: String, newId: String)
+    @Query("DELETE FROM conversations WHERE id = :id")
+    suspend fun deleteConversationRow(id: String)
     @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
     fun getAllProducts(): Flow<List<ProductEntity>>
+    @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")
+    fun getAllProductsLimited(limit: Int): Flow<List<ProductEntity>>
     @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")
     fun getRecentProducts(limit: Int): Flow<List<ProductEntity>>
     @Query("SELECT * FROM products WHERE isVisible = 1 AND moderationStatus = 'approved' AND substr(id,1,6) <> 'local_' AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC")
@@ -337,6 +434,18 @@ interface ShopDao {
     suspend fun getProductsSync(limit: Int, offset: Int): List<ProductEntity>
     @Query("SELECT * FROM products WHERE substr(id, 1, 6) = 'local_' ORDER BY dateAdded ASC, id ASC LIMIT :limit")
     suspend fun getPendingLocalProducts(limit: Int = 100): List<ProductEntity>
+    @Query("SELECT * FROM products WHERE substr(id, 1, 6) = 'local_' AND merchantId = :owner ORDER BY dateAdded ASC, id ASC LIMIT :limit")
+    suspend fun getPendingLocalProductsForMerchant(owner: String, limit: Int = 100): List<ProductEntity>
+    @Query("UPDATE products SET attemptCount = :attempts, nextRetryAt = :nextRetryAt WHERE id = :id")
+    suspend fun updateProductRetryState(id: String, attempts: Int, nextRetryAt: Long)
+    @Query("UPDATE merchants SET productsCount = productsCount + 1 WHERE id = :id")
+    suspend fun incrementMerchantProducts(id: String)
+    @Query("UPDATE merchants SET productsCount = CASE WHEN productsCount > 0 THEN productsCount - 1 ELSE 0 END WHERE id = :id")
+    suspend fun decrementMerchantProducts(id: String)
+    @Query("UPDATE merchants SET reelsCount = reelsCount + 1 WHERE id = :id")
+    suspend fun incrementMerchantReels(id: String)
+    @Query("UPDATE merchants SET reelsCount = CASE WHEN reelsCount > 0 THEN reelsCount - 1 ELSE 0 END WHERE id = :id")
+    suspend fun decrementMerchantReels(id: String)
     @Query("SELECT * FROM products WHERE id = :id")
     suspend fun getProductById(id: String): ProductEntity?
     @Query("SELECT * FROM products WHERE id = :id LIMIT 1")
@@ -367,8 +476,34 @@ interface ShopDao {
     // pending local uploads (reel_outbox rows) are exempt.
     @Query("DELETE FROM reels WHERE id NOT IN (:ids) AND dateAdded <= :maxDateAdded AND substr(id, 1, 6) <> 'local_' AND isVisible = 1 AND NOT EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id)")
     suspend fun deleteGhostReels(ids: List<String>, maxDateAdded: Long)
+    // G-05: window-BETWEEN sweeps — only rows *inside* the fetched page's
+    // date window were actually compared against the server response.
+    @Query("DELETE FROM products WHERE id NOT IN (:ids) AND dateAdded BETWEEN :minDateAdded AND :maxDateAdded AND substr(id, 1, 6) <> 'local_' AND moderationStatus IN ('approved', 'unknown')")
+    suspend fun deleteGhostProductsInWindow(ids: List<String>, minDateAdded: Long, maxDateAdded: Long)
+    @Query("DELETE FROM reels WHERE id NOT IN (:ids) AND dateAdded BETWEEN :minDateAdded AND :maxDateAdded AND substr(id, 1, 6) <> 'local_' AND isVisible = 1 AND NOT EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id)")
+    suspend fun deleteGhostReelsInWindow(ids: List<String>, minDateAdded: Long, maxDateAdded: Long)
+    // G-40 retention caps (run from SyncWorker): keep newest N synced rows.
+    @Query("DELETE FROM products WHERE substr(id,1,6) <> 'local_' AND id NOT IN (SELECT id FROM products WHERE substr(id,1,6) <> 'local_' ORDER BY dateAdded DESC, id DESC LIMIT :keep)")
+    suspend fun trimSyncedProducts(keep: Int = 2000)
+    @Query("DELETE FROM reels WHERE id NOT IN (SELECT id FROM reels ORDER BY dateAdded DESC, id DESC LIMIT :keep) AND NOT EXISTS (SELECT 1 FROM reel_outbox WHERE reel_outbox.id = reels.id)")
+    suspend fun trimSyncedReels(keep: Int = 2000)
+    @Query("DELETE FROM comments WHERE id NOT IN (SELECT id FROM comments ORDER BY timestamp DESC LIMIT :keep)")
+    suspend fun trimComments(keep: Int = 2000)
+    @Query("DELETE FROM messages WHERE status = 'SENT' AND id NOT IN (SELECT id FROM messages WHERE status = 'SENT' ORDER BY timestamp DESC LIMIT :keep)")
+    suspend fun trimSentMessages(keep: Int = 10000)
+    @Query("DELETE FROM local_notifications WHERE id NOT IN (SELECT id FROM local_notifications ORDER BY createdAt DESC LIMIT :keep)")
+    suspend fun trimNotifications(keep: Int = 200)
+    @Query("DELETE FROM chat_history WHERE id NOT IN (SELECT id FROM chat_history ORDER BY timestamp DESC LIMIT :keep)")
+    suspend fun trimChatHistory(keep: Int = 500)
+    @androidx.room.Transaction
+    suspend fun trimAllCaches() {
+        trimSyncedProducts(); trimSyncedReels(); trimComments()
+        trimSentMessages(); trimNotifications(); trimChatHistory()
+    }
     @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC")
     fun getAllReels(): Flow<List<ReelEntity>>
+    @Query("SELECT * FROM reels WHERE isDeleted = 0 AND isVisible = 1 AND id NOT LIKE 'demo-%' AND merchantId NOT LIKE 'demo-%' ORDER BY dateAdded DESC, id DESC LIMIT :limit")
+    fun getAllReelsLimited(limit: Int): Flow<List<ReelEntity>>
     @Query("SELECT * FROM reels WHERE id = :id")
     suspend fun getReelById(id: String): ReelEntity?
     // Batch lookup for a whole page (avoids one query per reel).
@@ -420,6 +555,10 @@ interface ShopDao {
     suspend fun deleteReel(reel: ReelEntity)
     @Query("SELECT * FROM merchants WHERE id = :id")
     suspend fun getMerchantById(id: String): MerchantEntity?
+    @Query("SELECT * FROM merchants WHERE email = :email LIMIT 1")
+    suspend fun getMerchantByEmail(email: String): MerchantEntity?
+    @Query("SELECT * FROM merchants WHERE id IN (:ids)")
+    suspend fun getMerchantsByIds(ids: List<String>): List<MerchantEntity>
     @Query("SELECT * FROM local_credentials WHERE userId = :userId")
     suspend fun getLocalCredential(userId: String): LocalCredentialEntity?
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -430,6 +569,8 @@ interface ShopDao {
     suspend fun getProductsCount(): Int
     @Query("SELECT * FROM merchants WHERE id NOT LIKE 'demo-%' ORDER BY name ASC")
     fun getAllMerchants(): Flow<List<MerchantEntity>>
+    @Query("SELECT * FROM merchants WHERE id NOT LIKE 'demo-%' ORDER BY name ASC LIMIT :limit")
+    fun getAllMerchantsLimited(limit: Int): Flow<List<MerchantEntity>>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMerchant(merchant: MerchantEntity)
     @Update
@@ -448,6 +589,14 @@ interface ShopDao {
     suspend fun insertComment(comment: CommentEntity)
     @Query("DELETE FROM comments WHERE id = :id")
     suspend fun deleteCommentById(id: String)
+    @Query("SELECT DISTINCT reelId FROM comments WHERE merchantId = :owner AND timestamp >= :since ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getOwnCommentReelIds(owner: String, since: Long, limit: Int = 50): List<String>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPendingDelete(item: PendingDeleteEntity)
+    @Query("SELECT * FROM pending_deletes WHERE merchantId = :owner ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getPendingDeletesForMerchant(owner: String, limit: Int = 100): List<PendingDeleteEntity>
+    @Query("DELETE FROM pending_deletes WHERE id = :id")
+    suspend fun deletePendingDelete(id: String)
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY conversationSeq ASC, timestamp ASC")
     fun getMessages(conversationId: String): Flow<List<MessageEntity>>
     @Query("SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY conversationSeq DESC, timestamp DESC LIMIT :limit")
@@ -466,8 +615,22 @@ interface ShopDao {
     suspend fun oldestMessageRef(conversationId: String): MessageEntity?
     // H7 chat outbox: PENDING rows written before the REST send, flushed by
     // MessagingStore.flushPendingMessages with their stored idempotency key.
-    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND status = 'PENDING' ORDER BY timestamp ASC, id ASC")
-    suspend fun getPendingMessages(conversationId: String): List<MessageEntity>
+    @Query("SELECT * FROM messages WHERE conversationId = :conversationId AND status = 'PENDING' AND (nextRetryAt = 0 OR nextRetryAt <= :now) ORDER BY timestamp ASC, id ASC")
+    suspend fun getPendingMessages(conversationId: String, now: Long = System.currentTimeMillis()): List<MessageEntity>
+    @Query("SELECT DISTINCT conversationId FROM messages WHERE status = 'PENDING' AND (nextRetryAt = 0 OR nextRetryAt <= :now)")
+    suspend fun getConversationsWithPendingMessages(now: Long = System.currentTimeMillis()): List<String>
+    @Query("UPDATE messages SET attemptCount = :attempts, nextRetryAt = :nextRetryAt, status = :status WHERE id = :id")
+    suspend fun updateMessageRetryState(id: String, attempts: Int, nextRetryAt: Long, status: String)
+    @Query("UPDATE conversations SET lastSeq = MAX(lastSeq, :seq) WHERE id = :convId")
+    suspend fun updateConversationLastSeq(convId: String, seq: Long)
+    @Query("UPDATE conversations SET historyExhausted = 1 WHERE id = :convId")
+    suspend fun markConversationHistoryExhausted(convId: String)
+    @Query("SELECT historyExhausted FROM conversations WHERE id = :convId LIMIT 1")
+    suspend fun isHistoryExhausted(convId: String): Boolean?
+    @Query("UPDATE conversations SET unreadCount = (SELECT COUNT(*) FROM messages WHERE conversationId = :convId AND senderId != :myId AND isRead = 0) WHERE id = :convId")
+    suspend fun recomputeConversationUnread(convId: String, myId: String)
+    @Query("DELETE FROM messages WHERE conversationId = :convId AND status = 'SENT' AND conversationSeq BETWEEN :minSeq AND :maxSeq AND id NOT IN (:ids)")
+    suspend fun deleteMessagesInSeqWindow(convId: String, minSeq: Long, maxSeq: Long, ids: List<String>)
     @Query("DELETE FROM messages WHERE id = :id")
     suspend fun deleteMessageById(id: String)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -484,8 +647,14 @@ interface ShopDao {
     suspend fun updateConversationLastMessage(convId: String, msg: String, time: Long)
     @Query("UPDATE conversations SET lastMessage = :msg, lastMessageAt = :time WHERE id = :convId AND lastMessageAt <= :time")
     suspend fun updateConversationLastMessageIfNewer(convId: String, msg: String, time: Long)
-    @Query("SELECT * FROM conversations WHERE (user1Id = :user1 AND user2Id = :user2) OR (user1Id = :user2 AND user2Id = :user1) LIMIT 1")
+    @Query("SELECT * FROM conversations WHERE (user1Id = :user1 AND user2Id = :user2) OR (user1Id = :user2 AND user2Id = :user1) ORDER BY (id LIKE 'local_%') ASC, lastMessageAt DESC LIMIT 1")
     suspend fun findConversationBetween(user1: String, user2: String): ConversationEntity?
+    @Query("DELETE FROM conversations WHERE (user1Id = :owner OR user2Id = :owner) AND id NOT IN (:ids) AND substr(id,1,6) <> 'local_'")
+    suspend fun deleteConversationsForOwnerNotIn(owner: String, ids: List<String>)
+    @Query("DELETE FROM conversations WHERE (user1Id = :owner OR user2Id = :owner) AND substr(id,1,6) <> 'local_'")
+    suspend fun deleteAllServerConversationsForOwner(owner: String)
+    @Query("SELECT id FROM conversations WHERE substr(id,1,6) = 'local_' AND id NOT IN (SELECT DISTINCT conversationId FROM messages)")
+    suspend fun getEmptyLocalConversationIds(): List<String>
     @Query("SELECT * FROM conversations WHERE id = :id")
     fun getConversationById(id: String): Flow<ConversationEntity?>
     @Query("UPDATE conversations SET unreadCount = 0 WHERE id = :convId")
@@ -530,6 +699,13 @@ interface ShopDao {
     suspend fun markReelOutboxFailed(id: String, reason: String, now: Long = System.currentTimeMillis())
     @Query("UPDATE reel_outbox SET status = 'PENDING', failureReason = '', retryCount = 0, updatedAt = :now WHERE id = :id")
     suspend fun resetReelOutboxToPending(id: String, now: Long = System.currentTimeMillis())
+    // G-07: stale recovery keeps retryCount (poison reels must still exhaust).
+    @Query("UPDATE reel_outbox SET status = 'PENDING', failureReason = '', updatedAt = :now WHERE id = :id")
+    suspend fun resetStaleReelOutboxToPending(id: String, now: Long = System.currentTimeMillis())
+    @Query("UPDATE reel_outbox SET presignObjectKey = :objectKey, presignSizeBytes = :sizeBytes, updatedAt = :now WHERE id = :id")
+    suspend fun updateReelOutboxPresign(id: String, objectKey: String, sizeBytes: Long, now: Long = System.currentTimeMillis())
+    @Query("UPDATE reel_outbox SET failureReason = :reason, updatedAt = :now WHERE id = :id")
+    suspend fun updateReelOutboxFailureReason(id: String, reason: String, now: Long = System.currentTimeMillis())
     @Query("SELECT * FROM reel_outbox WHERE merchantId = :merchantId AND status = 'UPLOADING' AND updatedAt < :updatedBefore ORDER BY updatedAt ASC LIMIT :limit")
     suspend fun getStaleReelOutboxForMerchant(merchantId: String, updatedBefore: Long, limit: Int = 100): List<ReelOutboxEntity>
     @Query("UPDATE reel_outbox SET productId = :newProductId, updatedAt = :now WHERE productId = :oldProductId")
@@ -550,19 +726,18 @@ interface ShopDao {
         LocalCredentialEntity::class,
         ChatHistoryEntity::class,
         CommentEntity::class,
-        AiCacheEntity::class,
         MessageEntity::class,
         ConversationEntity::class,
         FollowerEntity::class,
-        NotificationEntity::class
+        NotificationEntity::class,
+        PendingDeleteEntity::class
     ],
-    version = 23,
+    version = 24,
     exportSchema = true
 )
 @androidx.room.TypeConverters(Converters::class)
 abstract class ShopDatabase : RoomDatabase() {
     abstract fun shopDao(): ShopDao
-    abstract fun aiCacheDao(): AiCacheDao
     companion object {
         @Volatile
         private var INSTANCE: ShopDatabase? = null
@@ -575,17 +750,9 @@ abstract class ShopDatabase : RoomDatabase() {
                     "ghassanstore_db"
                 )
                 .setJournalMode(androidx.room.RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23)
-                .addCallback(object : androidx.room.RoomDatabase.Callback() {
-                    override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
-                        super.onOpen(db)
-                        try {
-                            db.execSQL("DELETE FROM products WHERE id LIKE 'demo-%' OR merchantId LIKE 'demo-%'")
-                            db.execSQL("DELETE FROM reels WHERE id LIKE 'demo-%' OR merchantId LIKE 'demo-%'")
-                            db.execSQL("DELETE FROM merchants WHERE id LIKE 'demo-%'")
-                        } catch (_: Exception) {}
-                    }
-                })
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24)
+                // M-25: demo-row cleanup used to run on every onOpen; it is a
+                // one-time statement in MIGRATION_23_24 now.
                 builder.fallbackToDestructiveMigrationFrom(true, 1, 2, 3, 4)
                 if (BuildConfig.DEBUG) {
                     builder.fallbackToDestructiveMigrationOnDowngrade(true)
@@ -843,5 +1010,48 @@ val MIGRATION_22_23 = object : Migration(22, 23) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `merchants` ADD COLUMN `storeResponseTime` TEXT NOT NULL DEFAULT ''")
         db.execSQL("ALTER TABLE `merchants` ADD COLUMN `storePaymentInfo` TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+val MIGRATION_23_24 = object : Migration(23, 24) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        // Outbox poison control + history flags (G-08/G-09/G-41).
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `attemptCount` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `products` ADD COLUMN `nextRetryAt` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `attemptCount` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `messages` ADD COLUMN `nextRetryAt` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `conversations` ADD COLUMN `historyExhausted` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `local_notifications` ADD COLUMN `ownerId` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `reel_outbox` ADD COLUMN `presignObjectKey` TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE `reel_outbox` ADD COLUMN `presignSizeBytes` INTEGER NOT NULL DEFAULT 0")
+        // Backfill lastSeq from local maxima so catch-up has a sane floor.
+        db.execSQL("UPDATE `conversations` SET `lastSeq` = COALESCE((SELECT MAX(`conversationSeq`) FROM `messages` WHERE `messages`.`conversationId` = `conversations`.`id`), 0) WHERE `lastSeq` = 0")
+        // Unique idempotency keys: backfill legacy '' keys with the row id,
+        // drop the old non-unique index, recreate as UNIQUE (same name).
+        db.execSQL("UPDATE `messages` SET `idempotencyKey` = `id` WHERE `idempotencyKey` = ''")
+        db.execSQL("DROP INDEX IF EXISTS `index_messages_idempotencyKey`")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_messages_idempotencyKey` ON `messages` (`idempotencyKey`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_isVisible_moderationStatus_dateAdded_id` ON `products` (`isVisible`, `moderationStatus`, `dateAdded`, `id`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reels_productId` ON `reels` (`productId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reel_outbox_merchantId_status_createdAt` ON `reel_outbox` (`merchantId`, `status`, `createdAt`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_messages_conversationId_status_timestamp` ON `messages` (`conversationId`, `status`, `timestamp`)")
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `pending_deletes` (
+                `id` TEXT NOT NULL,
+                `reelId` TEXT NOT NULL,
+                `commentId` TEXT NOT NULL,
+                `merchantId` TEXT NOT NULL,
+                `createdAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_deletes_merchantId` ON `pending_deletes` (`merchantId`)")
+        // M-25: one-time demo cleanup (was on every DB open).
+        db.execSQL("DELETE FROM `products` WHERE `id` LIKE 'demo-%' OR `merchantId` LIKE 'demo-%'")
+        db.execSQL("DELETE FROM `reels` WHERE `id` LIKE 'demo-%' OR `merchantId` LIKE 'demo-%'")
+        db.execSQL("DELETE FROM `merchants` WHERE `id` LIKE 'demo-%'")
+        // H deleted the ai_cache entity: drop the legacy table (v24 has
+        // never shipped, so replacing the earlier purge is safe).
+        db.execSQL("DROP TABLE IF EXISTS `ai_cache`")
     }
 }

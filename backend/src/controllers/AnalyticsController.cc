@@ -8,6 +8,7 @@
 #include <drogon/drogon.h>
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <string>
 #include "../utils/JsonWrite.h"
 namespace {
@@ -41,8 +42,11 @@ const PeriodCfg& cfgFor(const std::string& p) {
     if (p == "year") return yearCfg;
     return weekCfg;
 }
-double growthPct(double cur, double prev) {
-    if (prev <= 0.0) return cur > 0.0 ? 100.0 : 0.0;
+// Growth percentage, or nullopt when there is no previous-period baseline:
+// reporting 100%/0% for a zero baseline fabricated a metric (a brand-new
+// merchant showed "+100% growth"). Callers emit JSON null in that case.
+std::optional<double> growthPct(double cur, double prev) {
+    if (prev <= 0.0) return std::nullopt;
     return (cur - prev) / prev * 100.0;
 }
 }
@@ -58,7 +62,9 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
     if (uid.empty()) { cb(err(k401Unauthorized, "unauthorized")); return; }
     bool banKnown = false;
     const bool banned = ::utils::callerBannedState(uid, banKnown);
-    if (banKnown && banned) { cb(::utils::accountSuspendedResponse()); return; }
+    // Ban gate BEFORE any cache read: a cached dashboard must never be
+    // served to a banned (or ban-indeterminate) account, even for 60s.
+    if (!banKnown || banned) { cb(::utils::accountSuspendedResponse()); return; }
     std::string period = req->getParameter("period");
     if (period != "day" && period != "week" && period != "month" && period != "year") period = "week";
     const PeriodCfg& cfg = cfgFor(period);
@@ -83,10 +89,6 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             return;
         }
     }
-    // Cache miss + indeterminate ban state (Redis/DB outage): fail closed
-    // only now, so a transient outage cannot 403 a suspended-or-unknown
-    // user who has a valid cached dashboard but still blocks fresh queries.
-    if (!banKnown) { cb(::utils::accountSuspendedResponse()); return; }
     try {
         auto db = ::utils::resolveDb();
         if (!db) { cb(err(k503ServiceUnavailable, "database_unavailable")); return; }
@@ -101,7 +103,7 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
                 "FROM analytics_events e JOIN products p ON p.id = e.product_id "
                 "WHERE p.merchant_id=$1 AND e.event_at >= (" + since + ") GROUP BY 1), "
             "od AS (SELECT date_trunc('" + cfg.unit + "', o.created_at) AS bucket, count(*) AS orders, "
-                   "COALESCE(sum(o.total_price) FILTER (WHERE o.status <> 'cancelled'), 0) AS revenue "
+                   "COALESCE(sum(o.total_price) FILTER (WHERE o.status IN ('confirmed','shipped','delivered')), 0) AS revenue "
                 "FROM orders o WHERE o.merchant_id=$1 AND o.created_at >= (" + since + ") GROUP BY 1) "
             "SELECT to_char(b.bucket, '" + cfg.fmt + "') AS label, "
                    "COALESCE(ev.views, 0) AS views, COALESCE(ev.clicks, 0) AS clicks, COALESCE(ev.favs, 0) AS favs, "
@@ -121,7 +123,7 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             "SELECT ev.views, ev.clicks, ev.favs, "
             "(SELECT count(*) FROM orders o WHERE o.merchant_id=$1 "
               "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS orders, "
-            "(SELECT COALESCE(sum(o.total_price) FILTER (WHERE o.status <> 'cancelled'), 0) FROM orders o WHERE o.merchant_id=$1 "
+            "(SELECT COALESCE(sum(o.total_price) FILTER (WHERE o.status IN ('confirmed','shipped','delivered')), 0) FROM orders o WHERE o.merchant_id=$1 "
               "AND o.created_at >= (SELECT s FROM bounds) - interval '" + span + "' AND o.created_at < (SELECT s FROM bounds)) AS revenue "
             "FROM ev");
         // The previous version ran three independent scans of the very same
@@ -144,7 +146,7 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
             std::string("SELECT count(*) AS total, "
                    "count(*) FILTER (WHERE is_deleted = false) AS active, "
                    "count(*) FILTER (WHERE created_at >= (" + since + ")) AS fresh, "
-                   "COALESCE((SELECT currency FROM products WHERE merchant_id=$1 AND currency <> '' LIMIT 1), 'MAD') AS currency "
+                   "COALESCE((SELECT currency FROM products WHERE merchant_id=$1 AND currency <> '' GROUP BY currency ORDER BY COUNT(*) DESC, currency ASC LIMIT 1), 'MAD') AS currency "
                 "FROM products WHERE merchant_id=$1");
         auto cat = db->execSqlSync(catSql, uid);
         long long curViews = 0, curClicks = 0, curFavs = 0, curOrders = 0;
@@ -205,12 +207,17 @@ void AnalyticsController::overviewBlocking(const HttpRequestPtr& req, std::funct
            .key("rates").beginObj()
            .numField("ctr", curViews > 0 ? static_cast<double>(curClicks) / static_cast<double>(curViews) : 0.0)
            .numField("conversion", curViews > 0 ? static_cast<double>(curOrders) / static_cast<double>(curViews) : 0.0).endObj()
-           .key("growth").beginObj()
-           .numField("views", growthPct(static_cast<double>(curViews), pViews))
-           .numField("clicks", growthPct(static_cast<double>(curClicks), pClicks))
-           .numField("favorites", growthPct(static_cast<double>(curFavs), pFavs))
-           .numField("orders", growthPct(static_cast<double>(curOrders), pOrders))
-           .numField("revenue", growthPct(curRevenue, pRevenue)).endObj()
+           .key("growth").beginObj();
+        const auto growthField = [&out](const char* key, double cur, double prev) {
+            if (const auto g = growthPct(cur, prev)) out.numField(key, *g);
+            else out.key(key).nullval();
+        };
+        growthField("views", static_cast<double>(curViews), pViews);
+        growthField("clicks", static_cast<double>(curClicks), pClicks);
+        growthField("favorites", static_cast<double>(curFavs), pFavs);
+        growthField("orders", static_cast<double>(curOrders), pOrders);
+        growthField("revenue", curRevenue, pRevenue);
+        out.endObj()
            .rawField("series", seriesB.str()).rawField("top_products", topB.str()).endObj();
         auto resp = ::utils::jsonResponse(std::move(out));
         resp->addHeader("X-Cache", "MISS");

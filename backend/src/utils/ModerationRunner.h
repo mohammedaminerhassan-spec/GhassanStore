@@ -1,5 +1,6 @@
 #pragma once
 #include "Globals.h"
+#include "Governor.h"
 #include "WorkerPools.h"
 #include "../services/AiService.h"
 #include <trantor/utils/Logger.h>
@@ -103,8 +104,20 @@ inline bool moderateOnPoolAsync(
     }
     auto cbPtr = std::make_shared<std::function<void(services::ModerationResult)>>(std::move(callback));
     auto ai = g_ai;
+    // Governor Heavy admission for the provider wait (shard B disposition):
+    // without it this enqueue bypassed admission control entirely (bounded
+    // only by the moderation pool queue). Refusal delivers the same
+    // providerFailed callback inline, exactly once, like saturation below.
+    auto ticket = std::make_shared<Governor::Ticket>(Governor::Class::Heavy);
+    if (!ticket->admitted()) {
+        services::ModerationResult out;
+        out.providerFailed = true;
+        out.reason = "moderation governor saturated";
+        try { if (*cbPtr) (*cbPtr)(std::move(out)); } catch (...) {}
+        return true;
+    }
     const bool queued = ::utils::WorkerPools::moderationPool().enqueue(
-        [title, category, description, language, providerTimeoutSeconds, cbPtr, ai]() mutable {
+        [title, category, description, language, providerTimeoutSeconds, cbPtr, ai, ticket]() mutable {
             services::ModerationResult result;
             try {
                 result = ai->moderate(title, category, description, language,

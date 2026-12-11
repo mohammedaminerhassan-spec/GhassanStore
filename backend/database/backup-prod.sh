@@ -13,9 +13,21 @@ umask 077
 #     ./backup-prod.sh
 # (the db service publishes 5432 on loopback only, never on the public NIC).
 #
-# The backup is written next to this script. It is NOT disaster recovery on
-# its own: copy it off the VM (Oracle Object Storage, 20 GB free) because a
-# lost boot volume takes the backups with it.
+# Backups default OUTSIDE the repo tree (${BACKUP_DIR:-/var/backups/ghassanstore}):
+# a dump in the working tree is one `git add` away from committing full
+# production PII (E-17). It is NOT disaster recovery on its own: copy it off
+# the VM (Oracle Object Storage, 20 GB free) because a lost boot volume
+# takes the backups with it.
+#
+# Consistency note (E-27): the DB dump and the media tar are NOT taken
+# atomically -- media written between pg_dump and tar can be in the tar
+# without a DB row pointing at it (orphan, harmless) or referenced by the
+# DB without being in the tar (missing bytes on restore). The window is
+# the tar duration; for a point-in-time pair, snapshot the volume or stop
+# writes during the backup.
+# TODO(E-27): replace the TOC-only verification below with a periodic
+# restore test (pg_restore into a scratch database + row-count smoke) --
+# `pg_restore --list` proves the TOC is readable, not that data restores.
 if [ -z "$DATABASE_URL" ]; then
   echo "[backup] FATAL: DATABASE_URL is not set — refusing to run." >&2
   exit 1
@@ -49,7 +61,7 @@ case "$DATABASE_URL" in
 esac
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-BACKUP_DIR="${BACKUP_DIR:-$SCRIPT_DIR/backups}"
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/ghassanstore}"
 MEDIA_DIR="${MEDIA_DIR:-$SCRIPT_DIR/../uploads}"
 RETENTION="${RETENTION:-14}"
 # RETENTION=0 would make the tail below delete EVERY dump including the one
@@ -83,14 +95,17 @@ if [ -f "$BACKUP_DIR/media-$STAMP.tar.gz" ]; then
     || { echo "[backup] FATAL: media tar verification failed." >&2; exit 1; }
 fi
 echo "[backup] retention: keep newest $RETENTION of each kind"
-# Read line-by-line instead of xargs: a BACKUP_DIR containing spaces used to
-# split into bogus paths and delete nothing (or the wrong thing).
-ls -1t "$BACKUP_DIR"/db-*.dump 2>/dev/null | tail -n +"$((RETENTION + 1))" | while IFS= read -r old; do
+# Sort by stamp in the FILENAME (db-<UTC stamp>.dump sorts chronologically),
+# not by mtime (E-27): mtime ordering breaks when files are copied/restored
+# (cp without -p rewrites mtimes and can make the just-written dump look
+# old). Read line-by-line instead of xargs: a BACKUP_DIR containing spaces
+# used to split into bogus paths and delete nothing (or the wrong thing).
+ls -1 "$BACKUP_DIR"/db-*.dump 2>/dev/null | sort -r | tail -n +"$((RETENTION + 1))" | while IFS= read -r old; do
   case "$old" in
     "$BACKUP_DIR"/*) rm -f -- "$old" ;;
   esac
 done
-ls -1t "$BACKUP_DIR"/media-*.tar.gz 2>/dev/null | tail -n +"$((RETENTION + 1))" | while IFS= read -r old; do
+ls -1 "$BACKUP_DIR"/media-*.tar.gz 2>/dev/null | sort -r | tail -n +"$((RETENTION + 1))" | while IFS= read -r old; do
   case "$old" in
     "$BACKUP_DIR"/*) rm -f -- "$old" ;;
   esac

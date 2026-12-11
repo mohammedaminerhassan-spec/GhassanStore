@@ -33,16 +33,12 @@ android {
         gradle.startParameter.taskNames.any {
             it.contains("Bundle", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
         }
-    // Release builds ship ONE artifact: the universal APK.
-    //
-    // With the ABI splits enabled the release task emits one APK per ABI
-    // (arm64-v8a, armeabi-v7a) PLUS the universal one, so the same code is
-    // downloaded and installed three times and the "release" folder fills up
-    // with near-duplicates. The release build is therefore a single
-    // universal APK; the x86 / x86_64 libraries are still stripped by the
-    // packaging rules below, so the universal APK carries exactly
-    // arm64-v8a + armeabi-v7a.
-    val useAbiSplits = !isBundleBuild() && !isReleaseBuild()
+    // Release builds ship the universal APK PLUS per-ABI splits
+    // (arm64-v8a for modern phones, armeabi-v7a for older ones) so each
+    // device can install the smallest matching artifact; x86_64 is
+    // debug-only (emulators) and its native libs are stripped from
+    // release packing below.
+    val useAbiSplits = !isBundleBuild()
     val versionProps = Properties().apply {
         val versionPropsFile = rootProject.file("version.properties")
         if (versionPropsFile.exists()) {
@@ -133,7 +129,7 @@ android {
             } else {
                 arrayOf("arm64-v8a", "armeabi-v7a", "x86_64")
             }))
-            isUniversalApk = true
+            isUniversalApk = false
         }
     }
     compileOptions {
@@ -303,7 +299,14 @@ tasks.configureEach {
                 }
             }
             if (pins.isEmpty() && baseUrl.contains("ghassanstore.ma", ignoreCase = true)) {
-                logger.warn("WARNING: release build targets $baseUrl without CERT_PINS - certificate pinning is disabled")
+                // F-24: refuse rather than warn — a production release with
+                // empty CERT_PINS silently ships without certificate pinning.
+                // (This whole guard only runs for release tasks; debug builds
+                // are unaffected.)
+                throw GradleException(
+                    "Refusing release build: CERT_PINS is empty for production base URL $baseUrl. " +
+                        "Set CERT_PINS to comma-separated sha256/<base64 SPKI> pins."
+                )
             }
         }
     }
@@ -332,7 +335,9 @@ dependencies {
   implementation(libs.converter.moshi)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  implementation(libs.logging.interceptor)
+  // Debug-only: release builds get the no-op factory from the release
+  // source set (LoggingInterceptors); the interceptor itself ships debug-only.
+  debugImplementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation(libs.retrofit)
@@ -344,12 +349,7 @@ dependencies {
   implementation(libs.googleid)
   implementation(libs.kotlinx.coroutines.play.services)
   implementation(libs.agora.rtc)
-  implementation(libs.camera.core)
-  implementation(libs.camera.camera2)
-  implementation(libs.camera.lifecycle)
-  implementation(libs.camera.view)
   implementation(libs.zxing.core)
-  implementation(libs.osmdroid)
   implementation(libs.play.services.location)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.paging.runtime)
@@ -360,7 +360,8 @@ dependencies {
   implementation(libs.media3.ui)
   implementation(libs.media3.transformer)
   implementation(libs.androidx.splashscreen)
-  implementation(libs.timber)
+  // timber removed: SyncWorker call sites migrated to android.util.Log
+  // (data-shard coordination); no other Timber usages existed.
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
@@ -384,10 +385,9 @@ dependencies {
   implementation(libs.androidx.hilt.work)
   "ksp"(libs.androidx.hilt.compiler)
   implementation(libs.androidx.security.crypto)
-  implementation(libs.markdown.renderer)
-  implementation(libs.markdown.renderer.m3)
   debugImplementation(libs.leakcanary)
-  implementation(libs.profileinstaller)
+  // profileinstaller removed (was shipping baseline profiles for a
+  // dependency nothing referenced; revisit only with a measured install win).
 }
 // Hilt creates a separate hiltAnnotationProcessor<Variant> configuration
 // that inherits both KAPT and KSP dependencies so SPI processors can inspect

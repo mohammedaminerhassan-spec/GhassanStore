@@ -22,7 +22,7 @@
 #include <vector>
 #include "../utils/JsonWrite.h"
 #include "../utils/JsonIn.h"
-#include "../utils/FastJson.h"
+#include <future>
 namespace {
 using namespace drogon;
 std::string uidFrom(const HttpRequestPtr& req) {
@@ -45,6 +45,32 @@ long long nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
 }
+// Governor admission at handler entry, BEFORE bearerUid/body parse on the
+// I/O thread; the ticket is moved into the offload call so the slot is
+// held across queueing + execution (same pattern as PaymentController).
+bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor::Ticket& ticket) {
+    if (ticket.admitted()) return true;
+    auto r = errorResp(k503ServiceUnavailable, "overloaded");
+    r->addHeader("Retry-After", ::utils::retryAfterFor(ticket.cls()));
+    cb(r);
+    return false;
+}
+// Commits via Drogon's async commit and blocks the worker thread until
+// PostgreSQL confirms, so fan-out/acks never precede durability.
+bool commitAndWaitConv(std::shared_ptr<drogon::orm::Transaction>& trx) {
+    auto done = std::make_shared<std::promise<bool>>();
+    trx->setCommitCallback([done](bool ok) {
+        try { done->set_value(ok); } catch (...) {}
+    });
+    trx.reset();
+    try {
+        auto fut = done->get_future();
+        if (fut.wait_for(std::chrono::seconds(10)) != std::future_status::ready) return false;
+        return fut.get();
+    } catch (...) {
+        return false;
+    }
+}
 // Stored product/location blobs were validated as objects at ingress, so
 // history/broadcast embed the raw stored string verbatim after a cheap
 // simdjson re-validation -- no value-tree round-trip per row.
@@ -59,10 +85,15 @@ bool extractLocation(const ::utils::JsonIn& src, std::string& out) {
     double lat = 0.0, lng = 0.0;
     std::string address, name;
     try {
-        lat = src.get("lat", src.get("latitude", 0)).asDouble();
-        lng = src.get("lng", src.get("longitude", 0)).asDouble();
-        address = truncateUtf8(src.get("address", "").asString(), 400);
-        name = truncateUtf8(src.get("name", "").asString(), 120);
+        // Coordinates must be present and numeric (a missing pair used to
+        // default to a valid 0,0 and broadcast a bogus location).
+        const auto latV = src.isMember("lat") ? src.get("lat") : src.get("latitude");
+        const auto lngV = src.isMember("lng") ? src.get("lng") : src.get("longitude");
+        if (!latV.isNumeric() || !lngV.isNumeric()) return false;
+        lat = latV.asDouble();
+        lng = lngV.asDouble();
+        address = truncateUtf8(src.get("address", "").asStringSafe(), 400);
+        name = truncateUtf8(src.get("name", "").asStringSafe(), 120);
         } catch (...) {
         return false;
         }
@@ -148,6 +179,8 @@ void pushChatNotification(const std::string& senderId, const std::string& target
 }
 void ConversationController::list(const drogon::HttpRequestPtr& req,
                                    std::function<void(const drogon::HttpResponsePtr&)>&& cb) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Light};
+    if (!tryAdmit(cb, admission)) return;
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     int limit = 100;
@@ -243,10 +276,12 @@ void ConversationController::list(const drogon::HttpRequestPtr& req,
                 done(resp);
             } catch (const std::exception& e) { LOG_ERROR << "conversation list failed: " << e.what(); done(errorResp(k503ServiceUnavailable, "conversation_list_failed")); }
               catch (...) { LOG_ERROR << "conversation list failed: unknown error"; done(errorResp(k503ServiceUnavailable, "conversation_list_failed")); }
-        }, std::move(cb));
+        }, std::move(cb), std::move(admission));
 }
 void ConversationController::messages(const drogon::HttpRequestPtr& req,
-                                      std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id) {
+                                       std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Light};
+    if (!tryAdmit(cb, admission)) return;
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(id)) { cb(errorResp(k400BadRequest, "invalid_conversation")); return; }
@@ -354,8 +389,10 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                             else out.rawField("product", productRaw);
                         }
                     }
+                    bool isReadKnown = false;
+                    const bool isReadVal = ::utils::parsePgBool(r["is_read"], isReadKnown) && isReadKnown;
                     out.intField("conversation_seq", seq).intField("conversationSeq", seq)
-                       .boolField("isRead", r["is_read"].as<bool>())
+                       .boolField("isRead", isReadVal)
                        .intField("createdAt", r["timestamp"].as<long long>());
                     if (k == 0) {
                         oldestSeq = seq;
@@ -387,10 +424,12 @@ void ConversationController::messages(const drogon::HttpRequestPtr& req,
                 LOG_ERROR << "messages list failed: unknown exception";
                 done(errorResp(k503ServiceUnavailable, "messages_failed"));
             }
-        }, std::move(cb));
+        }, std::move(cb), std::move(admission));
 }
 void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                                          std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
+    if (!tryAdmit(cb, admission)) return;
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(id)) { cb(errorResp(k400BadRequest, "invalid_conversation")); return; }
@@ -429,8 +468,11 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
     const std::string blobJson =
         wantsLocation ? locationJson : productJson;
     auto* replyLoop = drogon::app().getLoop();
+    // Ticket is move-only; hold it in a shared_ptr so this lambda stays
+    // copyable for the std::function moderation callback below.
     auto continuePersistence = [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
-                                thumbnailUrl, blobJson, replyLoop](std::function<void(const HttpResponsePtr&)>&& workerCb) {
+                                thumbnailUrl, blobJson, replyLoop,
+                                admissionPtr = std::make_shared<::utils::Governor::Ticket>(std::move(admission))](std::function<void(const HttpResponsePtr&)>&& workerCb) mutable {
         ::utils::offloadCallback(::utils::WorkerPools::chatPool(),
             [uid, id, idem, text, type, media, durationSeconds, fileName, fileSize, mimeType,
              thumbnailUrl, blobJson, replyLoop](auto&& done) {
@@ -445,8 +487,13 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                     long long hits = 0;
                     // Fail closed on a Redis outage via the local fallback
                     // counter (every REST send triggers a moderation call).
+                    // Redis-outage fallback uses a SEPARATE local bucket: the
+                    // I/O-thread pre-gate below already incremented the local
+                    // "chat:mod:" bucket for this same request, so falling
+                    // back to the same key double-counted every REST send
+                    // during an outage (effective limit 15/min, drifting).
                     const bool counted = ::utils::RedisCache::instance().incrWithTtl("chat:mod:" + uid, 60, hits)
-                                      || ::utils::RedisCache::instance().incrLocalWithTtl("chat:mod:" + uid, 60, hits);
+                                      || ::utils::RedisCache::instance().incrLocalWithTtl("chat:modfb:" + uid, 60, hits);
                     if (!counted || hits > 30) {
                         done(errorResp(k429TooManyRequests, "rate_limited"));
                         return;
@@ -545,7 +592,13 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                         try { ts = winner[0]["timestamp"].as<long long>(); } catch (...) {}
                     }
                 }
-                trx.reset();
+                // Durable commit BEFORE fan-out/ack: trx.reset() commits
+                // asynchronously, so the old code could broadcast and ack a
+                // message PostgreSQL then rejected.
+                if (!commitAndWaitConv(trx)) {
+                    done(errorResp(k503ServiceUnavailable, "message_send_failed"));
+                    return;
+                }
                 const std::string target = (uid == u1) ? u2 : u1;
                 ::utils::JsonBuilder out;
                 out.beginObj().strField("type", "new_message").strField("conversation_id", id).strField("conversationId", id)
@@ -577,12 +630,17 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 }
                 out.intField("conversation_seq", seq).intField("createdAt", ts).endObj().endObj();
                 const std::string encoded = out.take();
-                auto fanout = [uid, target, encoded] {
-                    ChatWsController::sendToUser(uid, encoded);
-                    if (target != uid) ChatWsController::sendToUser(target, encoded);
-                };
-                if (replyLoop) replyLoop->queueInLoop(std::move(fanout));
-                else fanout();
+                // Duplicate (idempotent retry): the original broadcast
+                // already happened — re-sending new_message would
+                // double-deliver (the push below was already gated).
+                if (!duplicate) {
+                    auto fanout = [uid, target, encoded] {
+                        ChatWsController::sendToUser(uid, encoded);
+                        if (target != uid) ChatWsController::sendToUser(target, encoded);
+                    };
+                    if (replyLoop) replyLoop->queueInLoop(std::move(fanout));
+                    else fanout();
+                }
                 if (!duplicate) {
                     // The WebSocket path already skips the push for a live recipient.
                     // The REST path did not, so every message cost a DB insert plus
@@ -611,7 +669,7 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
                 LOG_ERROR << "send message failed: unknown exception";
                 done(errorResp(k503ServiceUnavailable, "message_send_failed"));
             }
-        }, std::move(workerCb), ::utils::Governor::Class::Heavy);
+        }, std::move(workerCb), std::move(*admissionPtr));
     };
     // Attachment-only messages (voice/image/file with no caption) used to
     // skip moderation entirely. Moderate whatever user-controlled text is
@@ -665,6 +723,8 @@ void ConversationController::sendMessage(const drogon::HttpRequestPtr& req,
 }
 void ConversationController::markRead(const drogon::HttpRequestPtr& req,
                                        std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string id) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
+    if (!tryAdmit(cb, admission)) return;
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(id)) { cb(errorResp(k400BadRequest, "invalid_conversation")); return; }
@@ -686,20 +746,40 @@ void ConversationController::markRead(const drogon::HttpRequestPtr& req,
                 long long lastSeq = 0;
                 try { lastSeq = access[0]["last_seq"].as<long long>(); } catch (...) {}
                 const long long target = (requestedSeq >= 0 && requestedSeq < lastSeq) ? requestedSeq : lastSeq;
-                db->execSqlSync(
+                auto stored = db->execSqlSync(
                     "INSERT INTO conversation_reads(conversation_id,user_id,last_read_seq,updated_at) "
                     "VALUES($1,$2,$3::bigint,NOW()) "
                     "ON CONFLICT(conversation_id,user_id) DO UPDATE SET "
-                    "last_read_seq=GREATEST(conversation_reads.last_read_seq,EXCLUDED.last_read_seq),updated_at=NOW()",
+                    "last_read_seq=GREATEST(conversation_reads.last_read_seq,EXCLUDED.last_read_seq),updated_at=NOW() "
+                    "RETURNING last_read_seq",
                     id, uid, std::to_string(target));
+                long long storedSeq = target;
+                if (!stored.empty() && !stored[0]["last_read_seq"].isNull()) {
+                    try { storedSeq = stored[0]["last_read_seq"].as<long long>(); } catch (...) {}
+                }
+                // Real remaining unread count (0 only when actually caught
+                // up): a partial mark-read (seq < last_seq) must report the
+                // messages still unread, not a hard-coded 0.
+                long long unreadRemaining = 0;
+                {
+                    auto cnt = db->execSqlSync(
+                        "SELECT COUNT(*) AS n FROM messages WHERE conversation_id=$1 "
+                        "AND sender_id<>$2 AND conversation_seq>$3::bigint",
+                        id, uid, std::to_string(storedSeq));
+                    if (!cnt.empty() && !cnt[0]["n"].isNull()) {
+                        try { unreadRemaining = cnt[0]["n"].as<long long>(); } catch (...) {}
+                    }
+                }
                 ::utils::JsonBuilder out;
-                out.beginObj().intField("unreadCount", 0).intField("last_read_seq", target).endObj();
+                out.beginObj().intField("unreadCount", unreadRemaining).intField("last_read_seq", storedSeq).endObj();
                 done(::utils::jsonResponse(std::move(out)));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "mark_read_failed")); }
-        }, std::move(cb));
+        }, std::move(cb), std::move(admission));
 }
 void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                                           std::function<void(const drogon::HttpResponsePtr&)>&& cb, std::string userId) {
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
+    if (!tryAdmit(cb, admission)) return;
     const auto uid = uidFrom(req);
     if (uid.empty()) { cb(errorResp(k401Unauthorized, "unauthorized")); return; }
     if (!validId(userId) || userId == uid) { cb(errorResp(k400BadRequest, "invalid_user")); return; }
@@ -751,7 +831,10 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                     done(errorResp(k503ServiceUnavailable, "conversation_create_failed"));
                     return;
                 }
-                trx.reset();
+                if (!commitAndWaitConv(trx)) {
+                    done(errorResp(k503ServiceUnavailable, "conversation_create_failed"));
+                    return;
+                }
                 ::utils::JsonBuilder out;
                 out.beginObj().strField("conversationId", conv).strField("otherUserId", userId)
                    .strField("otherUserName", target[0]["name"].as<std::string>())
@@ -759,6 +842,6 @@ void ConversationController::getOrCreate(const drogon::HttpRequestPtr& req,
                    .boolField("otherUserOnline", ChatWsController::isUserConnected(userId)).endObj();
                 done(::utils::jsonResponse(std::move(out)));
             } catch (...) { done(errorResp(k503ServiceUnavailable, "conversation_create_failed")); }
-        }, std::move(cb));
+        }, std::move(cb), std::move(admission));
 }
 

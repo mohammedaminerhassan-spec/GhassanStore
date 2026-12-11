@@ -38,78 +38,40 @@ import com.example.data.database.ProductEntity
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.components.rememberThumbRequest
 import com.example.ui.components.formatPrice
+import com.example.ui.components.shimmerEffect
 import com.example.ui.viewmodel.AuthViewModel
 import com.example.ui.viewmodel.ProductViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-private data class CatalogCategoryDef(
-    val name: String,
-    val icon: ImageVector,
-    val color: Color
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoriesBrowserScreen(
     productViewModel: ProductViewModel = hiltViewModel(),
     authViewModel: AuthViewModel = hiltViewModel(),
+    shopViewModel: com.example.ui.viewmodel.ShopViewModel,
     onBack: () -> Unit = {},
     onProductClick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val localProducts by productViewModel.products.collectAsStateWithLifecycle()
+    val favoriteIds by shopViewModel.favoriteProductIds.collectAsStateWithLifecycle()
     val colors = LocalAppColors.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
-    var selectedCategory by remember { mutableStateOf("الكل") }
-    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("الكل") }
+    var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     var remoteProducts by remember { mutableStateOf<List<ProductEntity>>(emptyList()) }
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var isFetching by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
+    var retryTick by remember { mutableIntStateOf(0) }
 
-    val baseCategories = remember {
-        listOf(
-            CatalogCategoryDef("الكل", Icons.Default.Apps, Color(0xFF6366F1)),
-            CatalogCategoryDef("سيارات", Icons.Default.DirectionsCar, Color(0xFF8B5CF6)),
-            CatalogCategoryDef("دراجات", Icons.Default.TwoWheeler, Color(0xFF7C3AED)),
-            CatalogCategoryDef("عقارات", Icons.Default.Apartment, Color(0xFFF59E0B)),
-            CatalogCategoryDef("منازل", Icons.Default.Home, Color(0xFFD97706)),
-            CatalogCategoryDef("أثاث", Icons.Default.Chair, Color(0xFFB45309)),
-            CatalogCategoryDef("ديكور", Icons.Default.Weekend, Color(0xFFCA8A04)),
-            CatalogCategoryDef("هواتف", Icons.Default.PhoneAndroid, Color(0xFF0EA5E9)),
-            CatalogCategoryDef("حواسيب", Icons.Default.LaptopMac, Color(0xFF2563EB)),
-            CatalogCategoryDef("إلكترونيات", Icons.Default.Devices, Color(0xFF3B82F6)),
-            CatalogCategoryDef("كاميرات", Icons.Default.PhotoCamera, Color(0xFF0284C7)),
-            CatalogCategoryDef("سماعات", Icons.Default.Headphones, Color(0xFF4F46E5)),
-            CatalogCategoryDef("ساعات", Icons.Default.Watch, Color(0xFFEC4899)),
-            CatalogCategoryDef("مجوهرات", Icons.Default.Diamond, Color(0xFFF43F5E)),
-            CatalogCategoryDef("ملابس رجالية", Icons.Default.Man, Color(0xFF10B981)),
-            CatalogCategoryDef("ملابس نسائية", Icons.Default.Woman, Color(0xFFDB2777)),
-            CatalogCategoryDef("ملابس أطفال", Icons.Default.ChildFriendly, Color(0xFF06B6D4)),
-            CatalogCategoryDef("أحذية", Icons.Default.IceSkating, Color(0xFF14B8A6)),
-            CatalogCategoryDef("حقائب", Icons.Default.WorkOutline, Color(0xFF0D9488)),
-            CatalogCategoryDef("جمال وعطور", Icons.Default.Spa, Color(0xFFE11D48)),
-            CatalogCategoryDef("عناية بالبشرة", Icons.Default.FaceRetouchingNatural, Color(0xFFF472B6)),
-            CatalogCategoryDef("صحة ولياقة", Icons.Default.HealthAndSafety, Color(0xFF16A34A)),
-            CatalogCategoryDef("رياضة", Icons.Default.FitnessCenter, Color(0xFF22C55E)),
-            CatalogCategoryDef("ألعاب فيديو", Icons.Default.SportsEsports, Color(0xFFA855F7)),
-            CatalogCategoryDef("كتب وقرطاسية", Icons.Default.Book, Color(0xFF0369A1)),
-            CatalogCategoryDef("أدوات منزلية", Icons.Default.CleaningServices, Color(0xFFEA580C)),
-            CatalogCategoryDef("مطبخ", Icons.Default.Kitchen, Color(0xFFDC2626)),
-            CatalogCategoryDef("أجهزة كهرومنزلية", Icons.Default.LocalLaundryService, Color(0xFF2563EB)),
-            CatalogCategoryDef("مستلزمات أطفال", Icons.Default.ChildCare, Color(0xFF0891B2)),
-            CatalogCategoryDef("حيوانات أليفة", Icons.Default.Pets, Color(0xFF84CC16)),
-            CatalogCategoryDef("بناء وأدوات", Icons.Default.Handyman, Color(0xFF64748B)),
-            CatalogCategoryDef("منتجات غذائية", Icons.Default.Restaurant, Color(0xFF65A30D)),
-            CatalogCategoryDef("تحف وهدايا", Icons.Default.CardGiftcard, Color(0xFF9333EA)),
-            CatalogCategoryDef("خدمات", Icons.Default.Build, Color(0xFF475569)),
-            CatalogCategoryDef("أخرى", Icons.Default.Category, Color(0xFF6D28D9))
-        )
-    }
+    // Single shared category source (CategoryConstants); unknown local
+    // categories are appended dynamically below.
+    val baseCategories = com.example.ui.state.CategoryConstants.ALL
 
     val allCategories = remember(localProducts, baseCategories) {
         val known = baseCategories.map { it.name }.toSet()
@@ -119,39 +81,80 @@ fun CategoriesBrowserScreen(
             .distinct()
             .mapIndexed { idx, name ->
                 val palette = listOf(Color(0xFF0D9488), Color(0xFF2563EB), Color(0xFF9333EA), Color(0xFFCA8A04))
-                CatalogCategoryDef(name, Icons.Default.LocalOffer, palette[idx % palette.size])
+                com.example.ui.state.CatalogCategory(name, Icons.Default.LocalOffer, palette[idx % palette.size])
             }
         baseCategories + extra
     }
 
-    LaunchedEffect(selectedCategory, searchQuery) {
+    LaunchedEffect(selectedCategory, searchQuery, retryTick) {
         delay(if (searchQuery.isBlank()) 50L else 280L)
         isFetching = true
-        val (fetched, cursor) = productViewModel.fetchCatalogProducts(
-            category = selectedCategory,
-            search = searchQuery,
-            cursor = null
-        )
-        remoteProducts = fetched
-        nextCursor = cursor
-        isFetching = false
+        try {
+            val (fetched, cursor) = productViewModel.fetchCatalogProducts(
+                category = selectedCategory,
+                search = searchQuery,
+                cursor = null
+            )
+            remoteProducts = fetched
+            nextCursor = cursor
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep whatever local matches exist; the empty state offers retry.
+        } finally {
+            isFetching = false
+        }
     }
 
-    val displayedProducts = remember(remoteProducts, localProducts, selectedCategory, searchQuery) {
-        val cleanQuery = searchQuery.trim().lowercase()
-        val localMatches = localProducts.filter { p ->
-            val catMatch = selectedCategory == "الكل" || p.category.trim().equals(selectedCategory, ignoreCase = true)
-            val qMatch = cleanQuery.isEmpty() ||
-                p.title.lowercase().contains(cleanQuery) ||
-                p.description.lowercase().contains(cleanQuery) ||
-                p.merchantName.lowercase().contains(cleanQuery) ||
-                p.category.lowercase().contains(cleanQuery)
-            catMatch && qMatch
+    // Merge/filter runs off the main thread (VM-owned pure function),
+    // keyed on its inputs via produceState.
+    val displayedProducts by produceState(
+        initialValue = emptyList<ProductEntity>(),
+        remoteProducts, localProducts, selectedCategory, searchQuery
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            productViewModel.mergeCatalogProducts(remoteProducts, localProducts, selectedCategory, searchQuery)
         }
-        val byId = LinkedHashMap<String, ProductEntity>()
-        remoteProducts.forEach { byId[it.id] = it }
-        localMatches.forEach { if (!byId.containsKey(it.id)) byId[it.id] = it }
-        byId.values.toList()
+    }
+
+    // Prefetch-on-scroll replaces the manual "load more" button (kept as a
+    // fallback item below): fires when the grid nears its end.
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    val nearGridEnd by androidx.compose.runtime.remember {
+        derivedStateOf {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 4
+        }
+    }
+    fun loadMoreCatalog() {
+        val cursor = nextCursor ?: return
+        if (isLoadingMore) return
+        val catAtClick = selectedCategory
+        val queryAtClick = searchQuery
+        isLoadingMore = true
+        scope.launch {
+            try {
+                val (moreItems, newCursor) = productViewModel.fetchCatalogProducts(
+                    category = catAtClick,
+                    search = queryAtClick,
+                    cursor = cursor
+                )
+                if (selectedCategory == catAtClick && searchQuery == queryAtClick) {
+                    remoteProducts = (remoteProducts + moreItems).distinctBy { it.id }
+                    nextCursor = newCursor
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep cursor/rows; scrolling again retries.
+            } finally {
+                isLoadingMore = false
+            }
+        }
+    }
+    LaunchedEffect(nearGridEnd, nextCursor) {
+        if (nearGridEnd && nextCursor != null) loadMoreCatalog()
     }
 
     Scaffold(
@@ -321,7 +324,28 @@ fun CategoriesBrowserScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (displayedProducts.isEmpty() && !isFetching) {
+            if (displayedProducts.isEmpty() && isFetching) {
+                // Skeleton grid while the first page is in flight (was: blank).
+                com.example.ui.components.ShimmerEffectHost {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(6) { index ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(190.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .shimmerEffect()
+                            )
+                        }
+                    }
+                }
+            } else if (displayedProducts.isEmpty() && !isFetching) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -350,9 +374,23 @@ fun CategoriesBrowserScreen(
                         color = colors.onSurfaceMuted,
                         textAlign = TextAlign.Center
                     )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (searchQuery.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) { Text("مسح البحث") }
+                        }
+                        Button(
+                            onClick = { retryTick++ },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text("إعادة المحاولة") }
+                    }
                 }
             } else {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(2),
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(12.dp),
@@ -362,6 +400,8 @@ fun CategoriesBrowserScreen(
                     items(displayedProducts, key = { it.id }) { product ->
                         CatalogProductCard(
                             product = product,
+                            isFavorite = product.id in favoriteIds,
+                            onFavoriteToggle = { shopViewModel.toggleFavoriteProduct(product.id) },
                             onClick = { onProductClick(product.id) }
                         )
                     }
@@ -375,35 +415,9 @@ fun CategoriesBrowserScreen(
                             ) {
                                 OutlinedButton(
                                     enabled = !isLoadingMore,
-                                    onClick = {
-                                        val cursor = nextCursor ?: return@OutlinedButton
-                                        // Capture the filter at click time: reading
-                                        // live state inside the coroutine let a
-                                        // mid-flight category switch append
-                                        // old-cursor results into the new list.
-                                        val catAtClick = selectedCategory
-                                        val queryAtClick = searchQuery
-                                        isLoadingMore = true
-                                        scope.launch {
-                                            try {
-                                                val (moreItems, newCursor) = productViewModel.fetchCatalogProducts(
-                                                    category = catAtClick,
-                                                    search = queryAtClick,
-                                                    cursor = cursor
-                                                )
-                                                if (selectedCategory == catAtClick && searchQuery == queryAtClick) {
-                                                    remoteProducts = (remoteProducts + moreItems).distinctBy { it.id }
-                                                    nextCursor = newCursor
-                                                }
-                                            } catch (e: kotlinx.coroutines.CancellationException) {
-                                                throw e
-                                            } catch (_: Exception) {
-                                                // Keep cursor/rows; the button stays usable.
-                                            } finally {
-                                                isLoadingMore = false
-                                            }
-                                        }
-                                    }
+                                    // Fallback only: scroll prefetch (above)
+                                    // normally loads the next page first.
+                                    onClick = { loadMoreCatalog() }
                                 ) {
                                     if (isLoadingMore) {
                                         CircularProgressIndicator(
@@ -426,6 +440,8 @@ fun CategoriesBrowserScreen(
 @Composable
 private fun CatalogProductCard(
     product: ProductEntity,
+    isFavorite: Boolean = false,
+    onFavoriteToggle: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val colors = LocalAppColors.current
@@ -496,6 +512,24 @@ private fun CatalogProductCard(
                         )
                     }
                 }
+                if (onFavoriteToggle != null) {
+                    IconButton(
+                        onClick = onFavoriteToggle,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(2.dp)
+                            .size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = "المفضّلة",
+                            tint = if (isFavorite) Color(0xFFFF3B5C) else Color.White,
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                                .padding(8.dp)
+                        )
+                    }
+                }
             }
 
             Column(
@@ -537,7 +571,9 @@ private fun CatalogProductCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = formatPrice(product.price, product.currency),
+                        text = remember(product.price, product.currency) {
+                            formatPrice(product.price, product.currency)
+                        },
                         fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.primary

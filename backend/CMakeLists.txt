@@ -41,6 +41,9 @@ endif()
 find_package(Drogon CONFIG REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FMT REQUIRED fmt)
+# HttpClient uses the libcurl easy API directly (streaming byte caps during
+# transfer); libcurl4-openssl-dev is installed in the Dockerfile builder.
+pkg_check_modules(CURL REQUIRED libcurl)
 find_package(OpenSSL REQUIRED)
 find_package(Threads REQUIRED)
 find_library(ARGON2_LIB argon2)
@@ -89,6 +92,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 target_link_libraries(${PROJECT_NAME} PRIVATE
     Drogon::Drogon
     ${FMT_LIBRARIES}
+    ${CURL_LIBRARIES}
     OpenSSL::SSL OpenSSL::Crypto
     ${PQ_LIB}
     ${SIMDJSON_LIB}
@@ -129,7 +133,6 @@ if(GS_BUILD_TESTS AND EXISTS ${CMAKE_SOURCE_DIR}/tests/BackendUnitTests.cc)
     enable_testing()
     add_executable(ghassanstore_backend_unit_tests
         tests/BackendUnitTests.cc
-        src/utils/FastJson.cc
         src/utils/JsonIn.cc
         src/utils/JwtUtil.cc
         src/services/PasswordService.cc

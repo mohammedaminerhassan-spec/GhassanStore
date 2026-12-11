@@ -29,6 +29,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -73,11 +76,8 @@ fun SettingsScreen(
     var showLangDialog by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var showClearCacheDialog by remember { mutableStateOf(false) }
-    var selectedTheme by remember(isDark) {
-        mutableStateOf(if (isDark) "dark" else "light")
-    }
-    val merchantName = currentUser?.name ?: "Ghassanstore"
-    val merchantEmail = currentUser?.email ?: "merchant@ghassanstore.ma"
+    val merchantName = currentUser?.name ?: "حسابك"
+    val merchantEmail = currentUser?.email ?: "جاري تحميل بيانات الحساب…"
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -109,13 +109,14 @@ fun SettingsScreen(
             Surface(
                 onClick = { onNavigateToSubscription() },
                 shape = RoundedCornerShape(AppRadius.pill),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                 color = if (isPremium) {
                     if (subscriptionTier.isGold) LocalAppColors.current.warning
                     else MaterialTheme.colorScheme.primary
                 } else LocalAppColors.current.surfaceVariant
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -155,12 +156,26 @@ fun SettingsScreen(
                     modifier = Modifier.size(50.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = merchantName.take(1).uppercase(),
-                            fontWeight = FontWeight.Black,
-                            color = Color.White,
-                            fontSize = 20.sp
-                        )
+                        val avatarUrl = currentUser?.avatarUri?.takeIf { it.isNotBlank() }
+                        if (avatarUrl != null) {
+                            coil3.compose.AsyncImage(
+                                model = rememberThumbRequest(
+                                    com.example.core.util.MediaUtils.resolveMediaUrl(avatarUrl), 128
+                                ),
+                                contentDescription = merchantName,
+                                placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                                error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = merchantName.take(1).uppercase(),
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                fontSize = 20.sp
+                            )
+                        }
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
@@ -228,21 +243,19 @@ fun SettingsScreen(
                     ThemeModeCard(
                         label = Localization.getString("dark_mode_label", lang),
                         icon = Icons.Rounded.DarkMode,
-                        isSelected = selectedTheme == "dark",
+                        isSelected = isDark,
                         gradient = listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary),
                         modifier = Modifier.weight(1f)
                     ) {
-                        selectedTheme = "dark"
                         authViewModel.toggleDarkTheme(true)
                     }
                     ThemeModeCard(
                         label = Localization.getString("light_mode_label", lang),
                         icon = Icons.Rounded.LightMode,
-                        isSelected = selectedTheme == "light",
+                        isSelected = !isDark,
                         gradient = listOf(MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.tertiary),
                         modifier = Modifier.weight(1f)
                     ) {
-                        selectedTheme = "light"
                         authViewModel.toggleDarkTheme(false)
                     }
                 }
@@ -328,7 +341,7 @@ fun SettingsScreen(
                         Triple(Icons.Default.Analytics, "إحصائيات متقدمة", subscriptionTier.hasAdvancedAnalytics),
                         Triple(Icons.Default.SmartToy, "مساعد AI", subscriptionTier.hasAiAssistant),
                         Triple(Icons.Default.AutoAwesome, "تحليل المنتجات بالـ AI", subscriptionTier.hasAiProductAnalysis),
-                        Triple(Icons.Default.Speed, "تسريع الريلز ${subscriptionTier.reelBoostMultiplier.toInt()}x", true),
+                        Triple(Icons.Default.Speed, "تسريع الريلز ${subscriptionTier.reelBoostMultiplier.toInt()}x", subscriptionTier.reelBoostMultiplier > 1),
                         Triple(Icons.Default.Search, "بحث غير محدود", subscriptionTier.hasUnlimitedSearch),
                         Triple(Icons.Default.Cloud, "نسخ احتياطي سحابي", subscriptionTier.hasCloudBackup),
                         Triple(Icons.Default.Support, "دعم على مدار الساعة", subscriptionTier.has24x7Support),
@@ -440,21 +453,32 @@ fun SettingsScreen(
                     icon = Icons.Rounded.BugReport,
                     tint = LocalAppColors.current.warning,
                     onClick = {
-                        crashEnabled = !crashEnabled
-                        crashPrefs.edit().putBoolean("crashlytics_enabled", crashEnabled).apply()
+                        val target = !crashEnabled
                         try {
                             com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
-                                .setCrashlyticsCollectionEnabled(crashEnabled)
-                        } catch (_: Exception) { }
-                        Toast.makeText(
-                            context,
-                            if (lang == AppLanguage.ARABIC) {
-                                if (crashEnabled) "تم تفعيل تقارير الأعطال" else "تم إيقاف تقارير الأعطال"
-                            } else {
-                                if (crashEnabled) "Crash reports enabled" else "Crash reports disabled"
-                            },
-                            Toast.LENGTH_SHORT
-                        ).show()
+                                .setCrashlyticsCollectionEnabled(target)
+                            crashEnabled = target
+                            crashPrefs.edit().putBoolean("crashlytics_enabled", target).apply()
+                            Toast.makeText(
+                                context,
+                                if (lang == AppLanguage.ARABIC) {
+                                    if (crashEnabled) "تم تفعيل تقارير الأعطال" else "تم إيقاف تقارير الأعطال"
+                                } else {
+                                    if (crashEnabled) "Crash reports enabled" else "Crash reports disabled"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } catch (_: Exception) {
+                            // Collection couldn't be toggled (Firebase not
+                            // ready): keep the shown state/pref unchanged
+                            // instead of falsely confirming the change.
+                            crashEnabled = crashPrefs.getBoolean("crashlytics_enabled", true)
+                            Toast.makeText(
+                                context,
+                                if (lang == AppLanguage.ARABIC) "تعذر تغيير الإعداد الآن" else "Couldn't change setting now",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 )
             }
@@ -636,10 +660,41 @@ fun SettingsScreen(
                     }
                 }
             },
-            confirmButton = {}
+            confirmButton = {
+                TextButton(onClick = { showLangDialog = false }) {
+                    Text(Localization.getString("cancel", lang).takeIf { it != "cancel" } ?: "إلغاء")
+                }
+            }
         )
     }
     if (showClearCacheDialog) {
+        // Measure reclaimable bytes (Coil disk cache + cacheDir, excluding
+        // the preserved reel cache) off the main thread so the dialog can
+        // tell the user what cleaning actually frees.
+        val reclaimableBytes by produceState(initialValue = -1L) {
+            value = withContext(Dispatchers.IO) {
+                var total = 0L
+                try {
+                    val disk = coil3.SingletonImageLoader.get(context).diskCache
+                    total += disk?.size ?: 0L
+                } catch (_: Exception) { }
+                try {
+                    fun walk(file: java.io.File): Long {
+                        if (file.name == "reel_video_cache") return 0L
+                        if (file.isFile) return file.length()
+                        return file.listFiles()?.sumOf { walk(it) } ?: 0L
+                    }
+                    total += context.cacheDir.listFiles()?.sumOf { walk(it) } ?: 0L
+                } catch (_: Exception) { }
+                total
+            }
+        }
+        val reclaimableText = when {
+            reclaimableBytes < 0 -> null
+            reclaimableBytes < 1024 -> "$reclaimableBytes B"
+            reclaimableBytes < 1024 * 1024 -> "${reclaimableBytes / 1024} KB"
+            else -> "%.1f MB".format(java.util.Locale.US, reclaimableBytes / (1024.0 * 1024.0))
+        }
         AlertDialog(
             onDismissRequest = { showClearCacheDialog = false },
             containerColor = LocalAppColors.current.surface,
@@ -667,11 +722,21 @@ fun SettingsScreen(
                 )
             },
             text = {
-                Text(
-                    text = Localization.getString("clear_cache_body", lang),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalAppColors.current.onSurfaceMuted
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = Localization.getString("clear_cache_body", lang),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAppColors.current.onSurfaceMuted
+                    )
+                    if (reclaimableText != null) {
+                        Text(
+                            text = "المساحة القابلة للتحرير: $reclaimableText",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LocalAppColors.current.onBackground
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
@@ -780,6 +845,8 @@ private fun SettingsRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .semantics { role = androidx.compose.ui.semantics.Role.Button }
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),

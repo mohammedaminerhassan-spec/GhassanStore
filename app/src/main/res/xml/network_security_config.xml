@@ -12,12 +12,17 @@
         <domain includeSubdomains="true">ghassanstore.ma</domain>
         <domain includeSubdomains="true">api-m.sandbox.paypal.com</domain>
         <domain includeSubdomains="true">api-m.paypal.com</domain>
-        <domain includeSubdomains="true">tile.openstreetmap.org</domain>
-        <domain includeSubdomains="true">a.tile.openstreetmap.org</domain>
-        <domain includeSubdomains="true">b.tile.openstreetmap.org</domain>
-        <domain includeSubdomains="true">c.tile.openstreetmap.org</domain>
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>
     </domain-config>
+
+    <!-- Debug builds only: cleartext to the local backend/emulator host.
+         <debug-overrides> never applies to release (non-debuggable) builds. -->
+    <debug-overrides>
+        <domain-config cleartextTrafficPermitted="true">
+            <domain includeSubdomains="false">10.0.2.2</domain>
+            <domain includeSubdomains="false">localhost</domain>
+        </domain-config>
+    </debug-overrides>
 </network-security-config>

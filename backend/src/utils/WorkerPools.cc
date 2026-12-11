@@ -1,4 +1,5 @@
 #include "WorkerPools.h"
+#include "Config.h"  // strictEnvInt: single strict env parser (H-8/H-10)
 #include <cstdlib>
 #include <algorithm>
 #include <cmath>
@@ -25,28 +26,16 @@ AsyncWorker& WorkerPools::analyticsPool() { static AsyncWorker analyticsWorker; 
 AsyncWorker& WorkerPools::metricsPool() { static AsyncWorker metricsWorker; return metricsWorker; }
 namespace {
 int envThreads(const char* name, int fallback, int ceiling) {
-    if (const char* e = std::getenv(name)) {
-        try {
-            const int v = std::stoi(e);
-            if (v > ceiling) {
-                LOG_WARN << "[WorkerPools] " << name << "=" << v << " clamped to " << ceiling;
-                return ceiling;
-            }
-            return std::clamp(v, 1, ceiling);
-        } catch (...) {}
-    }
-    return fallback;
+    // strictEnvInt rejects junk/negatives to fallback and clamps+logs.
+    return static_cast<int>(strictEnvInt(name, fallback, 1, ceiling));
 }
 std::size_t readCap(const char* name, std::size_t fallback, std::size_t ceiling) {
-    if (const char* e = std::getenv(name)) {
-        try {
-            auto v = static_cast<std::size_t>(std::stoull(e));
-            if (v > ceiling) LOG_WARN << "[WorkerPools] " << name << "=" << v << " exceeds ceiling " << ceiling << " — clamped";
-            return std::max<std::size_t>(1, std::min(v, ceiling));
-        } catch (...) {}
-    }
-    return std::min(fallback, ceiling);
+    // Previously std::stoull("-1") wrapped to a huge size_t; strict parser
+    // rejects negatives to fallback.
+    return static_cast<std::size_t>(strictEnvInt(name, static_cast<long long>(fallback), 1,
+                                                  static_cast<long long>(ceiling)));
 }
+}  // namespace
 double cgroupCpuQuota() {
     {
         std::ifstream v2("/sys/fs/cgroup/cpu.max");
@@ -74,15 +63,7 @@ double cgroupCpuQuota() {
     return 0.0;
 }
 int dbConnSlots() {
-    const char* e = std::getenv("DB_CONNS");
-    if (!e) return 8;
-    try {
-        int v = std::stoi(e);
-        return std::clamp(v, 1, 32);
-    } catch (...) {
-        return 8;
-    }
-}
+    return static_cast<int>(strictEnvInt("DB_CONNS", 8, 1, 32));
 }
 void WorkerPools::startAll() {
     unsigned hw = std::thread::hardware_concurrency();

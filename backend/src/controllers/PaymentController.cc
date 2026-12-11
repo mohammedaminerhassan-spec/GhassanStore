@@ -11,6 +11,7 @@
 #include <openssl/evp.h>
 #include <cstdlib>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -23,6 +24,7 @@
 #include <vector>
 #include "../utils/JsonWrite.h"
 #include "../utils/JsonIn.h"
+#include "../utils/Config.h"
 using namespace drogon;
 namespace {
 std::string env(const char* k, const std::string& fallback = {}) {
@@ -37,7 +39,14 @@ bool paypalFakeMode() {
     const bool fake = v == "1" || v == "true" || v == "TRUE";
     if (!fake) return false;
     // Defense in depth (main.cc also refuses to boot with this in prod):
-    // never simulate charges against the LIVE PayPal API host.
+    // fake captures are only ever allowed in dev/staging — an unset or
+    // production ENV, a live PayPal mode, a live API host, or a managed
+    // cloud deployment all refuse, so a stray env file can never turn
+    // real checkouts into free upgrades.
+    const std::string envName = env("ENV", "prod");
+    if (envName != "dev" && envName != "staging") return false;
+    if (env("PAYPAL_MODE", "") == "live") return false;
+    if (::utils::strictEnvBool("RENDER") || ::utils::strictEnvBool("ORACLE_CLOUD")) return false;
     if (env("PAYPAL_BASE_URL", "").find("api-m.paypal.com") != std::string::npos) return false;
     return true;
 }
@@ -73,9 +82,23 @@ std::string base64(const std::string& input) {
 }
 std::string paypalBase() {
     const std::string mode = env("PAYPAL_MODE", "sandbox");
-    return env("PAYPAL_BASE_URL", mode == "live"
-        ? "https://api-m.paypal.com"
-        : "https://api-m.sandbox.paypal.com");
+    const std::string def = mode == "live" ? "https://api-m.paypal.com"
+                                           : "https://api-m.sandbox.paypal.com";
+    std::string v = env("PAYPAL_BASE_URL", def);
+    while (!v.empty() && v.back() == '/') v.pop_back();
+    const bool ok = v == "https://api-m.paypal.com" || v == "https://api-m.sandbox.paypal.com" ||
+                    v == "https://api.paypal.com" || v == "https://api.sandbox.paypal.com";
+    if (!ok) {
+        // A non-PayPal base (e.g. the app's own webhook URL copied in by
+        // mistake) turns every token/order call into a self-request 404.
+        // Ignore it and fall back to the mode default instead.
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true)) {
+            LOG_ERROR << "PAYPAL_BASE_URL is not a PayPal API host; ignoring it and using " << def;
+        }
+        return def;
+    }
+    return v;
 }
 bool paypalCertUrlAllowed(const std::string& url) {
     return url.rfind("https://api.paypal.com/", 0) == 0 ||
@@ -270,7 +293,7 @@ bool paypalTransmissionFresh(const std::string& isoUtc, long toleranceSec = 300)
 bool tryAdmit(std::function<void(const drogon::HttpResponsePtr&)>&cb, ::utils::Governor::Ticket& ticket) {
     if (ticket.admitted()) return true;
     auto r = ::utils::errorResponse(drogon::k503ServiceUnavailable, "overloaded");
-    r->addHeader("Retry-After", "2");
+    r->addHeader("Retry-After", ::utils::retryAfterFor(ticket.cls()));
     cb(r);
     return false;
 }
@@ -480,6 +503,44 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             // with a misleading capture failure instead of already_completed.
             return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
         }
+        // Newer-subscription guard BEFORE calling PayPal: if the buyer
+        // already completed a NEWER order (an active subscription created
+        // after this order's pending row), capturing this stale order
+        // would charge them a second time for access they will not use —
+        // the activation transaction below would record the payment but
+        // leave the newer plan in force. Refuse the capture instead; the
+        // PayPal authorization simply expires uncharged.
+        {
+            try {
+                auto orderSub = db->execSqlSync(
+                    "SELECT (EXTRACT(EPOCH FROM created_at)*1000)::bigint AS created_ms "
+                    "FROM subscriptions WHERE user_id=$1 AND paypal_order_id=$2 "
+                    "ORDER BY created_at DESC LIMIT 1", uid, orderId);
+                if (!orderSub.empty() && !orderSub[0]["created_ms"].isNull()) {
+                    const long long orderCreatedMs = orderSub[0]["created_ms"].as<long long>();
+                    auto newer = db->execSqlSync(
+                        "SELECT plan_id FROM subscriptions WHERE user_id=$1 AND status='active' "
+                        "AND paypal_order_id<>$2 AND created_at > to_timestamp($3/1000.0) "
+                        "ORDER BY created_at DESC LIMIT 1", uid, orderId, orderCreatedMs);
+                    if (!newer.empty()) {
+                        ::utils::JsonBuilder out;
+                        out.beginObj().boolField("success", false).strField("status", "SUPERSEDED")
+                           .boolField("authoritative", true)
+                           .strField("message", "superseded_by_newer_subscription")
+                           .strField("plan_id", newer[0]["plan_id"].isNull() ? planId : newer[0]["plan_id"].as<std::string>())
+                           .endObj();
+                        auto r = ::utils::jsonResponse(std::move(out));
+                        r->setStatusCode(k409Conflict);
+                        return r;
+                    }
+                }
+            } catch (const std::exception& e) {
+                try { LOG_ERROR << "payments/capture newer-subscription guard failed: " << e.what(); } catch (...) {}
+                return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
+            } catch (...) {
+                return errorResponse(drogon::k503ServiceUnavailable, "database_unavailable");
+            }
+        }
         const bool fakeMode = paypalFakeMode();
         std::shared_ptr<::utils::JsonIn> captureDoc;
         std::string status;
@@ -523,14 +584,47 @@ void PaymentController::captureOrder(const drogon::HttpRequestPtr& req, std::fun
             return r;
         }
         if (!fakeMode) try {
+            // Recorded PayPal capture shape:
+            //   { status, purchase_units: [ { reference_id/custom_id, amount,
+            //     payments: { captures: [ { status, amount:{value,currency_code} } ] } } ] }
+            // The CAPTURED amount lives on captures[0].amount — pu.amount is
+            // the order total the buyer approved, which differs from what was
+            // actually captured when PayPal captured a partial/different sum.
+            // Prefer the capture amount, fall back to pu.amount only when the
+            // capture object is absent, and require the capture itself to be
+            // COMPLETED (a top-level order COMPLETED with a PENDING/DENIED
+            // capture must never activate a subscription).
             const auto units = (*captureDoc)["purchase_units"];
             if (units.isArray() && !units.empty()) {
                 const auto pu = units[0];
-                capturedCents = parseCents(pu["amount"].get("value", "").asString());
-                capturedCurrency = pu["amount"].get("currency_code", "").asString();
-                const std::string ref = pu["reference_id"].asString();
+                bool captureSeen = false;
+                bool captureCompleted = false;
+                if (pu.isMember("payments") && pu["payments"].isObject() &&
+                    pu["payments"].isMember("captures") && pu["payments"]["captures"].isArray() &&
+                    !pu["payments"]["captures"].empty()) {
+                    const auto cap = pu["payments"]["captures"][0];
+                    if (cap.isMember("amount") && cap["amount"].isObject()) {
+                        capturedCents = parseCents(cap["amount"].get("value", "").asStringSafe());
+                        capturedCurrency = cap["amount"].get("currency_code", "").asStringSafe();
+                        captureSeen = capturedCents > 0;
+                    }
+                    captureCompleted = cap.get("status", "").asStringSafe() == "COMPLETED";
+                }
+                if (!captureSeen) {
+                    capturedCents = parseCents(pu["amount"].get("value", "").asStringSafe());
+                    capturedCurrency = pu["amount"].get("currency_code", "").asStringSafe();
+                }
+                const std::string ref = pu.get("reference_id", "").asStringSafe();
                 shapeOk = (ref == uid);
-                if (pu["custom_id"].isString() && pu["custom_id"].asString() == uid) shapeOk = true;
+                if (pu["custom_id"].isString() && pu["custom_id"].asStringSafe() == uid) shapeOk = true;
+                // When a capture object exists its status is authoritative;
+                // without one the top-level order status (checked above) is
+                // the only signal available.
+                if (pu.isMember("payments") && pu["payments"].isObject() &&
+                    pu["payments"].isMember("captures") && pu["payments"]["captures"].isArray() &&
+                    !pu["payments"]["captures"].empty()) {
+                    shapeOk = shapeOk && captureCompleted;
+                }
             }
         } catch (...) { shapeOk = false; }
         long long expectedCents = -1;
@@ -827,10 +921,34 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
                     "ORDER BY created_at DESC LIMIT 1", orderId);
                 if (!pay.empty()) userId = pay[0]["user_id"].as<std::string>();
             }
+            // Dead-letter sink for signed events we cannot act on: the event
+            // is durably recorded (table created lazily in this shard until a
+            // migration owns it) instead of being silently acknowledged and
+            // lost. Returns false only when the dead-letter commit itself
+            // fails, in which case the caller answers 500 so PayPal retries.
+            auto deadLetter = [&](const std::string& reason) -> bool {
+                try {
+                    trx->execSqlSync(
+                        "CREATE TABLE IF NOT EXISTS paypal_webhook_dead_letter ("
+                        "id TEXT PRIMARY KEY, event_id TEXT UNIQUE, "
+                        "event_type TEXT NOT NULL DEFAULT '', order_id TEXT NOT NULL DEFAULT '', "
+                        "reason TEXT NOT NULL DEFAULT '', payload TEXT NOT NULL DEFAULT '', "
+                        "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+                    trx->execSqlSync(
+                        "INSERT INTO paypal_webhook_dead_letter (id,event_id,event_type,order_id,reason,payload) "
+                        "VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (event_id) DO NOTHING",
+                        drogon::utils::getUuid(), eventId, eventType, orderId, reason, payload);
+                    return commitAndWait(trx);
+                } catch (...) {
+                    try { trx->rollback(); } catch (...) {}
+                    return false;
+                }
+            };
             if (userId.empty() || orderId.empty()) {
                 try { LOG_ERROR << "PayPal webhook unmatched: event=" << eventId
                                 << " type=" << eventType << " ref=" << orderId; } catch (...) {}
-                try { trx->rollback(); } catch (...) {}
+                if (!deadLetter("unmatched_user_or_order"))
+                    return errorResponse(drogon::k500InternalServerError, "webhook_processing_failed");
                 return drogon::HttpResponse::newHttpResponse();
             }
             // Webhook deliveries may arrive out of order. A late denial/cancel
@@ -890,6 +1008,38 @@ void PaymentController::webhook(const drogon::HttpRequestPtr& req, std::function
             if (eventType != "PAYMENT.CAPTURE.COMPLETED" && eventType != "CHECKOUT.ORDER.COMPLETED") {
                 try { trx->rollback(); } catch (...) {}
                 return drogon::HttpResponse::newHttpResponse();
+            }
+            if (planId.empty()) {
+                // The subscription row that carried plan_id was deleted by a
+                // later capture. Recover the plan from history only when the
+                // persisted quote matches exactly ONE plan amount; otherwise
+                // refuse activation (never guess a plan to grant access) and
+                // dead-letter the event for reconciliation instead of acking
+                // it into oblivion as an amount mismatch.
+                std::string recoveredPlan;
+                try {
+                    auto quote = trx->execSqlSync(
+                        "SELECT ROUND(amount*100)::bigint AS cents, currency FROM payments "
+                        "WHERE paypal_order_id=$1 ORDER BY created_at DESC LIMIT 1", orderId);
+                    if (!quote.empty() && !quote[0]["cents"].isNull()) {
+                        const long long quotedCents = quote[0]["cents"].as<long long>();
+                        for (const char* candidate : {"premium_monthly", "premium_yearly"}) {
+                            if (parseCents(planAmount(candidate)) == quotedCents && quotedCents > 0) {
+                                if (!recoveredPlan.empty()) { recoveredPlan.clear(); break; }
+                                recoveredPlan = candidate;
+                            }
+                        }
+                    }
+                } catch (...) {}
+                if (!recoveredPlan.empty()) {
+                    planId = recoveredPlan;
+                    try { LOG_WARN << "PayPal webhook: recovered plan_id from quote history order=" << orderId << " plan=" << planId; } catch (...) {}
+                } else {
+                    try { LOG_ERROR << "PayPal webhook: refusing activation, empty plan_id order=" << orderId; } catch (...) {}
+                    if (!deadLetter("missing_plan_id"))
+                        return errorResponse(drogon::k500InternalServerError, "webhook_processing_failed");
+                    return drogon::HttpResponse::newHttpResponse();
+                }
             }
             long long amountCents = -1;
             std::string currencyVal = env("PAYPAL_CURRENCY", "USD");

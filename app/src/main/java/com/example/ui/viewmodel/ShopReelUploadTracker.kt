@@ -16,7 +16,10 @@ class ShopReelUploadTracker(
 ) {
     private val _reelUploadState = MutableStateFlow<ReelUploadState?>(null)
     val reelUploadState: StateFlow<ReelUploadState?> = _reelUploadState.asStateFlow()
+    private var dismissJob: kotlinx.coroutines.Job? = null
     fun startReelUpload(reelId: String) {
+        dismissJob?.cancel()
+        dismissJob = null
         _reelUploadState.value = ReelUploadState(reelId = reelId, progress = 0.1f)
     }
     fun updateReelUploadProgress(reelId: String, progress: Float) {
@@ -28,15 +31,17 @@ class ShopReelUploadTracker(
         }
     }
     fun finishReelUpload() {
+        dismissJob?.cancel()
         _reelUploadState.update { it?.copy(progress = 1f, isDone = true) }
-        scope.launch {
+        dismissJob = scope.launch {
             kotlinx.coroutines.delay(2000)
             _reelUploadState.update { if (it?.isDone == true) null else it }
         }
     }
     fun failReelUpload() {
+        dismissJob?.cancel()
         _reelUploadState.update { it?.copy(hasFailed = true) }
-        scope.launch {
+        dismissJob = scope.launch {
             kotlinx.coroutines.delay(3000)
             _reelUploadState.update { if (it?.hasFailed == true) null else it }
         }

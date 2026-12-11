@@ -51,26 +51,29 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavigation() {
-    // Only session-wide VMs are hoisted here (activity-scoped): auth (theme/
-    // language/logout), chat (single WS owner — see ShareSheetModal), shop
-    // (session sync + global reel-upload tracker) and notifications (drawer
-    // badge). Product/Reel/AI/Profile/Orders VMs are destination-owned via
-    // hiltViewModel() defaults on the screens — hoisting them here built
-    // their whole dependency graphs (and Room collectors) at splash/login.
+    // Only AuthViewModel is created up-front (the session gate below needs
+    // sessionResolved; its init does no WS/fetch work). Chat (WS connect in
+    // init), Notification (fetch in init) and Shop (Room collectors + sync)
+    // VMs are created ONLY in the post-splash branch below, so none of their
+    // init work runs during splash/login. Product/Reel/AI/Profile/Orders
+    // VMs remain destination-owned via hiltViewModel() defaults.
     val authViewModel: AuthViewModel = hiltViewModel()
-    val chatViewModel: ChatViewModel = hiltViewModel()
-    val notificationViewModel: NotificationViewModel = hiltViewModel()
-    val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
     val navController = rememberNavController()
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val isDarkTheme by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val introPrefs = remember { context.getSharedPreferences("ghassan_intro_prefs", Context.MODE_PRIVATE) }
-    var showSplash by rememberSaveable {
-        mutableStateOf(!introPrefs.getBoolean("has_seen_intro_splash", false))
+    // Intro-splash flag read off composition (IO produceState, was:
+    // SharedPreferences binder IPC inside remember during composition).
+    val hasSeenIntro by produceState<Boolean?>(initialValue = null) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            context.getSharedPreferences("ghassan_intro_prefs", Context.MODE_PRIVATE)
+                .getBoolean("has_seen_intro_splash", false)
+        }
     }
-    val notifications by notificationViewModel.notifications.collectAsStateWithLifecycle()
+    var splashDismissed by rememberSaveable { mutableStateOf(false) }
+    val showIntroSplash = hasSeenIntro == false && !splashDismissed
+    val introPrefs = remember { context.getSharedPreferences("ghassan_intro_prefs", Context.MODE_PRIVATE) }
     // Session gate (H8): currentUser starts null while the session restores
     // async, so capturing startDestination on first composition flashed
     // Login for returning users. Hold the splash surface until the data
@@ -86,33 +89,51 @@ fun AppNavigation() {
     val sessionSettled = sessionResolved || settleTimedOut
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    val unreadNotifCount by remember {
-        derivedStateOf { notifications.count { !it.isRead } }
-    }
     Box(modifier = Modifier.fillMaxSize()) {
-        if (showSplash || !sessionSettled) {
-        if (showSplash) {
+        if (showIntroSplash || hasSeenIntro == null || !sessionSettled) {
+        if (showIntroSplash) {
         SplashScreen(
             onVideoEnd = {
                 introPrefs.edit().putBoolean("has_seen_intro_splash", true).apply()
-                showSplash = false
+                splashDismissed = true
             },
             onLoginClick = {
                 introPrefs.edit().putBoolean("has_seen_intro_splash", true).apply()
-                showSplash = false
+                splashDismissed = true
             }
         )
         } else {
-            // Session still restoring after the video splash: hold a plain
-            // surface instead of flashing Login (H8).
+            // Session still restoring after the video splash: keep the splash
+            // surface (logo + text state) instead of a bare spinner, and
+            // never flash Login (H8).
             Box(
                 modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = BrandLight)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    com.example.ui.components.AppLogoMini(size = 72.dp, corner = 20.dp)
+                    Text(
+                        text = "جاري تحميل الجلسة…",
+                        color = LocalAppColors.current.onSurfaceMuted,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    CircularProgressIndicator(color = BrandLight)
+                }
             }
         }
     } else {
+        // Post-splash: session-wide VMs are created HERE only (see top note).
+        val chatViewModel: ChatViewModel = hiltViewModel()
+        val notificationViewModel: NotificationViewModel = hiltViewModel()
+        val shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel()
+        val notifications by notificationViewModel.notifications.collectAsStateWithLifecycle()
+        val unreadNotifCount by remember {
+            derivedStateOf { notifications.count { !it.isRead } }
+        }
+        // Central single-top navigation helper for AppNav lambdas.
+        fun navigateSingle(route: String) {
+            navController.navigate(route) { launchSingleTop = true }
+        }
         var showAddDialog by rememberSaveable { mutableStateOf(false) }
         val drawerBackStackEntry by navController.currentBackStackEntryAsState()
         val drawerRoute = drawerBackStackEntry?.destination?.route
@@ -134,7 +155,7 @@ fun AppNavigation() {
                         unreadNotifCount = unreadNotifCount,
                         onCloseDrawer = { scope.launch { drawerState.close() } },
                         onShowPrivacy = { navController.navigate(Screen.PrivacyPolicy.route) },
-                        onLoginClick = { navController.navigate(Screen.Login.route) { launchSingleTop = true } },
+                        onLoginClick = { navigateSingle(Screen.Login.route) },
                         context = context
                     )
                 }
@@ -179,11 +200,13 @@ fun AppNavigation() {
                 if (showAddDialog) {
                     AddProductBottomSheet(navController = navController, onDismiss = { showAddDialog = false })
                 }
-                // NavHost builds its graph once. Re-keying startDestination on
-                // `user` reset the graph whenever the session flickered (e.g.
-                // an offline restore), dropping the user on Login even with a
-                // valid local session. Navigation is handled by the effect below.
-                val startDestination = remember { if (user == null) Screen.Login.route else Screen.Home.route }
+                // Keyed on sessionResolved: this branch first composes only
+                // after the session settled, so reading `user` here is stable
+                // for the one-time NavHost graph build. (Re-keying later
+                // resets the graph on session flicker — the effect below
+                // owns subsequent login/logout routing.)
+                val startDestination = if (!sessionResolved) Screen.Login.route
+                    else if (user == null) Screen.Login.route else Screen.Home.route
                 fun isPublicRoute(route: String?): Boolean {
                     if (route == null) return true
                     if (route == Screen.Login.route) return true
@@ -223,17 +246,21 @@ LaunchedEffect(user, currentRoute) {
                         when (target) {
                             is com.example.data.push.DeepLinkManager.Target.Follow -> {
                                 val uid = target.userId
-                                if (uid == currentUser.id) navController.navigate(Screen.Profile.route) { launchSingleTop = true }
-                                else navController.navigate(Screen.MerchantProfile.createRoute(uid)) { launchSingleTop = true }
+                                if (uid == currentUser.id) navigateSingle(Screen.Profile.route)
+                                else navigateSingle(Screen.MerchantProfile.createRoute(uid))
                             }
                             is com.example.data.push.DeepLinkManager.Target.Reel ->
-                                navController.navigate(Screen.ReelView.createRoute(target.reelId)) { launchSingleTop = true }
+                                navigateSingle(Screen.ReelView.createRoute(target.reelId))
                             is com.example.data.push.DeepLinkManager.Target.Product ->
-                                navController.navigate(Screen.ProductDetails.createRoute(target.productId)) { launchSingleTop = true }
+                                navigateSingle(Screen.ProductDetails.createRoute(target.productId))
                             is com.example.data.push.DeepLinkManager.Target.Chat ->
-                                navController.navigate(Screen.Chat.createRoute(target.conversationId)) { launchSingleTop = true }
+                                // DeepLinkManager.Target.Chat carries only the
+                                // conversationId (no name/avatar fields), so
+                                // the Chat route resolves them from the
+                                // conversation list below — nothing to add here.
+                                navigateSingle(Screen.Chat.createRoute(target.conversationId))
                             is com.example.data.push.DeepLinkManager.Target.Orders ->
-                                navController.navigate(Screen.Orders.route) { launchSingleTop = true }
+                                navigateSingle(Screen.Orders.route)
                         }
                         true
                     } catch (e: Exception) {
@@ -283,12 +310,8 @@ LaunchedEffect(user, currentRoute) {
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
                             },
                             onOpenDrawer = { scope.launch { drawerState.open() } },
-                            onOrdersClick = {
-                                navController.navigate(Screen.Orders.route) { launchSingleTop = true }
-                            },
-                            onOpenCategories = {
-                                navController.navigate(Screen.CategoriesBrowser.route) { launchSingleTop = true }
-                            }
+                            onOrdersClick = { navigateSingle(Screen.Orders.route) },
+                            onOpenCategories = { navigateSingle(Screen.CategoriesBrowser.route) }
                         )
                     }
                     composable(Screen.Login.route) {
@@ -301,9 +324,7 @@ LaunchedEffect(user, currentRoute) {
                                 }
                             },
                             onNavigateToForgotPassword = { email ->
-                                navController.navigate(Screen.ForgotPassword.createRoute(email)) {
-                                    launchSingleTop = true
-                                }
+                                navigateSingle(Screen.ForgotPassword.createRoute(email))
                             },
                             onOpenPrivacy = {
                                 navController.navigate(Screen.PrivacyPolicy.route)
@@ -338,6 +359,7 @@ LaunchedEffect(user, currentRoute) {
                     composable(Screen.Explore.route) {
                         ExploreScreen(
                             viewModel = shopViewModel,
+                            authViewModel = authViewModel,
                             lang = lang,
                             onNavigateToProfile = { merchantId ->
                                 if (merchantId == user?.id) {
@@ -375,11 +397,7 @@ LaunchedEffect(user, currentRoute) {
                                     launchSingleTop = true
                                 }
                             },
-                            onNavigateToAddProduct = {
-                                navController.navigate(Screen.AddProduct.route) {
-                                    launchSingleTop = true
-                                }
-                            }
+                            onNavigateToAddProduct = { navigateSingle(Screen.AddProduct.route) }
                         )
                     }
                     composable(Screen.AddProduct.route) {
@@ -401,9 +419,7 @@ LaunchedEffect(user, currentRoute) {
                             onNavigateToSubscription = { navController.navigate(Screen.Subscription.route) },
                             onNavigateToPrivacy = { navController.navigate(Screen.PrivacyPolicy.route) },
                             onNavigateToAccountSettings = { navController.navigate(Screen.AccountSettings.route) },
-                            onNavigateToProfessionalMode = {
-                                navController.navigate(Screen.ProfessionalMode.route) { launchSingleTop = true }
-                            }
+                            onNavigateToProfessionalMode = { navigateSingle(Screen.ProfessionalMode.route) }
                         )
                     }
                     composable(Screen.ProfessionalMode.route) {
@@ -536,16 +552,22 @@ LaunchedEffect(user, currentRoute) {
                             onBack = { navController.popBackStack() },
                             onNotificationClick = { notif ->
                                 notificationViewModel.markAsRead(notif.id)
+                                // Mapping (only where a route exists; unknown
+                                // types / missing ids no-op): order->Orders,
+                                // message/chat->Chat(cid) or Messages list,
+                                // follow->MerchantProfile(uid) or Merchants,
+                                // like/comment/reel->ReelView(rid),
+                                // product->ProductDetails(pid).
                                 when (notif.type.lowercase()) {
-                                    "order" -> navController.navigate(Screen.Orders.route) { launchSingleTop = true }
+                                    "order" -> navigateSingle(Screen.Orders.route)
                                     "message", "chat", "new_message" -> {
                                         val cid = notif.metadata["conversation_id"]
                                             ?: notif.metadata["conversationId"]
                                             ?: ""
                                         if (cid.isNotBlank()) {
-                                            navController.navigate(Screen.Chat.createRoute(cid)) { launchSingleTop = true }
+                                            navigateSingle(Screen.Chat.createRoute(cid))
                                         } else {
-                                            navController.navigate(Screen.Messages.route) { launchSingleTop = true }
+                                            navigateSingle(Screen.Messages.route)
                                         }
                                     }
                                     "follow" -> {
@@ -554,9 +576,9 @@ LaunchedEffect(user, currentRoute) {
                                             ?: notif.metadata["user_id"]
                                             ?: ""
                                         if (uid.isNotBlank()) {
-                                            navController.navigate(Screen.MerchantProfile.createRoute(uid)) { launchSingleTop = true }
+                                            navigateSingle(Screen.MerchantProfile.createRoute(uid))
                                         } else {
-                                            navController.navigate(Screen.Merchants.route) { launchSingleTop = true }
+                                            navigateSingle(Screen.Merchants.route)
                                         }
                                     }
                                     "like", "comment", "reel", "new_reel" -> {
@@ -564,7 +586,7 @@ LaunchedEffect(user, currentRoute) {
                                             ?: notif.metadata["reelId"]
                                             ?: ""
                                         if (rid.isNotBlank()) {
-                                            navController.navigate(Screen.ReelView.createRoute(rid)) { launchSingleTop = true }
+                                            navigateSingle(Screen.ReelView.createRoute(rid))
                                         }
                                     }
                                     "product", "new_product" -> {
@@ -572,7 +594,7 @@ LaunchedEffect(user, currentRoute) {
                                             ?: notif.metadata["productId"]
                                             ?: ""
                                         if (pid.isNotBlank()) {
-                                            navController.navigate(Screen.ProductDetails.createRoute(pid)) { launchSingleTop = true }
+                                            navigateSingle(Screen.ProductDetails.createRoute(pid))
                                         }
                                     }
                                     else -> Unit
@@ -721,16 +743,15 @@ LaunchedEffect(user, currentRoute) {
                                 }
                             },
                             onOpenProduct = { scannedId ->
-                                navController.navigate(Screen.ProductDetails.createRoute(scannedId)) {
-                                    launchSingleTop = true
-                                }
+                                navigateSingle(Screen.ProductDetails.createRoute(scannedId))
                             },
                             onBarcodeClick = { pid ->
                                 navController.navigate(Screen.BarcodeDetail.createRoute(pid))
                             },
                             onNavigateToChat = { convId, otherId, otherName, otherAvatar ->
                                 navController.navigate(Screen.Chat.createRoute(convId, otherId, otherName, otherAvatar))
-                            }
+                            },
+                            onNavigateToOrders = { navigateSingle(Screen.Orders.route) }
                         )
                     }
                     composable(Screen.BarcodeDetail.route) { backStackEntry ->
@@ -754,15 +775,15 @@ LaunchedEffect(user, currentRoute) {
                         AiChatScreen(
                             authViewModel = authViewModel,
                             shopViewModel = shopViewModel,
-                            onBack = { navController.popBackStack() },
-                            onNavigateToSubscription = {
-                                navController.navigate(Screen.Subscription.route)
-                            }
+                            onBack = { navController.popBackStack() }
+                            // onNavigateToSubscription dropped: J removed the
+                            // param from AiChatScreen (premium now read-only there).
                         )
                     }
                     composable(Screen.CategoriesBrowser.route) {
                         CategoriesBrowserScreen(
                             authViewModel = authViewModel,
+                            shopViewModel = shopViewModel,
                             onBack = { navController.popBackStack() },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
@@ -858,32 +879,36 @@ fun AppBottomNavigation(
                 unselectedTextColor = LocalAppColors.current.onSurfaceMuted
             )
         )
-        if (isProfessional) {
-            NavigationBarItem(
-                selected = false,
-                onClick = onAddClick,
-                icon = {
-                    Surface(
-                        shape = CircleShape,
-                        color = Brand,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Default.Add,
-                                contentDescription = Localization.getString("nav_add", lang),
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
+        // Stable 5-slot bar: Home | Explore | Add | Merchants-or-Dashboard |
+        // Profile. The 4th slot swaps Merchants/Dashboard IN PLACE by account
+        // type (was: 4 slots for personal, 5 for professional — the bar
+        // visibly reflowed on upgrade).
+        NavigationBarItem(
+            selected = false,
+            onClick = onAddClick,
+            icon = {
+                Surface(
+                    shape = CircleShape,
+                    color = Brand,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = Localization.getString("nav_add", lang),
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
-                },
-                label = {},
-                alwaysShowLabel = false,
-                colors = NavigationBarItemDefaults.colors(
-                    indicatorColor = Color.Transparent
-                )
+                }
+            },
+            label = {},
+            alwaysShowLabel = false,
+            colors = NavigationBarItemDefaults.colors(
+                indicatorColor = Color.Transparent
             )
+        )
+        if (isProfessional) {
             NavigationBarItem(
                 selected = currentRoute == Screen.Dashboard.route,
                 onClick = {

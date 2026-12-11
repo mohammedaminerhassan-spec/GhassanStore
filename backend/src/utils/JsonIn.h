@@ -46,6 +46,11 @@ class JsonIn
     // Parses `text`. Returns nullptr for empty/invalid input, exactly like
     // HttpRequest::getJsonObject() returns an empty shared_ptr.
     static std::shared_ptr<JsonIn> parse(std::string_view text);
+    // Parses a request body behind a size gate (default 1MB, env
+    // JSON_BODY_MAX_BYTES): over-limit bodies return nullptr and handlers
+    // answer invalid_json. Handler-entry order: Governor ticket first,
+    // then utils::requestBodyTooLarge(req) Content-Length pre-check, then
+    // bearerUid, then parseBody (see ApiUtil.h).
     static std::shared_ptr<JsonIn> parseBody(const drogon::HttpRequestPtr &req);
 
     // --- type queries (jsoncpp Value::is* semantics) ---------------------
@@ -72,9 +77,9 @@ class JsonIn
     // return ""/0/false instead of throwing JsonInTypeError on
     // object/array values. The throwing APIs above are unchanged.
     std::string asStringSafe() const;
-    long long asInt64Safe() const;
-    double asDoubleSafe() const;
-    bool asBoolSafe() const;
+    // NOTE(m3): asInt64Safe/asDoubleSafe/asBoolSafe were removed — grep showed
+    // zero callers (only asStringSafe is used). Callers needing those should
+    // use asInt64/asDouble/asBool guarded by isNumeric/isBool, or re-add.
     // Serializes this value straight from the simdjson document (insertion
     // key order) with no intermediate value tree.
     std::string toJsonString() const;
@@ -84,6 +89,8 @@ class JsonIn
 
     // --- container access ------------------------------------------------
     JsonIn operator[](const char *key) const;
+    // O(index) via simdjson array::at (no random access in DOM API); for
+    // whole-array walks prefer range-for / begin() which are O(1) amortized.
     JsonIn operator[](int index) const;
     JsonIn get(const char *key) const;
     JsonIn get(const char *key, const JsonIn &def) const;

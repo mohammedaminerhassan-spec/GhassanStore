@@ -43,16 +43,45 @@ fun FavoritesScreen(
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val favoriteProducts by viewModel.favoriteProducts.collectAsStateWithLifecycle()
     val savedReels by viewModel.savedReels.collectAsStateWithLifecycle()
-    var selectedTab by remember { mutableIntStateOf(0) }
-    // No artificial skeleton delay: show empty state directly once the
-    // (local Room) lists emit empty; data is local so this is near-instant.
+    var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    // hasLoaded: WhileSubscribed flows start at emptyList, so an empty list
+    // alone cannot distinguish "still loading" from "genuinely empty" —
+    // show skeleton rows until the first real emission (or a short timeout).
+    var productsLoaded by remember { mutableStateOf(false) }
+    var reelsLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(favoriteProducts) { if (favoriteProducts.isNotEmpty()) productsLoaded = true }
+    LaunchedEffect(savedReels) { if (savedReels.isNotEmpty()) reelsLoaded = true }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(900)
+        productsLoaded = true
+        reelsLoaded = true
+    }
+    fun removeWithUndo(id: String, label: String, toggle: () -> Unit) {
+        toggle()
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "تمت الإزالة من $label",
+                actionLabel = "تراجع",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) toggle()
+        }
+    }
     val tabs = listOf(
         Localization.getString("products", lang),
         Localization.getString("reels", lang)
     )
+    Scaffold(
+        modifier = modifier,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        containerColor = LocalAppColors.current.background
+    ) { innerPadding ->
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
+            .padding(innerPadding)
             .background(LocalAppColors.current.background)
     ) {
         Box(
@@ -104,7 +133,25 @@ fun FavoritesScreen(
         }
         when (selectedTab) {
             0 -> {
-                if (favoriteProducts.isEmpty()) {
+                if (favoriteProducts.isEmpty() && !productsLoaded) {
+                    ShimmerEffectHost {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(AppSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                        ) {
+                            items(4) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(86.dp)
+                                        .clip(RoundedCornerShape(AppRadius.lg))
+                                        .shimmerEffect()
+                                )
+                            }
+                        }
+                    }
+                } else if (favoriteProducts.isEmpty()) {
                     EmptyFavoritesState(
                         icon = Icons.Outlined.FavoriteBorder,
                         message = Localization.getString("no_favorites", lang)
@@ -119,14 +166,34 @@ fun FavoritesScreen(
                             FavoriteProductCard(
                                 product = product,
                                 onClick = { onProductClick(product.id) },
-                                onRemove = { viewModel.toggleFavoriteProduct(product.id) }
+                                onRemove = {
+                                    removeWithUndo(product.id, "المفضلة") { viewModel.toggleFavoriteProduct(product.id) }
+                                }
                             )
                         }
                     }
                 }
             }
             1 -> {
-                if (savedReels.isEmpty()) {
+                if (savedReels.isEmpty() && !reelsLoaded) {
+                    ShimmerEffectHost {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(AppSpacing.md),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                        ) {
+                            items(4) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(86.dp)
+                                        .clip(RoundedCornerShape(AppRadius.lg))
+                                        .shimmerEffect()
+                                )
+                            }
+                        }
+                    }
+                } else if (savedReels.isEmpty()) {
                     EmptyFavoritesState(
                         icon = Icons.Outlined.BookmarkBorder,
                         message = Localization.getString("no_saved_reels", lang)
@@ -141,13 +208,16 @@ fun FavoritesScreen(
                             SavedReelCard(
                                 reel = reel,
                                 onClick = { onReelClick(reel.id) },
-                                onRemove = { viewModel.toggleSavedReel(reel.id) }
+                                onRemove = {
+                                    removeWithUndo(reel.id, "المحفوظات") { viewModel.toggleSavedReel(reel.id) }
+                                }
                             )
                         }
                     }
                 }
             }
         }
+    }
     }
 }
 @Composable
@@ -172,12 +242,16 @@ private fun FavoriteProductCard(
             horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
         ) {
             AsyncImage(
-                model = rememberThumbRequest(product.logoUri, 240),
+                model = rememberThumbRequest(
+                    com.example.core.util.MediaUtils.resolveMediaUrl(product.logoUri), 240
+                ),
                 contentDescription = product.title,
                 modifier = Modifier
                     .size(70.dp)
                     .clip(RoundedCornerShape(AppRadius.md)),
-                contentScale = ContentScale.Crop
+                contentScale = ContentScale.Crop,
+                placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder)
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -189,7 +263,9 @@ private fun FavoriteProductCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = formatPrice(product.price, product.currency),
+                    text = remember(product.price, product.currency) {
+                        formatPrice(product.price, product.currency)
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = BrandLight,
                     fontWeight = FontWeight.Bold
@@ -243,10 +319,14 @@ private fun SavedReelCard(
             ) {
                 if (reel.thumbnailUri.isNotBlank()) {
                     AsyncImage(
-                        model = rememberThumbRequest(reel.thumbnailUri, 240),
+                        model = rememberThumbRequest(
+                            com.example.core.util.MediaUtils.resolveMediaUrl(reel.thumbnailUri), 240
+                        ),
                         contentDescription = reel.description,
                         modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
+                        contentScale = ContentScale.Crop,
+                        placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                        error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder)
                     )
                 }
                 Box(

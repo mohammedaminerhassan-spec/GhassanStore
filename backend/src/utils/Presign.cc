@@ -397,8 +397,37 @@ std::string Presigner::keyFromPublicUrl(const std::string& url) const
     if (url.rfind(prefix, 0) != 0)
         return {};
     std::string key = url.substr(prefix.size());
+    // M-9 prefix boundary: remainder must be empty or start with '/', so a
+    // sibling prefix (…/bucket2/…) never matches …/bucket.
+    if (!key.empty() && key.front() != '/')
+        return {};
     while (!key.empty() && key.front() == '/')
         key.erase(key.begin());
-    return key;
+    // M-9 percent-decode: publicUrl() encodes keys, so extraction must
+    // decode (%20 etc.) to round-trip. Malformed escapes and decoded NUL
+    // are rejected rather than smuggled into storage keys.
+    std::string decoded;
+    decoded.reserve(key.size());
+    const auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < key.size(); ++i) {
+        if (key[i] == '%') {
+            if (i + 2 >= key.size()) return {};
+            const int hi = hexVal(key[i + 1]);
+            const int lo = hexVal(key[i + 2]);
+            if (hi < 0 || lo < 0) return {};
+            const char decodedByte = static_cast<char>((hi << 4) | lo);
+            if (decodedByte == '\0') return {};
+            decoded.push_back(decodedByte);
+            i += 2;
+        } else {
+            decoded.push_back(key[i]);
+        }
+    }
+    return decoded;
 }
 }  // namespace utils

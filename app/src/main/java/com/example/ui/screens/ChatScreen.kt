@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
@@ -36,6 +37,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,9 +59,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import com.example.core.localization.AppLanguage
+import com.example.core.localization.Localization
 import com.example.core.util.GeoUtils
 import com.example.ui.theme.LocalAppColors
-import com.example.ui.components.OsmMapView
+import com.example.ui.components.LatLng
+import com.example.ui.components.LightMapView
 import com.example.ui.components.rememberThumbRequest
 import com.example.ui.components.formatPrice
 import com.example.data.media.VoiceRecorder
@@ -93,16 +100,38 @@ fun ChatScreen(
     val messages by chatViewModel.messages.collectAsStateWithLifecycle()
     val isLoading by chatViewModel.isLoading.collectAsStateWithLifecycle()
     val connectionState by chatViewModel.connectionState.collectAsStateWithLifecycle()
+    val conversations by chatViewModel.conversations.collectAsStateWithLifecycle()
     val typingUserId by chatViewModel.typingUserId.collectAsStateWithLifecycle()
     val chatError by chatViewModel.error.collectAsStateWithLifecycle()
     val chatSnackbar = remember { SnackbarHostState() }
+    var textMessage by rememberSaveable { mutableStateOf("") }
+    // Screen-side send-failure recovery (cross-note I: ChatViewModel has no
+    // result/lastFailedText API yet): track the last text handed to the VM;
+    // when its send-failure error arrives, restore the draft and park a
+    // retryable failed bubble instead of losing the message.
+    var pendingDraft by remember(conversationId) { mutableStateOf<String?>(null) }
+    val failedSends = remember(conversationId) { mutableStateListOf<String>() }
+    val uploadingFiles = remember(conversationId) { mutableStateListOf<String>() }
+    var initialLoadError by remember(conversationId) { mutableStateOf<String?>(null) }
     LaunchedEffect(chatError) {
-        chatError?.let {
-            chatSnackbar.showSnackbar(it)
+        chatError?.let { errorText ->
+            val sendFailed = errorText.contains("إرسال الرسالة") || errorText.contains("رفع الرسالة") ||
+                errorText.contains("رفع الملف") || errorText.contains("إرسال الملف") ||
+                errorText.contains("إرسال المنتج") || errorText.contains("إرسال الموقع")
+            if (sendFailed) {
+                pendingDraft?.let { draft ->
+                    if (draft !in failedSends) failedSends.add(0, draft)
+                    if (textMessage.isBlank()) textMessage = draft
+                    pendingDraft = null
+                }
+            }
+            if (messages.isEmpty() && errorText.contains("تحميل الرسائل")) {
+                initialLoadError = errorText
+            }
+            chatSnackbar.showSnackbar(errorText)
             chatViewModel.clearError()
         }
     }
-    var textMessage by rememberSaveable { mutableStateOf("") }
     var showAttachmentSheet by remember { mutableStateOf(false) }
     var showProductPicker by remember { mutableStateOf(false) }
     var showLocationPicker by remember { mutableStateOf(false) }
@@ -114,7 +143,22 @@ fun ChatScreen(
         onDispose { voiceRecorder.release() }
     }
     DisposableEffect(conversationId) {
-        onDispose { chatViewModel.leaveConversation(conversationId) }
+        onDispose {
+            // Stop signalling "typing" before unsubscribing, otherwise the
+            // peer keeps seeing the typing indicator until their timeout.
+            chatViewModel.sendTyping(conversationId, false)
+            chatViewModel.leaveConversation(conversationId)
+        }
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, conversationId) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                chatViewModel.sendTyping(conversationId, false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     var isRecording by remember { mutableStateOf(false) }
     var recorderDuration by remember { mutableIntStateOf(0) }
@@ -140,17 +184,33 @@ fun ChatScreen(
     val takePictureLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         val uri = pendingCameraUri
         if (success && uri != null) {
-            uploadAndSendFile(conversationId, uri, context, chatViewModel, scope)
+            uploadAndSendFile(
+                conversationId, uri, context, chatViewModel, scope,
+                onStarted = { uploadingFiles.add(it) },
+                onFinished = { uploadingFiles.remove(it) }
+            )
         } else if (!success) {
             android.widget.Toast.makeText(context, "تعذر التقاط الصورة", android.widget.Toast.LENGTH_SHORT).show()
         }
         pendingCameraUri = null
     }
     val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel, scope) }
+        uri?.let {
+            uploadAndSendFile(
+                conversationId, it, context, chatViewModel, scope,
+                onStarted = { name -> uploadingFiles.add(name) },
+                onFinished = { name -> uploadingFiles.remove(name) }
+            )
+        }
     }
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { uploadAndSendFile(conversationId, it, context, chatViewModel, scope) }
+        uri?.let {
+            uploadAndSendFile(
+                conversationId, it, context, chatViewModel, scope,
+                onStarted = { name -> uploadingFiles.add(name) },
+                onFinished = { name -> uploadingFiles.remove(name) }
+            )
+        }
     }
     LaunchedEffect(conversationId) {
         chatViewModel.ensureConnected()
@@ -162,13 +222,83 @@ fun ChatScreen(
             while (isRecording) {
                 delay(1000)
                 recorderDuration++
+                if (recorderDuration >= 120) {
+                    // 120s cap: auto-send instead of letting recordings (and
+                    // battery/data) grow unbounded.
+                    val file = voiceRecorder.stopRecording()
+                    isRecording = false
+                    if (file != null) {
+                        uploadingFiles.add("رسالة صوتية")
+                        uploadVoice(
+                            file, conversationId, 120, context, chatViewModel,
+                            onFinished = { uploadingFiles.remove("رسالة صوتية") }
+                        )
+                    }
+                    break
+                }
             }
         } else {
             recorderDuration = 0
         }
     }
+    var pendingShareProduct by remember { mutableStateOf<com.example.data.database.ProductEntity?>(null) }
+    pendingShareProduct?.let { product ->
+        val imageUrl = product.logoUri.ifBlank { product.imagesUris }
+        AlertDialog(
+            onDismissRequest = { pendingShareProduct = null },
+            title = { Text("مشاركة المنتج") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (imageUrl.isNotBlank() && imageUrl != "default_logo") {
+                        AsyncImage(
+                            model = rememberThumbRequest(imageUrl, 480),
+                            contentDescription = product.title,
+                            modifier = Modifier.fillMaxWidth().height(140.dp).clip(RoundedCornerShape(10.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                    Text(product.title, fontWeight = FontWeight.Bold)
+                    Text(
+                        formatPrice(product.price, product.currency),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text("سيظهر هذا المنتج للطرف الآخر كما هو.", color = LocalAppColors.current.onSurfaceMuted, fontSize = 13.sp)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    pendingShareProduct = null
+                    chatViewModel.sendProductMessage(
+                        conversationId,
+                        ProductShareDto(
+                            id = product.id,
+                            title = product.title,
+                            price = product.price,
+                            currency = product.currency,
+                            image = imageUrl
+                        )
+                    )
+                }) { Text("إرسال") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingShareProduct = null }) { Text("إلغاء") }
+            }
+        )
+    }
     if (showProductPicker) {
         val allProducts by allProductsState.collectAsStateWithLifecycle()
+        var productSearchQuery by remember { mutableStateOf("") }
+        val myUserId = chatViewModel.currentUserId
+        val visibleProducts = remember(allProducts, productSearchQuery, myUserId) {
+            val queried = if (productSearchQuery.isBlank()) {
+                allProducts
+            } else {
+                allProducts.filter { it.title.contains(productSearchQuery, ignoreCase = true) }
+            }
+            // Own products first, then the rest of the catalogue.
+            queried.filter { it.merchantId == myUserId } + queried.filter { it.merchantId != myUserId }
+        }
         ModalBottomSheet(
             onDismissRequest = { showProductPicker = false },
             containerColor = MaterialTheme.colorScheme.surface,
@@ -187,12 +317,21 @@ fun ChatScreen(
                         color = LocalAppColors.current.onSurface
                     )
                     Text(
-                        "${allProducts.size} منتج",
+                        "${visibleProducts.size} منتج",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                if (allProducts.isEmpty()) {
+                OutlinedTextField(
+                    value = productSearchQuery,
+                    onValueChange = { productSearchQuery = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                    placeholder = { Text("ابحث عن منتج…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = "بحث") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp)
+                )
+                if (visibleProducts.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
                         contentAlignment = Alignment.Center
@@ -207,25 +346,20 @@ fun ChatScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        gridItems(allProducts, key = { it.id }) { product ->
+                        gridItems(visibleProducts, key = { it.id }) { product ->
                             val imageUrl = product.logoUri.ifBlank { product.imagesUris }
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                                    .semantics {
+                                        role = Role.Button
+                                        contentDescription = "مشاركة ${product.title}"
+                                    }
                                     .clickable {
                                         showProductPicker = false
-                                        chatViewModel.sendProductMessage(
-                                            conversationId,
-                                            ProductShareDto(
-                                                id = product.id,
-                                                title = product.title,
-                                                price = product.price,
-                                                currency = product.currency,
-                                                image = imageUrl
-                                            )
-                                        )
+                                        pendingShareProduct = product
                                     }
                                     .padding(8.dp)
                             ) {
@@ -380,6 +514,10 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .semantics {
+                                role = androidx.compose.ui.semantics.Role.Button
+                                contentDescription = "ملف $otherUserName"
+                            }
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -418,31 +556,63 @@ fun ChatScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (typingUserId != null) {
-                                Text("يكتب الآن...", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            // Typing is only claimed for the peer (never our
+                            // own echo). Presence is NOT claimed: the VM has
+                            // no presence state yet (cross-note I — wire
+                            // UserOnline/UserOffline into a flow and render
+                            // "متصل الآن" only from it).
+                            val peerTyping = typingUserId != null &&
+                                typingUserId == otherUserId &&
+                                typingUserId != chatViewModel.currentUserId
+                            // Presence from the VM-wired conversations state
+                            // (UserOnline/UserOffline now update it); absent
+                            // entry (deep-link without a loaded list) claims
+                            // nothing.
+                            val peerOnline = conversations.find { it.id == conversationId }?.otherUserOnline == true
+                            if (peerTyping) {
+                                Text(
+                                    Localization.getString("chat_typing", lang),
+                                    color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Medium
+                                )
                             } else if (!connectionState) {
-                                Text("جارٍ إعادة الاتصال…", color = LocalAppColors.current.warning, fontSize = 11.sp)
-                            } else {
-                                Text("متصل الآن", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                                Text(
+                                    Localization.getString("chat_reconnecting", lang),
+                                    color = LocalAppColors.current.warning, fontSize = 11.sp
+                                )
+                            } else if (peerOnline) {
+                                Text(
+                                    Localization.getString("online", lang),
+                                    color = MaterialTheme.colorScheme.primary, fontSize = 12.sp
+                                )
                             }
                         }
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = LocalAppColors.current.onSurface)
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = Localization.getString("back", lang),
+                            tint = LocalAppColors.current.onSurface
+                        )
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        onVideoCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), conversationId)
-                    }) {
-                        Icon(Icons.Default.Videocam, contentDescription = "مكالمة فيديو", tint = LocalAppColors.current.onSurface)
+                    IconButton(
+                        onClick = {
+                            onVideoCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), conversationId)
+                        },
+                        enabled = connectionState
+                    ) {
+                        Icon(Icons.Default.Videocam, contentDescription = Localization.getString("video_call", lang), tint = LocalAppColors.current.onSurface)
                     }
-                    IconButton(onClick = {
-                        onVoiceCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), conversationId)
-                    }) {
-                        Icon(Icons.Default.Phone, contentDescription = "مكالمة صوتية", tint = LocalAppColors.current.onSurface)
+                    IconButton(
+                        onClick = {
+                            onVoiceCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), conversationId)
+                        },
+                        enabled = connectionState
+                    ) {
+                        Icon(Icons.Default.Phone, contentDescription = Localization.getString("voice_call", lang), tint = LocalAppColors.current.onSurface)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -483,7 +653,52 @@ fun ChatScreen(
                     try { scrollState.animateScrollToItem(0) } catch (_: Exception) {}
                 }
             }
-            if (messages.isEmpty() && !isLoading) {
+            // History pagination: a single effect keyed on the boolean
+            // (recomputed from snapshot state), not a LaunchedEffect buried
+            // inside the loader item keyed on messages.size — the old form
+            // also fired when a new message arrived while reading history.
+            LaunchedEffect(isHistoryReached) {
+                if (isHistoryReached) {
+                    chatViewModel.loadOlderMessages(conversationId)
+                }
+            }
+            if (messages.isEmpty() && isLoading && failedSends.isEmpty() && uploadingFiles.isEmpty()) {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    repeat(6) { i ->
+                        Box(
+                            modifier = Modifier
+                                .align(if (i % 2 == 0) Alignment.End else Alignment.Start)
+                                .widthIn(max = 220.dp)
+                                .fillMaxWidth(if (i % 2 == 0) 0.55f else 0.7f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                        )
+                    }
+                }
+            } else if (messages.isEmpty() && initialLoadError != null && failedSends.isEmpty() && uploadingFiles.isEmpty()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(32.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = initialLoadError ?: "",
+                            color = LocalAppColors.current.onSurface,
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Button(onClick = {
+                            initialLoadError = null
+                            chatViewModel.fetchMessages(conversationId)
+                        }) { Text("إعادة المحاولة") }
+                    }
+                }
+            } else if (messages.isEmpty() && failedSends.isEmpty() && uploadingFiles.isEmpty()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -524,14 +739,31 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     reverseLayout = true
                 ) {
+                    // Local failed/uploading bubbles first: in reverseLayout
+                    // index 0 is the visual bottom (newest).
+                    itemsIndexed(
+                        failedSends,
+                        key = { i, _ -> "failed_$i" }
+                    ) { idx, text ->
+                        FailedSendBubble(
+                            text = text,
+                            onRetry = {
+                                failedSends.removeAt(idx)
+                                pendingDraft = text
+                                chatViewModel.sendTextMessage(conversationId, text)
+                            },
+                            onDismiss = { failedSends.removeAt(idx) },
+                            lang = lang
+                        )
+                    }
+                    items(uploadingFiles, key = { "upload_$it" }) { name ->
+                        UploadingSendBubble(fileName = name, lang = lang)
+                    }
                     items(messages, key = { it.id }) { msg ->
-                        ChatMessageBubble(msg, otherUserId, chatViewModel.currentUserId, onProductClick)
+                        ChatMessageBubble(msg, otherUserId, chatViewModel.currentUserId, onProductClick, lang = lang)
                     }
                     item(key = "__history_loader__") {
                         if (isHistoryReached) {
-                            LaunchedEffect(messages.size) {
-                                chatViewModel.loadOlderMessages(conversationId)
-                            }
                             Box(
                                 Modifier.fillMaxWidth().padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
@@ -578,8 +810,8 @@ fun ChatScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                "تسجيل... ${recorderDuration}s",
-                                color = MaterialTheme.colorScheme.error,
+                                "تسجيل... ${recorderDuration}s / 120s",
+                                color = if (recorderDuration >= 105) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -599,13 +831,20 @@ fun ChatScreen(
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary)
                                 .clickable {
-                                    val dur = recorderDuration.coerceAtLeast(1)
+                                    val dur = recorderDuration
                                     val file = voiceRecorder.stopRecording()
                                     isRecording = false
-                                    if (file != null && dur > 0) {
-                                        uploadVoice(file, conversationId, dur, context, chatViewModel)
+                                    if (file != null && dur >= 1) {
+                                        uploadingFiles.add("رسالة صوتية")
+                                        uploadVoice(
+                                            file, conversationId, dur, context, chatViewModel,
+                                            onFinished = { uploadingFiles.remove("رسالة صوتية") }
+                                        )
                                     } else {
-                                        android.widget.Toast.makeText(context, "التسجيل قصير جدا", android.widget.Toast.LENGTH_SHORT).show()
+                                        // Discard sub-second recordings with a
+                                        // notice instead of coercing them to 1s.
+                                        try { file?.delete() } catch (_: Exception) {}
+                                        android.widget.Toast.makeText(context, "التسجيل قصير جداً — تم تجاهله", android.widget.Toast.LENGTH_SHORT).show()
                                     }
                                 },
                             contentAlignment = Alignment.Center
@@ -649,7 +888,9 @@ fun ChatScreen(
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                 keyboardActions = KeyboardActions(onSend = {
                                     if (textMessage.isNotBlank()) {
+                                        pendingDraft = textMessage.trim()
                                         chatViewModel.sendTextMessage(conversationId, textMessage)
+                                        chatViewModel.sendTyping(conversationId, false)
                                         textMessage = ""
                                         lastSendAtMs = System.currentTimeMillis()
                                     }
@@ -680,7 +921,9 @@ fun ChatScreen(
                                 .background(MaterialTheme.colorScheme.primary)
                                 .clickable {
                                     if (hasText) {
+                                        pendingDraft = textMessage.trim()
                                         chatViewModel.sendTextMessage(conversationId, textMessage)
+                                        chatViewModel.sendTyping(conversationId, false)
                                         textMessage = ""
                                         lastSendAtMs = System.currentTimeMillis()
                                     } else if (System.currentTimeMillis() - lastSendAtMs >= 700L) {
@@ -712,12 +955,129 @@ fun ChatScreen(
         }
     }
 }
+private fun chatTimeLabel(createdAt: String): String =
+    if (createdAt.length <= 5) createdAt else createdAt.takeLast(5)
+
+@Composable
+private fun ChatBubbleFooter(
+    msg: ChatMessageDto,
+    isMine: Boolean,
+    topPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    lang: AppLanguage = AppLanguage.ARABIC
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = topPadding),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            chatTimeLabel(msg.createdAt),
+            color = LocalAppColors.current.onSurfaceMuted,
+            fontSize = 11.sp
+        )
+        if (isMine) {
+            Spacer(Modifier.width(4.dp))
+            if (msg.id.startsWith("temp_")) {
+                Icon(
+                    Icons.Default.Schedule,
+                    contentDescription = Localization.getString("chat_sending", lang),
+                    tint = LocalAppColors.current.onSurfaceDim,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else {
+                Icon(
+                    if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
+                    contentDescription = if (msg.isRead) {
+                        Localization.getString("chat_seen", lang)
+                    } else {
+                        Localization.getString("chat_delivered", lang)
+                    },
+                    tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FailedSendBubble(
+    text: String,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    lang: AppLanguage = AppLanguage.ARABIC
+) {
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Row(
+            modifier = Modifier
+                .widthIn(min = 180.dp, max = 290.dp)
+                .clip(RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp))
+                .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f))
+                .padding(start = 12.dp, top = 8.dp, end = 4.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text, color = LocalAppColors.current.onSurface, fontSize = 15.sp, lineHeight = 21.sp)
+                Text(
+                    Localization.getString("chat_send_failed", lang),
+                    color = MaterialTheme.colorScheme.error, fontSize = 11.sp
+                )
+            }
+            IconButton(onClick = onRetry, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    Icons.Default.Refresh,
+                    contentDescription = Localization.getString("chat_retry", lang),
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = Localization.getString("chat_delete_failed_message", lang),
+                    tint = LocalAppColors.current.onSurfaceMuted
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UploadingSendBubble(fileName: String, lang: AppLanguage = AppLanguage.ARABIC) {
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Row(
+            modifier = Modifier
+                .widthIn(min = 180.dp, max = 290.dp)
+                .clip(RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(fileName, color = LocalAppColors.current.onSurface, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    Localization.getString("chat_uploading", lang),
+                    color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp
+                )
+            }
+            Icon(
+                Icons.Default.Schedule,
+                contentDescription = Localization.getString("chat_uploading", lang),
+                tint = LocalAppColors.current.onSurfaceDim,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+}
+
 @Composable
 private fun ChatMessageBubble(
     message: ChatMessageDto,
     otherUserId: String,
     myId: String,
-    onProductClick: ((String) -> Unit)? = null
+    onProductClick: ((String) -> Unit)? = null,
+    lang: AppLanguage = AppLanguage.ARABIC
 ) {
     val isMine = message.isMine || (myId.isNotBlank() && message.senderId == myId)
     val bubbleColor = if (isMine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
@@ -728,12 +1088,12 @@ private fun ChatMessageBubble(
         contentAlignment = if (isMine) Alignment.CenterEnd else Alignment.CenterStart
     ) {
         when (message.messageType) {
-            "product" -> ChatProductBubble(message, bubbleColor, shape, isMine, onProductClick)
+            "product" -> ChatProductBubble(message, bubbleColor, shape, isMine, onProductClick, lang)
             "location" -> ChatLocationBubble(message, bubbleColor, shape, isMine)
-            "voice" -> ChatVoiceBubble(message, bubbleColor, shape, isMine)
-            "file" -> ChatFileBubble(message, bubbleColor, shape, isMine)
-            "image" -> ChatFileBubble(message, bubbleColor, shape, isMine)
-            else -> ChatTextBubble(message, bubbleColor, shape, isMine)
+            "voice" -> ChatVoiceBubble(message, bubbleColor, shape, isMine, lang)
+            "file" -> ChatFileBubble(message, bubbleColor, shape, isMine, lang)
+            "image" -> ChatFileBubble(message, bubbleColor, shape, isMine, lang)
+            else -> ChatTextBubble(message, bubbleColor, shape, isMine, lang)
         }
     }
 }
@@ -742,7 +1102,8 @@ private fun ChatTextBubble(
     msg: ChatMessageDto,
     bubbleColor: Color,
     shape: RoundedCornerShape,
-    isMine: Boolean
+    isMine: Boolean,
+    lang: AppLanguage = AppLanguage.ARABIC
 ) {
     Box(
         modifier = Modifier
@@ -759,25 +1120,7 @@ private fun ChatTextBubble(
                 lineHeight = 21.sp
             )
             Spacer(Modifier.height(3.dp))
-            Row(
-                modifier = Modifier.align(Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    msg.createdAt.takeLast(5),
-                    color = LocalAppColors.current.onSurfaceMuted,
-                    fontSize = 11.sp
-                )
-                if (isMine) {
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
-                        contentDescription = null,
-                        tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
+            ChatBubbleFooter(msg, isMine, lang = lang)
         }
     }
 }
@@ -787,7 +1130,8 @@ private fun ChatProductBubble(
     bubbleColor: Color,
     shape: RoundedCornerShape,
     isMine: Boolean,
-    onProductClick: ((String) -> Unit)? = null
+    onProductClick: ((String) -> Unit)? = null,
+    lang: AppLanguage = AppLanguage.ARABIC
 ) {
     val productId = msg.product?.id ?: msg.text.removePrefix("Product: ").trim()
     Box(
@@ -795,7 +1139,15 @@ private fun ChatProductBubble(
             .width(230.dp)
             .clip(shape)
             .background(bubbleColor)
-            .then(if (onProductClick != null && productId.isNotBlank()) Modifier.clickable { onProductClick(productId) } else Modifier)
+            .then(
+                if (onProductClick != null && productId.isNotBlank()) Modifier
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "عرض المنتج ${msg.product?.title ?: ""}"
+                    }
+                    .clickable { onProductClick(productId) }
+                else Modifier
+            )
     ) {
         Column {
             if (msg.product?.image?.isNotEmpty() == true) {
@@ -838,21 +1190,7 @@ private fun ChatProductBubble(
                     Text("عرض المنتج", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.align(Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(msg.createdAt.takeLast(5), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
-                    if (isMine) {
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
-                            contentDescription = null,
-                            tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
+                ChatBubbleFooter(msg, isMine, lang = lang)
             }
         }
     }
@@ -862,18 +1200,42 @@ private fun ChatVoiceBubble(
     msg: ChatMessageDto,
     bubbleColor: Color,
     shape: RoundedCornerShape,
-    isMine: Boolean
+    isMine: Boolean,
+    lang: AppLanguage = AppLanguage.ARABIC
 ) {
     val context = LocalContext.current
     var isPlaying by remember(msg.id) { mutableStateOf(false) }
     var progress by remember(msg.id) { mutableFloatStateOf(0f) }
     var playError by remember(msg.id) { mutableStateOf(false) }
-    var player by remember(msg.id) { mutableStateOf<android.media.MediaPlayer?>(null) }
-    fun acquirePlayer(): android.media.MediaPlayer {
-        player?.let { return it }
-        val created = android.media.MediaPlayer()
-        player = created
-        return created
+    val audioManager = remember {
+        context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+    }
+    var focusRequest by remember(msg.id) { mutableStateOf<android.media.AudioFocusRequest?>(null) }
+    fun abandonVoiceFocus() {
+        val req = focusRequest
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && req != null) {
+            runCatching { audioManager?.abandonAudioFocusRequest(req) }
+        }
+        focusRequest = null
+    }
+    fun requestVoiceFocus() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val attributes = android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(attributes)
+                .setOnAudioFocusChangeListener { change ->
+                    if (change == android.media.AudioManager.AUDIOFOCUS_LOSS ||
+                        change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                        isPlaying = false
+                    }
+                }
+                .build()
+            focusRequest = req
+            runCatching { audioManager?.requestAudioFocus(req) }
+        }
     }
     DisposableEffect(msg.id) {
         val onActiveChanged: (String?) -> Unit = { activeId ->
@@ -885,62 +1247,81 @@ private fun ChatVoiceBubble(
         ChatVoiceManager.observe(onActiveChanged)
         onDispose {
             ChatVoiceManager.unobserve(onActiveChanged)
-            runCatching { player?.takeIf { it.isPlaying }?.stop() }
-            runCatching { player?.release() }
-            player = null
+            // Shared singleton player: stop+reset, never release per-bubble
+            // (scrolling a note off-screen used to force a full re-prepare).
+            ChatVoicePlayerHolder.stopIfPreparedFor(msg.id)
+            abandonVoiceFocus()
             ChatVoiceManager.stopIfActive(msg.id)
         }
     }
     LaunchedEffect(isPlaying) {
-        val activePlayer = player
+        val mp = ChatVoicePlayerHolder.acquire()
         if (!isPlaying) {
-            runCatching { if (activePlayer?.isPlaying == true) activePlayer.pause() }
-            runCatching { activePlayer?.seekTo(0) }
-            progress = 0f
+            // Pause keeps position: resume continues where the user stopped
+            // (previously pause seeked to 0, destroying listen progress).
+            if (ChatVoicePlayerHolder.preparedId == msg.id) {
+                runCatching { if (mp.isPlaying) mp.pause() }
+            }
+            abandonVoiceFocus()
             return@LaunchedEffect
         }
-        val mp = activePlayer ?: acquirePlayer()
-        val prepared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                mp.reset()
-                val uri = Uri.parse(msg.mediaUrl)
-                if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
-                    mp.setDataSource(context.applicationContext, uri)
-                } else if (msg.mediaUrl.startsWith("http")) {
-                    // Never leak the bearer token to a peer-controlled host: only
-                    // attach it when the URL points at our own API origin (public
-                    // presigned storage URLs do not need it).
-                    val apiHost = runCatching { java.net.URI(com.example.BuildConfig.BASE_URL).host }.getOrNull()
-                    val isApiHost = apiHost != null && uri.host.equals(apiHost, ignoreCase = true)
-                    val token = if (isApiHost) try { com.example.data.ai.remote.TokenStore.getToken() } catch (_: Exception) { null } else null
-                    if (!token.isNullOrBlank()) {
-                        mp.setDataSource(context.applicationContext, uri, mapOf("Authorization" to "Bearer $token"))
+        requestVoiceFocus()
+        val needsPrepare = ChatVoicePlayerHolder.preparedId != msg.id
+        val prepared = if (!needsPrepare) {
+            true
+        } else {
+            kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+                try {
+                    mp.reset()
+                    val uri = Uri.parse(msg.mediaUrl)
+                    if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
+                        mp.setDataSource(context.applicationContext, uri)
+                    } else if (msg.mediaUrl.startsWith("http")) {
+                        // Never leak the bearer token to a peer-controlled host: only
+                        // attach it when the URL points at our own API origin (public
+                        // presigned storage URLs do not need it).
+                        val apiHost = runCatching { java.net.URI(com.example.BuildConfig.BASE_URL).host }.getOrNull()
+                        val isApiHost = apiHost != null && uri.host.equals(apiHost, ignoreCase = true)
+                        val token = if (isApiHost) try { com.example.core.security.TokenStore.getToken() } catch (_: Exception) { null } else null
+                        if (!token.isNullOrBlank()) {
+                            mp.setDataSource(context.applicationContext, uri, mapOf("Authorization" to "Bearer $token"))
+                        } else {
+                            mp.setDataSource(msg.mediaUrl)
+                        }
                     } else {
                         mp.setDataSource(msg.mediaUrl)
                     }
-                } else {
-                    mp.setDataSource(msg.mediaUrl)
+                    mp.setOnPreparedListener { if (cont.isActive) cont.resume(true) }
+                    mp.setOnErrorListener { _, _, _ ->
+                        if (cont.isActive) cont.resume(false)
+                        true
+                    }
+                    mp.prepareAsync()
+                    cont.invokeOnCancellation { runCatching { mp.reset() } }
+                } catch (_: Exception) {
+                    if (cont.isActive) cont.resume(false)
                 }
-                mp.prepare()
-                true
-            } catch (_: Exception) {
-                false
             }
         }
         if (!prepared) {
+            ChatVoicePlayerHolder.preparedId = null
+            abandonVoiceFocus()
             playError = true
             isPlaying = false
             progress = 0f
             return@LaunchedEffect
         }
+        ChatVoicePlayerHolder.preparedId = msg.id
         ChatVoiceManager.claim(msg.id, mp)
         mp.setOnCompletionListener {
             playError = false
             isPlaying = false
             progress = 0f
+            abandonVoiceFocus()
         }
         val started = runCatching { mp.start() }.isSuccess
         if (!started) {
+            abandonVoiceFocus()
             playError = true
             isPlaying = false
             return@LaunchedEffect
@@ -953,10 +1334,10 @@ private fun ChatVoiceBubble(
             progress = (p.toFloat() / d.toFloat()).coerceIn(0f, 1f)
             delay(100)
         }
-        if (!isPlaying) {
-            runCatching { mp.pause() }
-            runCatching { mp.seekTo(0) }
-            progress = 0f
+        if (!isPlaying && ChatVoicePlayerHolder.preparedId == msg.id) {
+            // Pause only — position retained for resume.
+            runCatching { if (mp.isPlaying) mp.pause() }
+            abandonVoiceFocus()
         }
     }
     Box(
@@ -970,15 +1351,19 @@ private fun ChatVoiceBubble(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل الرسالة الصوتية"
+                        }
                         .clickable { isPlaying = !isPlaying },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "تشغيل",
+                        contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(24.dp)
                     )
@@ -1008,21 +1393,7 @@ private fun ChatVoiceBubble(
                     )
                 }
             }
-            Row(
-                modifier = Modifier.align(Alignment.End).padding(top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(msg.createdAt.takeLast(5), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
-                if (isMine) {
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
-                        contentDescription = null,
-                        tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
+            ChatBubbleFooter(msg, isMine, topPadding = 2.dp, lang = lang)
         }
     }
 }
@@ -1031,7 +1402,8 @@ private fun ChatFileBubble(
     msg: ChatMessageDto,
     bubbleColor: Color,
     shape: RoundedCornerShape,
-    isMine: Boolean
+    isMine: Boolean,
+    lang: AppLanguage = AppLanguage.ARABIC
 ) {
     val context = LocalContext.current
     val isImage = msg.mimeType.startsWith("image") ||
@@ -1070,15 +1442,28 @@ private fun ChatFileBubble(
                         modifier = Modifier.weight(1f)
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(msg.createdAt.takeLast(5), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                        Text(chatTimeLabel(msg.createdAt), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
                         if (isMine) {
                             Spacer(Modifier.width(4.dp))
-                            Icon(
-                                if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
-                                contentDescription = null,
-                                tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
-                                modifier = Modifier.size(15.dp)
-                            )
+                            if (msg.id.startsWith("temp_")) {
+                                Icon(
+                                    Icons.Default.Schedule,
+                                    contentDescription = Localization.getString("chat_sending", lang),
+                                    tint = LocalAppColors.current.onSurfaceDim,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else {
+                                Icon(
+                                    if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
+                                    contentDescription = if (msg.isRead) {
+                                        Localization.getString("chat_seen", lang)
+                                    } else {
+                                        Localization.getString("chat_delivered", lang)
+                                    },
+                                    tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1142,21 +1527,7 @@ private fun ChatFileBubble(
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier.align(Alignment.End).padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(msg.createdAt.takeLast(5), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
-                    if (isMine) {
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            if (msg.isRead) Icons.Default.DoneAll else Icons.Default.Done,
-                            contentDescription = null,
-                            tint = if (msg.isRead) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
+                ChatBubbleFooter(msg, isMine, topPadding = 4.dp, lang = lang)
             }
         }
     }
@@ -1170,7 +1541,13 @@ private fun ChatAttachmentItem(
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable { onClick() }
+        modifier = Modifier
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
+            .clickable { onClick() }
+            .padding(4.dp)
     ) {
         Box(
             modifier = Modifier
@@ -1183,6 +1560,26 @@ private fun ChatAttachmentItem(
         }
         Spacer(modifier = Modifier.height(6.dp))
         Text(label, fontSize = 12.sp, color = LocalAppColors.current.onSurface, fontWeight = FontWeight.Medium)
+    }
+}
+/** One process-wide MediaPlayer for all voice bubbles (released never;
+ *  stopped/reset on switch) — per-bubble players re-prepared from the
+ *  network on every scroll re-entry. */
+private object ChatVoicePlayerHolder {
+    @Volatile private var shared: android.media.MediaPlayer? = null
+    @Volatile var preparedId: String? = null
+    @Synchronized fun acquire(): android.media.MediaPlayer {
+        shared?.let { return it }
+        val created = android.media.MediaPlayer()
+        shared = created
+        return created
+    }
+    @Synchronized fun stopIfPreparedFor(id: String) {
+        if (preparedId != id) return
+        val mp = shared ?: return
+        runCatching { if (mp.isPlaying) mp.stop() }
+        runCatching { mp.reset() }
+        preparedId = null
     }
 }
 private object ChatVoiceManager {
@@ -1247,6 +1644,8 @@ private fun uploadAndSendFile(
     context: android.content.Context,
     chatViewModel: ChatViewModel,
     scope: kotlinx.coroutines.CoroutineScope,
+    onStarted: ((String) -> Unit)? = null,
+    onFinished: ((String) -> Unit)? = null,
 ) {
     // ContentResolver queries (name/type/size) off the main thread.
     scope.launch {
@@ -1259,27 +1658,43 @@ private fun uploadAndSendFile(
             try { context.contentResolver.openFileDescriptor(uri, "r")?.use { sz = it.statSize } } catch (_: Exception) {}
             Triple(name, mime, sz)
         }
+        // Surface the cap instead of silently coercing the reported size
+        // down to 16MB after the upload already happened.
+        if (size > 16L * 1024L * 1024L) {
+            android.widget.Toast.makeText(context, "الملف كبير جداً — الحد الأقصى 16MB", android.widget.Toast.LENGTH_LONG).show()
+            return@launch
+        }
+        onStarted?.invoke(fileName)
         chatViewModel.uploadMedia(uri.toString(), mimeType, privateMedia = true) { cdnUrl ->
+            onFinished?.invoke(fileName)
             if (cdnUrl.isNullOrBlank()) {
                 android.widget.Toast.makeText(context, "فشل رفع الملف", android.widget.Toast.LENGTH_SHORT).show()
                 return@uploadMedia
             }
-            chatViewModel.sendFileMessage(conversationId, cdnUrl, fileName, size.coerceIn(0L, 16L * 1024L * 1024L), mimeType.take(128))
+            chatViewModel.sendFileMessage(conversationId, cdnUrl, fileName, size, mimeType.take(128))
         }
     }
 }
-private fun uploadVoice(file: File, conversationId: String, duration: Int, context: android.content.Context, chatViewModel: ChatViewModel) {
+private fun uploadVoice(
+    file: File,
+    conversationId: String,
+    duration: Int,
+    context: android.content.Context,
+    chatViewModel: ChatViewModel,
+    onFinished: (() -> Unit)? = null
+) {
     val uri = try {
         androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
     } catch (_: Exception) {
-        try { Uri.fromFile(file) } catch (_: Exception) { return }
+        try { Uri.fromFile(file) } catch (_: Exception) { onFinished?.invoke(); return }
     }
     chatViewModel.uploadMedia(uri.toString(), "audio/mp4", privateMedia = true) { cdnUrl ->
+        onFinished?.invoke()
         if (cdnUrl.isNullOrBlank()) {
             android.widget.Toast.makeText(context, "فشل رفع الرسالة الصوتية", android.widget.Toast.LENGTH_SHORT).show()
             return@uploadMedia
         }
-        chatViewModel.sendVoiceMessage(conversationId, cdnUrl, duration.coerceIn(1, 86400))
+        chatViewModel.sendVoiceMessage(conversationId, cdnUrl, duration.coerceIn(1, 120))
     }
 }
 @Composable
@@ -1289,7 +1704,7 @@ private fun LocationPickerSheet(
 ) {
     val context = LocalContext.current
     var myGps by remember { mutableStateOf<android.location.Location?>(null) }
-    var picked by remember { mutableStateOf<org.osmdroid.util.GeoPoint?>(null) }
+    var picked by remember { mutableStateOf<LatLng?>(null) }
     var address by remember { mutableStateOf("") }
     var locating by remember { mutableStateOf(true) }
     var resolving by remember { mutableStateOf(false) }
@@ -1334,10 +1749,10 @@ private fun LocationPickerSheet(
         permissionDenied = false
         val loc = locateOnce()
         myGps = loc
-        if (loc != null) picked = org.osmdroid.util.GeoPoint(loc.latitude, loc.longitude)
+        if (loc != null) picked = LatLng(loc.latitude, loc.longitude)
         locating = false
     }
-    val viewCenter = picked ?: org.osmdroid.util.GeoPoint(33.5731, -7.5898)
+    val viewCenter = picked ?: LatLng(33.5731, -7.5898)
     LaunchedEffect(picked?.latitude, picked?.longitude) {
         val t = picked
         if (t != null) {
@@ -1395,11 +1810,11 @@ private fun LocationPickerSheet(
                         .height(280.dp)
                         .clip(RoundedCornerShape(14.dp))
                 ) {
-                    OsmMapView(
+                    LightMapView(
                         center = viewCenter,
                         markers = picked?.let { listOf(it) } ?: emptyList(),
                         onTap = { picked = it },
-                        myLocation = myGps?.let { org.osmdroid.util.GeoPoint(it.latitude, it.longitude) },
+                        myLocation = myGps?.let { LatLng(it.latitude, it.longitude) },
                         zoom = 16.0,
                         recenterKey = "${viewCenter.latitude},${viewCenter.longitude}"
                     )
@@ -1466,7 +1881,7 @@ private fun ChatLocationBubble(
 ) {
     val loc = msg.location
     val point = remember(loc?.lat, loc?.lng) {
-        if (loc != null) org.osmdroid.util.GeoPoint(loc.lat, loc.lng) else null
+        if (loc != null) LatLng(loc.lat, loc.lng) else null
     }
     var openFull by remember { mutableStateOf(false) }
     Column(
@@ -1550,7 +1965,7 @@ private fun ChatLocationBubble(
                     color = MaterialTheme.colorScheme.surface
                 ) {
                     Column(Modifier.padding(12.dp)) {
-                        OsmMapView(
+                        LightMapView(
                             center = point,
                             markers = listOf(point),
                             zoom = 16.0,

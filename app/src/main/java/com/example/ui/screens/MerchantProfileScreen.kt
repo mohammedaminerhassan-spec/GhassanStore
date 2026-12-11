@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -19,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -35,11 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import androidx.compose.ui.res.painterResource
 import com.example.ui.viewmodel.AuthViewModel
-import com.example.ui.viewmodel.ProductViewModel
 import com.example.ui.viewmodel.ProfileViewModel
 import com.example.ui.viewmodel.ReelViewModel
 import com.example.core.localization.AppLanguage
@@ -56,7 +55,8 @@ fun MerchantProfileScreen(
     profileViewModel: ProfileViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     shopViewModel: com.example.ui.viewmodel.ShopViewModel,
     authViewModel: AuthViewModel,
-    productViewModel: ProductViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
+    // productViewModel param deleted: it was never referenced in this screen
+    // (grep-zero), but its hiltViewModel() default instantiated it anyway.
     reelViewModel: ReelViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     onBack: () -> Unit = {},
     onNavigateToMessage: (String, String, String, String) -> Unit = { _, _, _, _ -> },
@@ -124,7 +124,7 @@ fun MerchantProfileScreen(
         (visitingReelsState + cachedMerchantReels).filter { it.merchantId == merchantId }
             .distinctBy { it.id }.sortedByDescending { it.dateAdded }
     }
-    var selectedSubTab by remember { mutableIntStateOf(0) }
+    var selectedSubTab by androidx.compose.runtime.saveable.rememberSaveable(merchantId) { mutableIntStateOf(0) }
     val productGridState = androidx.compose.runtime.saveable.rememberSaveable(
         saver = androidx.compose.foundation.lazy.grid.LazyGridState.Saver
     ) { androidx.compose.foundation.lazy.grid.LazyGridState() }
@@ -179,6 +179,28 @@ fun MerchantProfileScreen(
             .fillMaxSize()
             .background(LocalAppColors.current.background)
     ) {
+        // Back affordance (was: no way back except system gesture).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "رجوع",
+                    tint = LocalAppColors.current.onBackground
+                )
+            }
+            Text(
+                text = verifiedMerchantName,
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp,
+                color = LocalAppColors.current.onBackground
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -203,7 +225,9 @@ fun MerchantProfileScreen(
             ) {
                 if (avatarUrl.isNotBlank()) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).size(256, 256).build(),
+                        model = rememberThumbRequest(
+                            com.example.core.util.MediaUtils.resolveMediaUrl(avatarUrl), 256
+                        ),
                         placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -276,12 +300,23 @@ fun MerchantProfileScreen(
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            PrimaryButton(
-                text = if (isFollowing) "متابَع ✓" else "متابعة",
-                onClick = { shopViewModel.toggleFollow(merchantId) },
-                modifier = Modifier.weight(1f).height(48.dp),
-                icon = if (isFollowing) Icons.Default.Check else Icons.Default.PersonAdd
-            )
+            // Following state is visually distinct (outline) instead of the
+            // same filled primary as the actionable متابعة state.
+            if (isFollowing) {
+                com.example.ui.components.SecondaryButton(
+                    text = "متابَع ✓",
+                    onClick = { shopViewModel.toggleFollow(merchantId) },
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    icon = Icons.Default.Check
+                )
+            } else {
+                PrimaryButton(
+                    text = "متابعة",
+                    onClick = { shopViewModel.toggleFollow(merchantId) },
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    icon = Icons.Default.PersonAdd
+                )
+            }
             OutlinedButton(
                 onClick = {
                     if (isCreatingChat) return@OutlinedButton
@@ -325,16 +360,35 @@ fun MerchantProfileScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(LocalAppColors.current.surfaceVariant)
-                .height(46.dp)
+                .height(48.dp)
         ) {
-            ProfileTab(icon = Icons.Default.GridOn, isSelected = selectedSubTab == 0) { selectedSubTab = 0 }
-            ProfileTab(icon = Icons.Default.PlayArrow, isSelected = selectedSubTab == 1) { selectedSubTab = 1 }
-            ProfileTab(icon = Icons.Default.Storefront, isSelected = selectedSubTab == 2) { selectedSubTab = 2 }
+            ProfileTab(icon = Icons.Default.GridOn, label = "منتجات", isSelected = selectedSubTab == 0) { selectedSubTab = 0 }
+            ProfileTab(icon = Icons.Default.PlayArrow, label = "ريلز", isSelected = selectedSubTab == 1) { selectedSubTab = 1 }
+            ProfileTab(icon = Icons.Default.Storefront, label = "معلومات", isSelected = selectedSubTab == 2) { selectedSubTab = 2 }
         }
         Box(modifier = Modifier.weight(1f)) {
             when (selectedSubTab) {
                 0 -> {
-                    if (activeProducts.isEmpty()) {
+                    if (activeProducts.isEmpty() && profileLoading) {
+                        com.example.ui.components.ShimmerEffectHost {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(3),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                items(9) {
+                                    Box(
+                                        modifier = Modifier
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .shimmerEffect()
+                                    )
+                                }
+                            }
+                        }
+                    } else if (activeProducts.isEmpty()) {
                         EmptyTabPlaceholder(text = if (lang == AppLanguage.ENGLISH) "No products yet" else "لا توجد منتجات بعد", icon = Icons.Default.Inventory2)
                     } else {
                         LazyVerticalGrid(
@@ -352,7 +406,26 @@ fun MerchantProfileScreen(
                     }
                 }
                 1 -> {
-                    if (activeReels.isEmpty()) {
+                    if (activeReels.isEmpty() && profileLoading) {
+                        com.example.ui.components.ShimmerEffectHost {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(3),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                items(9) {
+                                    Box(
+                                        modifier = Modifier
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .shimmerEffect()
+                                    )
+                                }
+                            }
+                        }
+                    } else if (activeReels.isEmpty()) {
                         EmptyTabPlaceholder(text = if (lang == AppLanguage.ENGLISH) "No reels yet" else "لا توجد ريلز بعد", icon = Icons.Default.PlayCircle)
                     } else {
                         LazyVerticalGrid(
@@ -394,7 +467,28 @@ fun MerchantProfileScreen(
                                 )
                                 HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.3f))
                                 val displayPhone = merchant?.phone?.takeIf { it.isNotBlank() } ?: "غير محدد"
-                                StoreInfoRow(Icons.Default.Phone, "رقم الهاتف (واتساب)", displayPhone, Color(0xFF25D366))
+                                StoreInfoRow(
+                                    icon = Icons.Default.Phone,
+                                    label = "رقم الهاتف (واتساب)",
+                                    value = displayPhone,
+                                    tint = Color(0xFF25D366),
+                                    onClick = if (displayPhone == "غير محدد") null else ({
+                                        // WhatsApp deep link with resolveActivity
+                                        // guard; falls back to a tel: dialer.
+                                        val digits = displayPhone.filter { it.isDigit() }
+                                        if (digits.isNotBlank()) {
+                                            val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits"))
+                                            if (waIntent.resolveActivity(context.packageManager) != null) {
+                                                context.startActivity(waIntent)
+                                            } else {
+                                                val telIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits"))
+                                                if (telIntent.resolveActivity(context.packageManager) != null) {
+                                                    context.startActivity(telIntent)
+                                                }
+                                            }
+                                        }
+                                    })
+                                )
                                 merchant?.storeResponseTime?.takeIf { it.isNotBlank() }?.let { resp ->
                                     StoreInfoRow(Icons.Default.Schedule, "وقت الاستجابة المعتاد", resp, Color(0xFFF59E0B))
                                 }
@@ -418,23 +512,48 @@ private fun ProfileStat(value: String, label: String) {
     }
 }
 @Composable
-private fun RowScope.ProfileTab(icon: androidx.compose.ui.graphics.vector.ImageVector, isSelected: Boolean, onClick: () -> Unit) {
+private fun RowScope.ProfileTab(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
     Box(
         modifier = Modifier
             .weight(1f)
             .fillMaxHeight()
-            .clickable { onClick() },
+            .selectable(
+                selected = isSelected,
+                onClick = onClick,
+                role = androidx.compose.ui.semantics.Role.Tab
+            ),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = null, tint = if (isSelected) BrandLight else LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(22.dp))
+            Icon(icon, contentDescription = label, tint = if (isSelected) BrandLight else LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(22.dp))
+            Text(
+                text = label,
+                fontSize = 10.sp,
+                color = if (isSelected) BrandLight else LocalAppColors.current.onSurfaceMuted,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+            )
             if (isSelected) Box(modifier = Modifier.padding(top = 2.dp).width(32.dp).height(2.dp).background(BrandLight, RoundedCornerShape(1.dp)))
         }
     }
 }
 @Composable
-private fun StoreInfoRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, value: String, tint: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+private fun StoreInfoRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    value: String,
+    tint: Color,
+    onClick: (() -> Unit)? = null
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = if (onClick != null) Modifier.fillMaxWidth().clickable { onClick() } else Modifier
+    ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
         Column {
             Text(label, fontSize = 11.sp, color = LocalAppColors.current.onSurfaceMuted)

@@ -39,15 +39,14 @@ import coil3.compose.AsyncImage
 import com.example.core.util.GeoUtils
 import com.example.ui.components.AppRadius
 import com.example.ui.components.AppSpacing
-import com.example.ui.components.OsmMapView
+import com.example.ui.components.LatLng
+import com.example.ui.components.LightMapView
 import com.example.ui.components.PrimaryButton
 import com.example.ui.components.SecondaryButton
 import com.example.ui.components.rememberThumbRequest
 import com.example.ui.components.formatPrice
 import com.example.ui.theme.*
-import com.example.ui.viewmodel.ProductViewModel
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import org.osmdroid.util.GeoPoint
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -55,7 +54,6 @@ import com.example.ui.state.userErrorString
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductDetailsScreen(
-    productViewModel: ProductViewModel = hiltViewModel(),
     shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel(),
     ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel(),
     productId: String,
@@ -64,46 +62,43 @@ fun ProductDetailsScreen(
     onOpenProduct: ((String) -> Unit)? = null,
     onBarcodeClick: ((String) -> Unit)? = null,
     onNavigateToChat: ((String, String, String, String) -> Unit)? = null,
+    onNavigateToOrders: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val products by productViewModel.products.collectAsStateWithLifecycle()
-    val favoriteIds by productViewModel.favoriteProductIds.collectAsStateWithLifecycle()
+    // Single-product observation by primary key (was: collect the whole
+    // 300-row catalogue in ProductViewModel and find() it here). The
+    // ProductViewModel dependency is gone from this screen.
+    val localProduct by shopViewModel.observeProductById(productId)
+        .collectAsStateWithLifecycle(initialValue = null)
+    val favoriteIds by shopViewModel.favoriteProductIds.collectAsStateWithLifecycle()
     val orderSnackbar = remember { SnackbarHostState() }
     var remoteProduct by remember(productId) { mutableStateOf<com.example.data.database.ProductEntity?>(null) }
     var remoteLoading by remember(productId) { mutableStateOf(false) }
-    var remoteAttempted by remember(productId) { mutableStateOf(false) }
     var remoteFailed by remember(productId) { mutableStateOf(false) }
-    // The lookup used to run over the whole product list on every
-    // recomposition. It is now keyed and memoised.
-    val localProduct = remember(products, productId) { products.find { it.id == productId } }
+    var retryTick by remember(productId) { mutableIntStateOf(0) }
     // The server copy wins: the locally cached copy can hold the shortened
     // description that the feed endpoint returns, while the detail endpoint
     // returns the complete text.
     val product = remoteProduct ?: localProduct
-    // The ViewModels were obtained inside the Scaffold's bottomBar slot.
-    // hiltViewModel() needs a ViewModelStoreOwner and a slot that is not
-    // scoped to the screen is the wrong place to resolve one, so they are
-    // hoisted to the screen scope here.
-    val ordersRepo = ordersViewModel.repository
     val shopRepo = shopViewModel.repository
-    val currentUser by productViewModel.currentUser.collectAsStateWithLifecycle()
-    if (!remoteAttempted) {
-        LaunchedEffect(productId) {
-            remoteLoading = true
-            try {
-                remoteProduct = productViewModel.fetchProductById(productId)
-                remoteFailed = remoteProduct == null
-            } catch (_: Exception) {
-                // A network failure is not the same thing as a missing
-                // product; the previous code showed "product not found" for
-                // both, which sent users to a dead end.
-                remoteFailed = true
-            } finally {
-                remoteLoading = false
-                remoteAttempted = true
-            }
+    val currentUser by shopViewModel.currentUser.collectAsStateWithLifecycle()
+    // Unconditional effect keyed on (productId, retryTick): the old
+    // `if (!remoteAttempted) LaunchedEffect` composed conditionally, which
+    // broke effect identity across recompositions.
+    LaunchedEffect(productId, retryTick) {
+        remoteLoading = true
+        try {
+            remoteProduct = shopViewModel.fetchProductById(productId)
+            remoteFailed = remoteProduct == null
+        } catch (_: Exception) {
+            // A network failure is not the same thing as a missing
+            // product; the previous code showed "product not found" for
+            // both, which sent users to a dead end.
+            remoteFailed = true
+        } finally {
+            remoteLoading = false
         }
     }
     if (product == null) {
@@ -138,7 +133,7 @@ fun ProductDetailsScreen(
                             text = "إعادة المحاولة",
                             onClick = {
                                 remoteFailed = false
-                                remoteAttempted = false
+                                retryTick++
                             },
                             modifier = Modifier.padding(top = AppSpacing.sm)
                         )
@@ -170,7 +165,7 @@ fun ProductDetailsScreen(
     // The QR sheet used to keep its own `remember` inside a Row scope, which
     // meant the state was owned by a layout node instead of by the screen.
     var showQrSheet by remember { mutableStateOf(false) }
-    var orderQuantity by remember(productId) { mutableStateOf(1) }
+    var orderQuantity by androidx.compose.runtime.saveable.rememberSaveable(productId) { mutableIntStateOf(1) }
     val isFavorite = remember(favoriteIds, productId) { productId in favoriteIds }
     val maxOrderable = remember(product) { product.quantity.coerceAtLeast(1) }
     // The remote copy can replace the local one with a lower stock value: a
@@ -179,6 +174,19 @@ fun ProductDetailsScreen(
         orderQuantity = orderQuantity.coerceIn(1, maxOrderable)
     }
     val isOutOfStock = product.quantity <= 0
+    // QR bitmap hoisted above both conditionals (mini tile + sheet share ONE
+    // generation, produced off-main). QrCodeUtils.generateQrBitmap is
+    // synchronous CPU work, hence produceState + Dispatchers.Default.
+    val qrValue = "https://ghassanstore.ma/product/${product.id}"
+    val qrBitmap by produceState<android.graphics.Bitmap?>(initialValue = null, qrValue) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 600)
+        }
+    }
+    // Hoisted out of the bottomBar slot (slot-local remembers were recreated
+    // whenever the bar's composition restarted).
+    var isOrdering by remember { mutableStateOf(false) }
+    var isChatting by remember { mutableStateOf(false) }
     if (showMapDialog) {
         ProductLocationDialog(
             productTitle = product.title,
@@ -198,13 +206,7 @@ fun ProductDetailsScreen(
         )
     }
     if (showQrSheet) {
-        val qrValue = "https://ghassanstore.ma/product/${product.id}"
-        var qrBitmapLarge by remember(qrValue) { mutableStateOf<android.graphics.Bitmap?>(null) }
-        LaunchedEffect(qrValue) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                qrBitmapLarge = com.example.core.util.QrCodeUtils.generateQrBitmap(qrValue, 600)
-            }
-        }
+        val qrBitmapLarge = qrBitmap
         ModalBottomSheet(
             onDismissRequest = { showQrSheet = false },
             containerColor = LocalAppColors.current.surface,
@@ -265,7 +267,12 @@ fun ProductDetailsScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text("${formatPrice(product.price, product.currency)} • ${product.category}", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                                Text(
+                                    text = remember(product.price, product.currency, product.category) {
+                                        "${formatPrice(product.price, product.currency)} • ${product.category}"
+                                    },
+                                    color = MaterialTheme.colorScheme.primary, fontSize = 12.sp
+                                )
                             }
                         }
                         Text(product.description.take(120), color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp, lineHeight = 16.sp)
@@ -298,7 +305,7 @@ fun ProductDetailsScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { productViewModel.toggleFavorite(productId) }) {
+                    IconButton(onClick = { shopViewModel.toggleFavoriteProduct(productId) }) {
                         Icon(
                             imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                             contentDescription = if (isFavorite) "إزالة من المفضلة" else "إضافة إلى المفضلة",
@@ -330,12 +337,11 @@ fun ProductDetailsScreen(
             )
         },
         bottomBar = {
-            var isOrdering by remember { mutableStateOf(false) }
-            var isChatting by remember { mutableStateOf(false) }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(LocalAppColors.current.surfaceVariant)
+                    .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -343,6 +349,14 @@ fun ProductDetailsScreen(
                 // unit even though the backend supports a quantity and the
                 // product carries a stock level, so a buyer could never order
                 // more than one item.
+                val isOwnProductForBar = currentUser?.id == product.merchantId
+                if (isOwnProductForBar) {
+                    Text(
+                        text = "هذا منتجك — لا يمكنك طلبه أو مراسلة نفسك",
+                        color = LocalAppColors.current.onSurfaceMuted,
+                        fontSize = 12.sp
+                    )
+                }
                 if (!isOutOfStock) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -361,6 +375,16 @@ fun ProductDetailsScreen(
                                 text = "(متوفر: $maxOrderable)",
                                 color = LocalAppColors.current.onSurfaceMuted,
                                 fontSize = 12.sp
+                            )
+                            Spacer(Modifier.width(AppSpacing.sm))
+                            // Line total (unit × quantity), formatted.
+                            Text(
+                                text = remember(product.price, product.currency, orderQuantity) {
+                                    formatPrice(product.price * orderQuantity, product.currency)
+                                },
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                         Row(
@@ -416,19 +440,27 @@ fun ProductDetailsScreen(
                         if (isOrdering) return@Button
                         isOrdering = true
                         scope.launch {
-                            val result = ordersRepo.submitOrder(product, orderQuantity, requireServer = true)
+                            // requireServer=false: offline orders queue as
+                            // pending_sync and flush on reconnect instead of
+                            // hard-failing (OrdersRepository owns the fallback).
+                            val result = ordersViewModel.submitOrder(product, orderQuantity, requireServer = false)
                             isOrdering = false
-                            // The snackbar is shown directly. The previous
-                            // implementation used a MutableState as a one-shot
-                            // event channel and cleared the very key its
-                            // LaunchedEffect was keyed on, which relaunched
-                            // the effect.
-                            orderSnackbar.showSnackbar(
-                                result.fold(
-                                    onSuccess = { "✓ تمت إضافة الطلب" },
-                                    onFailure = { "تعذر إنشاء الطلب. ${userErrorString(it)}" }
-                                )
+                            val outcome = result.fold(
+                                onSuccess = { "✓ تمت إضافة الطلب" },
+                                onFailure = { "تعذر إنشاء الطلب. ${userErrorString(it)}" }
                             )
+                            if (result.isSuccess && onNavigateToOrders != null) {
+                                val action = orderSnackbar.showSnackbar(
+                                    message = outcome,
+                                    actionLabel = "عرض الطلبات",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (action == SnackbarResult.ActionPerformed) {
+                                    onNavigateToOrders.invoke()
+                                }
+                            } else {
+                                orderSnackbar.showSnackbar(outcome)
+                            }
                         }
                     },
                     modifier = Modifier.weight(1f).height(48.dp),
@@ -644,7 +676,9 @@ fun ProductDetailsScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = formatPrice(product.price, product.currency),
+                        text = remember(product.price, product.currency) {
+                            formatPrice(product.price, product.currency)
+                        },
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.ExtraBold
@@ -761,7 +795,6 @@ fun ProductDetailsScreen(
                                 }
                             }
                         }
-                        val qrValue = "https://ghassanstore.ma/product/${product.id}"
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -773,11 +806,9 @@ fun ProductDetailsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                // The QR bitmap is generated lazily when the
-                                // sheet is opened. It used to be rendered as
-                                // soon as the screen appeared, which burned
-                                // CPU and held a bitmap in memory for every
-                                // visitor who never opened the sheet.
+                                // Real mini QR (hoisted bitmap above); the
+                                // generic icon was a dishonest placeholder
+                                // that looked scannable but was not.
                                 Box(
                                     modifier = Modifier
                                         .size(56.dp)
@@ -785,16 +816,25 @@ fun ProductDetailsScreen(
                                         .padding(4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        Icons.Default.QrCode2,
-                                        contentDescription = "رمز الاستجابة السريعة",
-                                        tint = Color.Black,
-                                        modifier = Modifier.fillMaxSize().padding(8.dp)
-                                    )
+                                    val miniQr = qrBitmap
+                                    if (miniQr != null) {
+                                        androidx.compose.foundation.Image(
+                                            bitmap = miniQr.asImageBitmap(),
+                                            contentDescription = "رمز الاستجابة السريعة للمنتج",
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Default.QrCode2,
+                                            contentDescription = null,
+                                            tint = Color.Black,
+                                            modifier = Modifier.fillMaxSize().padding(8.dp)
+                                        )
+                                    }
                                 }
                                 Text(product.title.take(12), color = LocalAppColors.current.onBackground, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                 Box(modifier = Modifier.background(MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 4.dp)) {
-                                    Text("قراءة", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("عرض الرمز", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -831,10 +871,32 @@ fun ProductDetailsScreen(
                         )
                     }
                 }
-                if (hasSocial) {
+                // Validate contact targets AT DISPLAY: an invalid saved link
+                // hides its chip entirely instead of rendering a tappable
+                // chip whose tap silently does nothing.
+                val validWhatsapp = remember(whatsappNumber) {
+                    whatsappNumber.filter { it.isDigit() }.length >= 7
+                }
+                val validFacebook = remember(product.facebookLink) {
+                    try {
+                        val uri = Uri.parse(product.facebookLink)
+                        val host = uri.host?.lowercase()
+                        uri.scheme == "https" && host != null &&
+                            (host == "facebook.com" || host.endsWith(".facebook.com"))
+                    } catch (_: Exception) { false }
+                }
+                val validInstagram = remember(product.instagramLink) {
+                    try {
+                        val uri = Uri.parse(product.instagramLink)
+                        val host = uri.host?.lowercase()
+                        uri.scheme == "https" && host != null &&
+                            (host == "instagram.com" || host.endsWith(".instagram.com"))
+                    } catch (_: Exception) { false }
+                }
+                if (validWhatsapp || validFacebook || validInstagram) {
                     DetailSectionTitle("تواصل مع البائع")
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (whatsappNumber.isNotBlank()) {
+                        if (validWhatsapp) {
                             ContactChip(
                                 modifier = Modifier.weight(1f),
                                 label = "واتساب",
@@ -853,7 +915,7 @@ fun ProductDetailsScreen(
                                 }
                             )
                         }
-                        if (product.facebookLink.isNotBlank()) {
+                        if (validFacebook) {
                             ContactChip(
                                 modifier = Modifier.weight(1f),
                                 label = "فيسبوك",
@@ -874,7 +936,7 @@ fun ProductDetailsScreen(
                                 }
                             )
                         }
-                        if (product.instagramLink.isNotBlank()) {
+                        if (validInstagram) {
                             ContactChip(
                                 modifier = Modifier.weight(1f),
                                 label = "انستغرام",
@@ -920,12 +982,40 @@ fun ProductDetailsScreen(
                         .clickable { onNavigateToProfile?.invoke(product.merchantId) }
                         .padding(16.dp)
                 ) {
-                    AsyncImage(
-                        model = rememberThumbRequest(product.logoUri.ifBlank { "default" }, 160),
-                        contentDescription = "الصورة الشخصية",
-                        modifier = Modifier.size(48.dp).clip(CircleShape).border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
-                        contentScale = ContentScale.Crop
-                    )
+                    // Explicit avatar handling: blank/"default_logo" shows the
+                    // initial tile instead of requesting a bogus "default"
+                    // URL; real values go through resolveMediaUrl.
+                    val sellerAvatarUrl = remember(product.logoUri) {
+                        com.example.core.util.MediaUtils.resolveMediaUrl(
+                            product.logoUri.takeIf { it.isNotBlank() && it != "default_logo" && it != "default" }.orEmpty()
+                        )
+                    }
+                    if (sellerAvatarUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = rememberThumbRequest(sellerAvatarUrl, 160),
+                            contentDescription = "الصورة الشخصية",
+                            modifier = Modifier.size(48.dp).clip(CircleShape).border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                            contentScale = ContentScale.Crop,
+                            placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                            error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = product.merchantName.take(1).uppercase().ifBlank { "؟" },
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp
+                            )
+                        }
+                    }
                     Column {
                         Text(
                             text = product.merchantName,
@@ -1021,8 +1111,8 @@ private fun ProductLocationDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val productPoint = remember(latitude, longitude) { GeoPoint(latitude, longitude) }
-    var myLocation by remember { mutableStateOf<GeoPoint?>(null) }
+    val productPoint = remember(latitude, longitude) { LatLng(latitude, longitude) }
+    var myLocation by remember { mutableStateOf<LatLng?>(null) }
     var myLocationAddress by remember { mutableStateOf("") }
     var detailedAddress by remember { mutableStateOf(savedAddress) }
     var isLocating by remember { mutableStateOf(false) }
@@ -1042,7 +1132,7 @@ private fun ProductLocationDialog(
             val loc = GeoUtils.getCurrentLocation(context)
             isLocating = false
             if (loc != null) {
-                val gp = GeoPoint(loc.latitude, loc.longitude)
+                val gp = LatLng(loc.latitude, loc.longitude)
                 myLocation = gp
                 GeoUtils.reverseGeocode(loc.latitude, loc.longitude)?.let { myLocationAddress = it }
             }
@@ -1095,7 +1185,7 @@ private fun ProductLocationDialog(
                         .clip(RoundedCornerShape(16.dp))
                         .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(16.dp))
                 ) {
-                    OsmMapView(
+                    LightMapView(
                         center = productPoint,
                         markers = buildList {
                             add(productPoint)

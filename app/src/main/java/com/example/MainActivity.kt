@@ -31,6 +31,7 @@ import com.example.ui.viewmodel.ShopViewModel
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.messaging.FirebaseMessaging
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -57,7 +58,9 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     override fun onCreate(savedInstanceState: Bundle?) {
-        val splashScreen = installSplashScreen()
+        // F-09: result intentionally unused — splash exit timing is governed
+        // by the Compose splash + session gate in AppNavigation.
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         CallSignaling.init(secureStorage, wsClient, appScope)
@@ -65,7 +68,15 @@ class MainActivity : ComponentActivity() {
         // message is stored in Room even when no chat screen is open.
         chatInboxPersister.start()
         MyFirebaseMessagingService.ensureChannels(this)
-        callIntentState.value = intent
+        // F-06: on process-death restore Android redelivers the ORIGINAL
+        // intent with a non-null savedInstanceState. Handling it again
+        // replays stale call/deep-link/PayPal intents; setIntent() alone
+        // (in-memory) does not survive process death. Fresh cold starts
+        // (savedInstanceState == null) and onNewIntent still handle intents;
+        // the persisted fingerprint check in the effect dedupes the rest.
+        if (savedInstanceState == null) {
+            callIntentState.value = intent
+        }
         setContent {
             val authViewModel: AuthViewModel = hiltViewModel()
             val shopViewModel: ShopViewModel = hiltViewModel()
@@ -74,40 +85,81 @@ class MainActivity : ComponentActivity() {
             // produces a new MerchantEntity and must not re-prompt for the
             // notification permission or re-register the FCM token.
             LaunchedEffect(currentUser?.id) {
-                val user = currentUser
-                if (user != null) {
-                    CallSignaling.start()
-                    // App-scope socket ownership: chat + call signaling stay
-                    // alive for the process, not only while ChatViewModel
-                    // happens to exist (P1-13).
-                    chatWsClient.connectDefault()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-                        !notifPermissionPrompted()
-                    ) {
-                        markNotifPermissionPrompted()
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-                        if (task.isSuccessful) {
-                            task.result?.let { token ->
-                                lifecycleScope.launch(Dispatchers.IO) {
-                                    CallRepository.registerPushToken(token)
+                // F-05: never let a startup side-effect (socket connect, FCM
+                // token fetch, permission prompt) crash the process via the
+                // composition effect. Cancellation always propagates.
+                try {
+                    val user = currentUser
+                    if (user != null) {
+                        CallSignaling.start()
+                        // App-scope socket ownership: chat + call signaling stay
+                        // alive for the process, not only while ChatViewModel
+                        // happens to exist (P1-13).
+                        chatWsClient.connectDefault()
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                            !notifPermissionPrompted()
+                        ) {
+                            markNotifPermissionPrompted()
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        // F-04: FirebaseMessaging.getInstance() throws
+                        // IllegalStateException when FirebaseApp failed to
+                        // initialize; guard it so a broken Firebase install
+                        // cannot exit the process at launch for signed-in
+                        // users. Session sync below must still run.
+                        try {
+                            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                                if (task.isSuccessful) {
+                                    task.result?.let { token ->
+                                        lifecycleScope.launch(Dispatchers.IO) {
+                                            try {
+                                                CallRepository.registerPushToken(token)
+                                            } catch (ce: CancellationException) {
+                                                throw ce
+                                            } catch (e: Exception) {
+                                                android.util.Log.w("MainActivity", "push token registration failed", e)
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                        } catch (e: Exception) {
+                            android.util.Log.w("MainActivity", "FCM token unavailable", e)
                         }
+                        shopViewModel.onSessionChanged(user.id)
+                    } else {
+                        shopViewModel.onSessionEnded()
+                        CallSignaling.stop()
                     }
-                    shopViewModel.onSessionChanged(user.id)
-                } else {
-                    shopViewModel.onSessionEnded()
-                    CallSignaling.stop()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    android.util.Log.e("MainActivity", "session effect failed", e)
+                    try {
+                        com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance().recordException(e)
+                    } catch (_: Throwable) {}
                 }
             }
             LaunchedEffect(callIntentState.value) {
                 callIntentState.value?.let { callIntent ->
-                    handleOpenCall(callIntent)
-                    handleNotificationDeepLink(callIntent)
-                    handlePayPalDeepLink(callIntent, authViewModel, shopViewModel)
+                    try {
+                        // F-06: persisted fingerprint dedupe (survives process
+                        // death, unlike setIntent) on top of the
+                        // savedInstanceState gate in onCreate.
+                        if (!intentAlreadyConsumed(callIntent)) {
+                            handleOpenCall(callIntent)
+                            handleNotificationDeepLink(callIntent)
+                            handlePayPalDeepLink(callIntent, authViewModel, shopViewModel)
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        android.util.Log.e("MainActivity", "intent handling failed", e)
+                        try {
+                            com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance().recordException(e)
+                        } catch (_: Throwable) {}
+                    }
                     callIntentState.value = null
                     // Consume the activity intent: recreation (rotation /
                     // process restore) re-reads getIntent() in onCreate and
@@ -167,6 +219,14 @@ class MainActivity : ComponentActivity() {
         // upgrades the ringing session instead of doing nothing.
         val acceptTapped = intent.getBooleanExtra(MyFirebaseMessagingService.EXTRA_AUTO_ACCEPT, false)
         val existing = CallSessionManager.session.value
+        // F-07: never create a call session from extras alone. Sessions are
+        // created only by the authenticated FCM/WS path in-process
+        // (CallSignaling.handleJsonEvent / MyFirebaseMessagingService); a
+        // tap intent may only upgrade that matching ringing session.
+        if (existing == null || existing.callId != callId) {
+            android.util.Log.w("MainActivity", "ignoring call intent without matching in-process ringing session")
+            return
+        }
         val honorAutoAccept = acceptTapped && existing != null &&
             existing.callId == callId &&
             CallSessionManager.state.value == CallSessionManager.State.RINGING
@@ -328,8 +388,37 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    // F-06: persisted last-consumed intent fingerprint. Survives process
+    // death (unlike setIntent), so a redelivered original intent after
+    // restore is recognized and skipped even if the savedInstanceState
+    // gate is bypassed (e.g. task relaunch paths).
+    private fun intentFingerprint(intent: Intent): String {
+        val sb = StringBuilder()
+        sb.append(intent.action).append('|').append(intent.dataString).append('|')
+        val extras = intent.extras
+        if (extras != null) {
+            extras.keySet().sorted().forEach { k ->
+                sb.append(k).append('=').append(extras.get(k)?.toString()).append(';')
+            }
+        }
+        return sb.toString()
+    }
+    private fun intentAlreadyConsumed(intent: Intent): Boolean {
+        val fingerprint = intentFingerprint(intent)
+        val stored = try {
+            secureStorage.uiPrefs.getString(KEY_CONSUMED_INTENT_FINGERPRINT, null)
+        } catch (_: Exception) { null }
+        if (stored == fingerprint) return true
+        try {
+            secureStorage.uiPrefs.edit()
+                .putString(KEY_CONSUMED_INTENT_FINGERPRINT, fingerprint)
+                .commit()
+        } catch (_: Exception) {}
+        return false
+    }
     companion object {
         private const val KEY_FULL_SCREEN_INTENT_PROMPTED = "full_screen_intent_prompted"
         private const val KEY_NOTIFICATION_PERMISSION_PROMPTED = "notif_permission_prompted"
+        private const val KEY_CONSUMED_INTENT_FINGERPRINT = "consumed_intent_fingerprint"
     }
 }

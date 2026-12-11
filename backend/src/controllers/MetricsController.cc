@@ -57,7 +57,12 @@ bool forwardedAllPrivate(const drogon::HttpRequestPtr& req) {
         size_t e = part.find_last_not_of(" \t");
         if (e == std::string::npos) e = part.size() ? part.size() - 1 : part.size();
         part = part.substr(b, e >= b ? e - b + 1 : 0);
-        if (!part.empty() && !metricsPeerAllowed(part)) return false;
+        // Empty entries reject (not skip): a chain of only separators/spaces
+        // previously passed vacuously — every entry was skipped and the
+        // function returned true. nginx-generated chains never contain
+        // empty entries.
+        if (part.empty()) return false;
+        if (!metricsPeerAllowed(part)) return false;
         if (comma == std::string::npos) break;
         pos = comma + 1;
     }

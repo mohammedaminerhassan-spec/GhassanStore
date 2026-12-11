@@ -79,10 +79,26 @@ class CallForegroundService : Service() {
 }
 private const val EXTRA_IS_VIDEO = "ghassanstore_call_is_video"
 fun startCallForegroundService(context: Context, isVideo: Boolean = false) {
-    ContextCompat.startForegroundService(
-        context,
-        Intent(context, CallForegroundService::class.java).putExtra(EXTRA_IS_VIDEO, isVideo)
-    )
+    // H-3: on API 31+ starting a foreground service from the background
+    // throws ForegroundServiceStartNotAllowedException (process crash if
+    // uncaught). This service is only for an *ongoing* call whose screen
+    // already owns the session, so require the app to be foreground; the
+    // incoming-call wakeup path (FCM/full-screen intent) does not use it.
+    if (!AppForeground.isForeground) {
+        android.util.Log.w("CallForegroundService", "startForegroundService skipped: app in background")
+        return
+    }
+    try {
+        ContextCompat.startForegroundService(
+            context,
+            Intent(context, CallForegroundService::class.java).putExtra(EXTRA_IS_VIDEO, isVideo)
+        )
+    } catch (e: Exception) {
+        // SecurityException (missing while-in-use permission) or
+        // IllegalStateException (race with backgrounding): the call itself
+        // continues without the FGS notification; never crash the callUI.
+        android.util.Log.w("CallForegroundService", "startForegroundService failed: ${e.message}")
+    }
 }
 fun stopCallForegroundService(context: Context) {
     context.stopService(Intent(context, CallForegroundService::class.java))

@@ -30,7 +30,7 @@ HttpResponsePtr err(int code, const std::string& e) {
 bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor::Ticket& ticket) {
     if (ticket.admitted()) return true;
     auto r = err(k503ServiceUnavailable, "overloaded");
-    r->addHeader("Retry-After", "2");
+    r->addHeader("Retry-After", ::utils::retryAfterFor(ticket.cls()));
     cb(r);
     return false;
 }
@@ -169,13 +169,13 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
         }
         auto j = ::utils::JsonIn::parseBody(req);
         if (!j) return err(k400BadRequest, "invalid_json");
-        const std::string productId = (*j).get("product_id", "").asString().empty()
-            ? (*j).get("productId", "").asString()
-            : (*j).get("product_id", "").asString();
+        const std::string productId = (*j).get("product_id", "").asStringSafe().empty()
+            ? (*j).get("productId", "").asStringSafe()
+            : (*j).get("product_id", "").asStringSafe();
         bool qtyOk = true; const int qty = ::utils::asIntStrict((*j)["quantity"], 1, 0, 1000000000, qtyOk);
-        std::string idem = (*j).get("idempotency_key", "").asString();
-        if (idem.empty()) idem = (*j).get("idempotencyKey", "").asString();
-        std::string orderId = (*j).get("id", "").asString();
+        std::string idem = (*j).get("idempotency_key", "").asStringSafe();
+        if (idem.empty()) idem = (*j).get("idempotencyKey", "").asStringSafe();
+        std::string orderId = (*j).get("id", "").asStringSafe();
         if (productId.empty() || productId.size() > 128) return err(k400BadRequest, "invalid_product");
         if (!qtyOk || qty < 1 || qty > 999) return err(k400BadRequest, "invalid_quantity");
         if (idem.size() > 128) return err(k400BadRequest, "invalid_idempotency_key");
@@ -236,6 +236,13 @@ void OrderController::create(const HttpRequestPtr& req, std::function<void(const
             // must not park a product's stock indefinitely either (the
             // hourly creation limiter alone does not bound the total).
             {
+                // Serialize per-buyer: without a lock, two concurrent
+                // transactions both count 49 pending and both insert,
+                // overshooting the cap. Transaction-scoped advisory lock
+                // keyed by buyer makes count+insert atomic per buyer.
+                trx->execSqlSync(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+                    "order:create:" + uid);
                 auto pend = trx->execSqlSync(
                     "SELECT count(*) AS n FROM orders WHERE buyer_id=$1 AND status='pending'", uid);
                 long long pendN = 0;
@@ -615,7 +622,7 @@ void OrderController::updateStatus(const HttpRequestPtr& req, std::function<void
         if (!::utils::callerActive(uid)) return ::utils::accountSuspendedResponse();
         auto j = ::utils::JsonIn::parseBody(req);
         std::string to;
-        if (j && (*j).isMember("status")) to = (*j)["status"].asString();
+        if (j && (*j).isMember("status")) to = (*j)["status"].asStringSafe();
         if (to.empty()) to = req->getParameter("status");
         if (to.size() > 32) return err(k400BadRequest, "invalid_status");
         return updateStatusImpl(uid, id, to);

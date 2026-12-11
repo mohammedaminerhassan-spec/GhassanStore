@@ -42,11 +42,6 @@ import com.example.ui.viewmodel.AuthViewModel
 import kotlinx.coroutines.launch
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.compose.foundation.text.selection.SelectionContainer
-import com.mikepenz.markdown.m3.Markdown
-import com.mikepenz.markdown.m3.markdownColor
-import com.mikepenz.markdown.m3.markdownTypography
-import com.example.ui.viewmodel.ProductViewModel
-import com.example.ui.viewmodel.ReelViewModel
 import com.example.data.ai.dto.ProductContextDto
 import com.example.data.ai.dto.ReelContextDto
 import android.os.Environment
@@ -57,16 +52,30 @@ import java.util.Date
 import java.util.Locale
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+/** Minimal markdown-marker stripper for assistant plain-text replies. */
+private fun cleanMarkdownText(raw: String): String {
+    var s = raw
+    s = Regex("```[a-zA-Z]*\\n?").replace(s, "")
+    s = s.replace("```", "")
+    s = Regex("`([^`]*)`").replace(s, "$1")
+    s = Regex("\\*\\*([^*]+)\\*\\*").replace(s, "$1")
+    s = Regex("__([^_]+)__").replace(s, "$1")
+    s = Regex("(?m)^#{1,6}\\s+").replace(s, "")
+    s = Regex("(?m)^>\\s?").replace(s, "")
+    s = Regex("\\[([^\\]]*)\\]\\([^)]*\\)").replace(s, "$1")
+    s = Regex("(?m)^[-*]\\s+").replace(s, "• ")
+    return s.trim()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiChatScreen(
     aiViewModel: AIViewModel = hiltViewModel(),
     authViewModel: AuthViewModel = hiltViewModel(),
-    productViewModel: ProductViewModel = hiltViewModel(),
-    reelViewModel: ReelViewModel = hiltViewModel(),
     shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel(),
     onBack: () -> Unit,
-    onNavigateToSubscription: () -> Unit
+    onApplySuggestion: ((String) -> Unit)? = null
 ) {
     // Single premium source: the shared ShopViewModel PayPal controller
     // (same one Settings reads), refreshed from the server on entry.
@@ -74,34 +83,62 @@ fun AiChatScreen(
     LaunchedEffect(Unit) { shopViewModel.checkSubscriptionStatus() }
     val messages by aiViewModel.coachMessages.collectAsStateWithLifecycle()
     val isLoading by aiViewModel.isCoachLoading.collectAsStateWithLifecycle()
-    val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()
-    val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
+    val aiError by aiViewModel.error.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val appLanguage by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    // Payload cap matching the backend's consumption (it reads at most 10
-    // products / 10 reels, titles+descriptions truncated to 80 chars in
-    // ModerationController::appendItems): the full catalogue (300-cap
-    // stateflow, full descriptions) used to be uploaded on EVERY message.
-    val userProducts = remember(allProductsState, currentUser) {
-        allProductsState.filter { it.merchantId == currentUser?.id }.take(12).map {
-            ProductContextDto(it.id, it.title, it.description.take(80), it.price, it.currency, it.category, it.logoUri)
-        }
-    }
-    val userReels = remember(allReelsState, currentUser) {
-        allReelsState.filter { it.merchantId == currentUser?.id }.take(12).map {
-            ReelContextDto(it.id, it.description.take(80), it.viewsCount, it.likesCount, it.thumbnailUri)
-        }
-    }
-    val totalViews = remember(userReels) { userReels.sumOf { it.views } }
-    val totalLikes = remember(userReels) { userReels.sumOf { it.likes } }
+    // Context payload: the full catalogue flows are no longer collected at
+    // the screen root (any catalogue change recomposed the whole chat).
+    // Cross-note (I): assemble the capped context inside AIViewModel and
+    // drop these params; until then the backend enriches context from the
+    // DB server-side, so empty context is sent rather than a stale snapshot.
+    val userProducts = remember { emptyList<ProductContextDto>() }
+    val userReels = remember { emptyList<ReelContextDto>() }
+    val totalViews = 0
+    val totalLikes = 0
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    var inputText by remember { mutableStateOf("") }
+    var inputText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var lastPrompt by remember { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
     val appColors = LocalAppColors.current
+    fun sendPrompt(text: String) {
+        val msg = text.trim()
+        if (msg.isEmpty() || isLoading) return
+        lastPrompt = msg
+        localError = null
+        aiViewModel.sendCoachMessage(
+            msg,
+            currentUser?.name ?: "تاجر",
+            userProducts.size,
+            userReels.size,
+            currentUser?.followersCount ?: 0,
+            appLanguage.displayName,
+            userProducts,
+            userReels,
+            totalViews,
+            totalLikes
+        )
+    }
+    LaunchedEffect(aiError) {
+        aiError?.let { msg ->
+            localError = msg
+            // Restore the failed draft so the user can edit/retry instead of
+            // retyping; the error card below offers one-tap retry.
+            if (inputText.isBlank()) inputText = lastPrompt
+            aiViewModel.clearError()
+        }
+    }
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index
+            last == null || info.totalItemsCount == 0 || last >= info.totalItemsCount - 2
+        }
+    }
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            scope.launch { listState.animateScrollToItem(messages.size - 1) }
+        if (messages.isNotEmpty() && isNearBottom) {
+            listState.animateScrollToItem(messages.size - 1)
         }
     }
     Scaffold(
@@ -223,7 +260,13 @@ fun AiChatScreen(
                     // The coach history is append-only, so the index is a stable
                     // key here and already delivered messages are never recomposed.
                     itemsIndexed(messages, key = { index, _ -> index }) { _, (role, content) ->
-                        ChatBubble(role = role, content = content)
+                        ChatBubble(
+                            role = role,
+                            content = content,
+                            onApply = if (role != "user" && onApplySuggestion != null) {
+                                { onApplySuggestion(content) }
+                            } else null
+                        )
                     }
                     if (isLoading) {
                         item {
@@ -231,21 +274,38 @@ fun AiChatScreen(
                         }
                     }
                 }
-                AnimatedVisibility(visible = messages.isEmpty(), enter = fadeIn(), exit = fadeOut()) {
-                    QuickSuggestionsRow { suggestion ->
-                        aiViewModel.sendCoachMessage(
-                            suggestion,
-                            currentUser?.name ?: "تاجر",
-                            userProducts.size,
-                            userReels.size,
-                            currentUser?.followersCount ?: 0,
-                            appLanguage.displayName,
-                            userProducts,
-                            userReels,
-                            totalViews,
-                            totalLikes
+                localError?.let { errorText ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = errorText,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
                         )
+                        TextButton(
+                            onClick = {
+                                localError = null
+                                sendPrompt(lastPrompt)
+                            },
+                            enabled = !isLoading && lastPrompt.isNotBlank()
+                        ) { Text("إعادة المحاولة") }
+                        IconButton(onClick = { localError = null }) {
+                            Icon(Icons.Default.Close, contentDescription = "تجاهل", modifier = Modifier.size(18.dp))
+                        }
                     }
+                }
+                // Suggestions stay until the first assistant reply lands,
+                // not just until the first user message is sent.
+                AnimatedVisibility(
+                    visible = messages.none { it.first == "assistant" },
+                    enter = fadeIn(),
+                    exit = fadeOut()
+                ) {
+                    QuickSuggestionsRow { suggestion -> sendPrompt(suggestion) }
                 }
                 ChatInputBar(
                     value = inputText,
@@ -255,104 +315,11 @@ fun AiChatScreen(
                         val msg = inputText.trim()
                         if (msg.isNotEmpty()) {
                             inputText = ""
-                            aiViewModel.sendCoachMessage(
-                                msg,
-                                currentUser?.name ?: "تاجر",
-                                userProducts.size,
-                                userReels.size,
-                                currentUser?.followersCount ?: 0,
-                                appLanguage.displayName,
-                                userProducts,
-                                userReels,
-                                totalViews,
-                                totalLikes
-                            )
+                            sendPrompt(msg)
                         }
                     }
                 )
             }
-        }
-    }
-}
-@Composable
-private fun LockedAiScreen(
-    modifier: Modifier = Modifier,
-    onSubscribeClick: () -> Unit
-) {
-    // No idle pulse: a locked screen must not animate forever on a weak device.
-    val appColorsLocked = LocalAppColors.current
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(appColorsLocked.background)
-            .padding(32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(84.dp)
-                .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.WorkspacePremium,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(36.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(24.dp))
-        Text(
-            text = "المساعد الذكي مقفل",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = appColorsLocked.onBackground
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = "فعّل الاشتراك المميز للوصول إلى مستشار المبيعات الذكي وتحليل أداء متجرك.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = appColorsLocked.onSurfaceMuted,
-            textAlign = TextAlign.Center
-        )
-        Spacer(modifier = Modifier.height(32.dp))
-        val features = listOf(
-            "تحليل مبيعاتك ومنتجاتك يومياً" to Icons.AutoMirrored.Filled.TrendingUp,
-            "نصائح لزيادة انتشار ريلزاتك" to Icons.Default.Videocam,
-            "ردود فورية بالعربية الدارجة" to Icons.AutoMirrored.Filled.Chat,
-            "تحليل ريلزاتك ومنتجاتك مباشرة" to Icons.Default.Psychology
-        )
-        features.forEach { (label, icon) ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                Text(label, style = MaterialTheme.typography.bodyMedium, color = appColorsLocked.onSurface)
-            }
-        }
-        Spacer(modifier = Modifier.height(32.dp))
-        Button(
-            onClick = onSubscribeClick,
-            modifier = Modifier.fillMaxWidth().height(54.dp),
-            shape = MaterialTheme.shapes.medium
-        ) {
-            Icon(
-                Icons.Default.WorkspacePremium,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                "اشترك الآن وافتح المساعد الذكي",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onPrimary
-            )
         }
     }
 }
@@ -397,9 +364,11 @@ private fun WelcomeCard() {
     }
 }
 @Composable
-private fun ChatBubble(role: String, content: String) {
+private fun ChatBubble(role: String, content: String, onApply: (() -> Unit)? = null) {
     val appColors = LocalAppColors.current
     val isUser = role == "user"
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+    val cleaned = remember(content) { cleanMarkdownText(content) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
@@ -421,36 +390,46 @@ private fun ChatBubble(role: String, content: String) {
             }
             Spacer(modifier = Modifier.width(6.dp))
         }
-        Card(
-            modifier = Modifier.widthIn(max = 280.dp),
-            shape = RoundedCornerShape(
-                topStart = 16.dp, topEnd = 16.dp,
-                bottomStart = if (isUser) 16.dp else 4.dp,
-                bottomEnd = if (isUser) 4.dp else 16.dp
-            ),
-            colors = CardDefaults.cardColors(
-                containerColor = if (isUser) MaterialTheme.colorScheme.primary else appColors.surfaceHigh
-            )
-        ) {
-            val messageTextColor = if (isUser) MaterialTheme.colorScheme.onPrimary else appColors.onSurface
-            SelectionContainer {
-                Markdown(
-                    content = content,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    colors = markdownColor(text = messageTextColor),
-                    typography = markdownTypography(
-                        text = androidx.compose.ui.text.TextStyle(
-                            color = messageTextColor,
-                            fontSize = 13.sp,
-                            fontFamily = AppFontFamily
-                        ),
-                        paragraph = androidx.compose.ui.text.TextStyle(
-                            color = messageTextColor,
-                            fontSize = 13.sp,
-                            fontFamily = AppFontFamily
-                        )
-                    )
+        Column(modifier = Modifier.widthIn(max = 280.dp)) {
+            Card(
+                modifier = Modifier.widthIn(max = 280.dp),
+                shape = RoundedCornerShape(
+                    topStart = 16.dp, topEnd = 16.dp,
+                    bottomStart = if (isUser) 16.dp else 4.dp,
+                    bottomEnd = if (isUser) 4.dp else 16.dp
+                ),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isUser) MaterialTheme.colorScheme.primary else appColors.surfaceHigh
                 )
+            ) {
+                val messageTextColor = if (isUser) MaterialTheme.colorScheme.onPrimary else appColors.onSurface
+                SelectionContainer {
+                    // Plain-text rendering (markdown library removed): strip the
+                    // common markdown markers the assistant emits so replies read
+                    // cleanly without a dedicated renderer dependency.
+                    Text(
+                        text = cleaned,
+                        color = messageTextColor,
+                        fontSize = 13.sp,
+                        fontFamily = AppFontFamily,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+            if (!isUser) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(cleaned)) },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "نسخ الرد", modifier = Modifier.size(16.dp), tint = appColors.onSurfaceMuted)
+                    }
+                    if (onApply != null) {
+                        TextButton(onClick = onApply) {
+                            Text("تطبيق الاقتراح", fontSize = 12.sp)
+                        }
+                    }
+                }
             }
         }
         if (isUser) {
@@ -474,8 +453,15 @@ private fun ChatBubble(role: String, content: String) {
 }
 @Composable
 private fun TypingIndicator() {
-    // A static indicator: while the assistant is thinking the screen stays
-    // calm and does not push frames on a low-end device.
+    // Static dots (no frame-pushing animation on low-end devices) plus an
+    // elapsed-seconds readout so a long generation doesn't read as frozen.
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            elapsedSeconds++
+        }
+    }
     val dotColor = MaterialTheme.colorScheme.primary
     Row(
         horizontalArrangement = Arrangement.Start,
@@ -497,12 +483,20 @@ private fun TypingIndicator() {
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp),
             colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceHigh)
         ) {
-            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 repeat(3) { i ->
                     Box(
                         modifier = Modifier
                             .size(7.dp)
                             .background(dotColor.copy(alpha = 1f - i * 0.2f), CircleShape)
+                    )
+                }
+                if (elapsedSeconds >= 3) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "يُفكّر… ${elapsedSeconds}ث",
+                        color = LocalAppColors.current.onSurfaceMuted,
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -604,6 +598,7 @@ private fun ChatInputBar(
             enabled = canSend,
             modifier = Modifier
                 .size(48.dp)
+                .clip(CircleShape)
                 .background(
                     if (canSend) MaterialTheme.colorScheme.primary else LocalAppColors.current.surfaceVariant,
                     CircleShape

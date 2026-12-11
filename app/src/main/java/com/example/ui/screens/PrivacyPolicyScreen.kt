@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,10 +41,11 @@ fun PrivacyPolicyScreen(
     val privacyUrl = context.getString(R.string.privacy_policy_url)
     val termsUrl = context.getString(R.string.terms_url)
     val deletionUrl = context.getString(R.string.data_deletion_url)
-    var currentUrl by remember { mutableStateOf(privacyUrl) }
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var isLoading by remember { mutableStateOf(true) }
-    var loadFailed by remember { mutableStateOf(false) }
+    var currentUrl by rememberSaveable { mutableStateOf(privacyUrl) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var isLoading by rememberSaveable { mutableStateOf(true) }
+    var loadFailed by rememberSaveable { mutableStateOf(false) }
+    var blockedNotice by remember { mutableStateOf<String?>(null) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     // What is actually loaded. Comparing against WebView.url was wrong: a
     // redirect or an error page changes url and retriggered loadUrl forever.
@@ -70,7 +72,6 @@ fun PrivacyPolicyScreen(
                 LegalTab(
                     icon = Icons.Filled.Shield,
                     label = Localization.getString("privacy_policy", lang),
-                    desc = Localization.getString("privacy_policy", lang),
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0; currentUrl = privacyUrl; isLoading = true; loadFailed = false },
                     modifier = Modifier.weight(1f)
@@ -78,7 +79,6 @@ fun PrivacyPolicyScreen(
                 LegalTab(
                     icon = Icons.Filled.Description,
                     label = Localization.getString("terms_of_service", lang),
-                    desc = Localization.getString("terms_desc", lang),
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1; currentUrl = termsUrl; isLoading = true; loadFailed = false },
                     modifier = Modifier.weight(1f)
@@ -86,7 +86,6 @@ fun PrivacyPolicyScreen(
                 LegalTab(
                     icon = Icons.Filled.DeleteForever,
                     label = Localization.getString("data_deletion", lang),
-                    desc = Localization.getString("deletion_desc", lang),
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2; currentUrl = deletionUrl; isLoading = true; loadFailed = false },
                     modifier = Modifier.weight(1f)
@@ -98,6 +97,14 @@ fun PrivacyPolicyScreen(
                 fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 4.dp)
             )
+            blockedNotice?.let { notice ->
+                Text(
+                    text = notice,
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 4.dp)
+                )
+            }
             Box(modifier = Modifier.fillMaxSize().weight(1f)) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
@@ -112,14 +119,20 @@ fun PrivacyPolicyScreen(
                                 // https phishing hosts) is blocked.
                                 override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
                                     val url = request?.url ?: return true
-                                    if (url.scheme != "https") return true
+                                    if (url.scheme != "https") {
+                                        blockedNotice = "تم منع فتح هذا الرابط"
+                                        return true
+                                    }
                                     val allowedHosts = listOf(privacyUrl, termsUrl, deletionUrl)
                                         .mapNotNull { runCatching { android.net.Uri.parse(it).host }.getOrNull() }
-                                    return url.host !in allowedHosts
+                                    val blocked = url.host !in allowedHosts
+                                    if (blocked) blockedNotice = "تم منع فتح الرابط الخارجي"
+                                    return blocked
                                 }
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     isLoading = true
                                     loadFailed = false
+                                    blockedNotice = null
                                     super.onPageStarted(view, url, favicon)
                                 }
                                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -140,7 +153,8 @@ fun PrivacyPolicyScreen(
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
-                            settings.textZoom = 100
+                            // No textZoom override: legal text must respect the
+                            // system font-scale accessibility setting.
                             loadedUrl = currentUrl
                             loadUrl(currentUrl)
                         }
@@ -196,7 +210,6 @@ fun PrivacyPolicyScreen(
 private fun LegalTab(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
-    desc: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier

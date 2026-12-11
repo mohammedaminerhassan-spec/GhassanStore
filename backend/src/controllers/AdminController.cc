@@ -21,21 +21,52 @@ bool parseIntParam(const HttpRequestPtr& req, const char* name, int fallback, in
     out = static_cast<int>(std::clamp(v, -2147483648LL, 2147483647LL));
     return true;
 }
+// Admin responses must never be stored by intermediaries (they carry user
+// emails/revenue): wrap the callback once per handler so EVERY response
+// (success and error alike) gets Cache-Control: no-store.
+void wrapAdminNoStore(std::function<void(const HttpResponsePtr&)>& cb) {
+    auto orig = std::move(cb);
+    cb = [orig](const HttpResponsePtr& r) mutable {
+        if (r) r->addHeader("Cache-Control", "no-store");
+        orig(r);
+    };
+}
+// 401 when unauthenticated, 403 when authenticated but not an admin
+// (previously both were conflated into 401 "unauthorized").
+HttpResponsePtr adminAuthError(const HttpRequestPtr& req) {
+    const std::string uid = ::utils::bearerUid(req);
+    auto r = ::utils::jsonError(uid.empty() ? "unauthorized" : "forbidden");
+    r->setStatusCode(uid.empty() ? k401Unauthorized : k403Forbidden);
+    return r;
+}
+// Log-safe id rendering: audit lines interpolate actor/target ids, so any
+// byte outside [A-Za-z0-9_-] becomes '_' (log-injection proof) and the
+// result is capped.
+std::string logSafeId(const std::string& s) {
+    std::string out;
+    out.reserve(std::min<size_t>(s.size(), 64));
+    for (char c : s) {
+        if (out.size() >= 64) break;
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '-' || c == '_';
+        out.push_back(ok ? c : '_');
+    }
+    return out;
+}
 }  // namespace
 std::string AdminController::checkAdmin(const HttpRequestPtr& req){
     std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) return "";
-    // 60s verdict cache: checkAdmin otherwise costs a DB round-trip on every
+    // 10s verdict cache: checkAdmin otherwise costs a DB round-trip on every
     // admin request. Only definitive verdicts are cached (indeterminate
     // parse/DB failures stay uncached and fail closed below). Promotion or
-    // ban changes take effect within the TTL; there is currently no
-    // in-process ban writer (deleteAccount invalidates via AuthGuard).
+    // ban changes take effect within the TTL (<=10s, not 60s: a demoted or
+    // newly-banned admin keeps NOES access for at most this window).
     // RUNBOOK: there is no ban/demote endpoint in this backend. Banning or
     // demoting via raw SQL (UPDATE merchants SET is_banned/is_admin ...) does
-    // NOT clear this in-process "admin:<uid>" verdict or the "gs_ban:<uid>"
-    // ban cache (both tiers) written here/by AuthGuard: the change takes
-    // effect within 60s, or immediately on process restart. For an urgent
-    // revocation, restart the backend (or accept the <=60s window explicitly).
+    // NOT clear this in-process "admin:<uid>" verdict (the "gs_ban:<uid>" ban
+    // cache IS invalidated by invalidateBanCache callers): the admin verdict
+    // changes take effect within 10s, or immediately on process restart.
     if (auto c = ::utils::LruCache::instance().getShared("admin:" + uid)) {
         return *c == "1" ? uid : "";
     }
@@ -54,15 +85,15 @@ std::string AdminController::checkAdmin(const HttpRequestPtr& req){
         };
         const int banned = parsePgBool(r[0]["is_banned"]);
         if (banned != 0) {
-            if (banned == 1) ::utils::LruCache::instance().put("admin:" + uid, "0", 60);
+            if (banned == 1) ::utils::LruCache::instance().put("admin:" + uid, "0", 10);
             return "";
         }
         const int isAdmin = parsePgBool(r[0]["is_admin"]);
         if (isAdmin == 1) {
-            ::utils::LruCache::instance().put("admin:" + uid, "1", 60);
+            ::utils::LruCache::instance().put("admin:" + uid, "1", 10);
             return uid;
         }
-        if (isAdmin == 0) ::utils::LruCache::instance().put("admin:" + uid, "0", 60);
+        if (isAdmin == 0) ::utils::LruCache::instance().put("admin:" + uid, "0", 10);
         return "";
     } catch (...) { return ""; }
 }
@@ -74,8 +105,9 @@ void AdminController::stats(const HttpRequestPtr& req, std::function<void(const 
         std::move(cb));
 }
 void AdminController::statsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb){
+    wrapAdminNoStore(cb);
     std::string uid = checkAdmin(req);
-    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (uid.empty()) { cb(adminAuthError(req)); return; }
     std::string period = req->getParameter("period");
     if (period != "day" && period != "week" && period != "month" && period != "year") period = "week";
     std::string cacheKey = "admin:stats:"+period;
@@ -130,8 +162,9 @@ void AdminController::users(const HttpRequestPtr& req, std::function<void(const 
         std::move(cb));
 }
 void AdminController::usersBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb){
+    wrapAdminNoStore(cb);
     std::string uid = checkAdmin(req);
-    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (uid.empty()) { cb(adminAuthError(req)); return; }
     try {
         auto db = ::utils::resolveDb();
         if (!db) { auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -145,7 +178,13 @@ void AdminController::usersBlocking(const HttpRequestPtr& req, std::function<voi
         auto res = db->execSqlSync("SELECT id,name,email,products_count,reels_count,is_verified,has_subscription,is_banned,is_admin FROM merchants ORDER BY created_at DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit), offset);
         ::utils::JsonBuilder out;
         out.beginObj().key("users").beginArr();
-        for(auto &r: res){ out.beginObj().strField("id",r["id"].as<std::string>()).strField("name",r["name"].as<std::string>()); try{out.strField("email",r["email"].as<std::string>());}catch(...){} out.intField("products_count",r["products_count"].as<int>()).intField("reels_count",r["reels_count"].as<int>()); { bool k=false; bool v=::utils::parsePgBool(r["is_verified"],k); out.boolField("is_verified", k&&v); } { bool k=false; bool v=::utils::parsePgBool(r["has_subscription"],k); out.boolField("has_subscription", k&&v); } { bool k=false; bool v=::utils::parsePgBool(r["is_banned"],k); out.boolField("is_banned", k&&v); } { bool k=false; bool v=::utils::parsePgBool(r["is_admin"],k); out.boolField("is_admin", k&&v); } out.endObj(); }
+        const auto safeStr = [](const drogon::orm::Row& r, const char* col) {
+            try { return r[col].isNull() ? std::string{} : r[col].as<std::string>(); } catch (...) { return std::string{}; }
+        };
+        const auto safeInt = [](const drogon::orm::Row& r, const char* col) -> long long {
+            try { return r[col].isNull() ? 0LL : r[col].as<long long>(); } catch (...) { return 0LL; }
+        };
+        for(auto &r: res){ out.beginObj().strField("id",safeStr(r,"id")).strField("name",safeStr(r,"name")); out.strField("email",safeStr(r,"email")); out.intField("products_count",safeInt(r,"products_count")).intField("reels_count",safeInt(r,"reels_count")); { bool k=false; bool v=::utils::parsePgBool(r["is_verified"],k); out.boolField("is_verified", k&&v); } { bool k=false; bool v=::utils::parsePgBool(r["has_subscription"],k); out.boolField("has_subscription", k&&v); } { bool k=false; bool v=::utils::parsePgBool(r["is_banned"],k); out.boolField("is_banned", k&&v); } { bool k=false; bool v=::utils::parsePgBool(r["is_admin"],k); out.boolField("is_admin", k&&v); } out.endObj(); }
         out.endArr().intField("page", page).endObj();
         cb(::utils::jsonResponse(std::move(out)));
     } catch(const std::exception& e){ auto r = ::utils::jsonError("internal"); r->setStatusCode(k500InternalServerError); cb(r); }
@@ -158,8 +197,9 @@ void AdminController::revenue(const HttpRequestPtr& req, std::function<void(cons
         std::move(cb));
 }
 void AdminController::revenueBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb){
+    wrapAdminNoStore(cb);
     std::string uid = checkAdmin(req);
-    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (uid.empty()) { cb(adminAuthError(req)); return; }
     try {
         auto db = ::utils::resolveDb();
         if (!db) { auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -185,21 +225,29 @@ void AdminController::pendingProducts(const HttpRequestPtr& req, std::function<v
         std::move(cb));
 }
 void AdminController::pendingProductsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb){
+    wrapAdminNoStore(cb);
     std::string uid = checkAdmin(req);
-    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (uid.empty()) { cb(adminAuthError(req)); return; }
     int limit = 50;
     if (!parseIntParam(req, "limit", 50, limit)) {
         auto r = ::utils::jsonError("invalid_limit"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     limit = std::clamp(limit, 1, 100);
+    int offset = 0;
+    if (!parseIntParam(req, "offset", 0, offset)) {
+        auto r = ::utils::jsonError("invalid_offset"); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    offset = std::clamp(offset, 0, 100000);
     try {
         auto db = ::utils::resolveDb();
         if (!db) { auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
-        auto res = db->execSqlSync("SELECT id,title,description,merchant_id,merchant_name,price,currency,created_at,is_visible,moderation_status FROM products WHERE moderation_status<>'approved' AND is_deleted=false ORDER BY created_at DESC LIMIT $1", static_cast<long long>(limit));
+        auto res = db->execSqlSync("SELECT id,title,description,merchant_id,merchant_name,price,currency,created_at,is_visible,moderation_status FROM products WHERE moderation_status='pending' AND is_deleted=false ORDER BY created_at DESC,id DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit + 1), static_cast<long long>(offset));
+        const bool hasMore = res.size() > static_cast<size_t>(limit);
         ::utils::JsonBuilder out;
         out.beginObj().key("products").beginArr();
         int prodCount = 0;
         for (auto &r : res) {
+            if (prodCount >= limit) break;
             out.beginObj().strField("id", r["id"].as<std::string>())
                .strField("title", r["title"].isNull()?"":r["title"].as<std::string>())
                .strField("description", r["description"].isNull()?"":r["description"].as<std::string>())
@@ -209,11 +257,11 @@ void AdminController::pendingProductsBlocking(const HttpRequestPtr& req, std::fu
                .strField("currency", r["currency"].isNull()?"MAD":r["currency"].as<std::string>())
                .strField("created_at", r["created_at"].isNull()?"":r["created_at"].as<std::string>())
                .strField("moderation_status", r["moderation_status"].isNull()?"":r["moderation_status"].as<std::string>());
-            try { out.boolField("is_visible", r["is_visible"].as<bool>()); } catch (...) { bool v=false; try { v=r["is_visible"].as<std::string>()=="t"; } catch (...) { v=false; } out.boolField("is_visible", v); }
+            { bool k=false; bool v=::utils::parsePgBool(r["is_visible"],k); out.boolField("is_visible", k&&v); }
             out.endObj();
             ++prodCount;
         }
-        out.endArr().intField("count", prodCount).intField("limit", limit).endObj();
+        out.endArr().intField("count", prodCount).intField("limit", limit).intField("offset", offset).boolField("has_more", hasMore).endObj();
         auto resp = ::utils::jsonResponse(std::move(out));
         resp->addHeader("Cache-Control", "no-store");
         cb(resp);
@@ -235,19 +283,18 @@ void AdminController::rejectProduct(const HttpRequestPtr& req, std::function<voi
         std::move(cb));
 }
 void AdminController::approveProductBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    wrapAdminNoStore(cb);
     std::string uid = checkAdmin(req);
-    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
-    if (id.empty() || id.size() > 128) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (uid.empty()) { cb(adminAuthError(req)); return; }
+    if (id.empty() || id.size() > 128 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
         auto db = ::utils::resolveDb();
         if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto upd = db->execSqlSync("UPDATE products SET is_visible=true, moderation_status='approved' WHERE id=$1 AND is_deleted=false RETURNING id", id);
         if (upd.empty()) { auto r = ::utils::jsonError("not found"); r->setStatusCode(k404NotFound); cb(r); return; }
-        LOG_WARN << "admin_audit actor=" << uid << " action=approve_product target=" << id << " outcome=ok";
+        LOG_WARN << "admin_audit actor=" << logSafeId(uid) << " action=approve_product target=" << logSafeId(id) << " outcome=ok";
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::RedisCache::instance().del("product:" + id);
-        ::utils::LruCache::instance().del("product_own:" + id);
-        ::utils::RedisCache::instance().del("product_own:" + id);
         ::utils::LruCache::incrementProductVersion();
         ::utils::JsonBuilder out;
         out.beginObj().strField("id", id).strField("message", "approved").strField("moderation_status", "approved").boolField("is_visible", true).endObj();
@@ -256,19 +303,18 @@ void AdminController::approveProductBlocking(const HttpRequestPtr& req, std::fun
 }
 
 void AdminController::rejectProductBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    wrapAdminNoStore(cb);
     std::string uid = checkAdmin(req);
-    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
-    if (id.empty() || id.size() > 128) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (uid.empty()) { cb(adminAuthError(req)); return; }
+    if (id.empty() || id.size() > 128 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
         auto db = ::utils::resolveDb();
         if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto upd = db->execSqlSync("UPDATE products SET is_visible=false, moderation_status='rejected' WHERE id=$1 AND is_deleted=false RETURNING id", id);
         if (upd.empty()) { auto r = ::utils::jsonError("not found"); r->setStatusCode(k404NotFound); cb(r); return; }
-        LOG_WARN << "admin_audit actor=" << uid << " action=reject_product target=" << id << " outcome=ok";
+        LOG_WARN << "admin_audit actor=" << logSafeId(uid) << " action=reject_product target=" << logSafeId(id) << " outcome=ok";
         ::utils::LruCache::instance().del("product:" + id);
         ::utils::RedisCache::instance().del("product:" + id);
-        ::utils::LruCache::instance().del("product_own:" + id);
-        ::utils::RedisCache::instance().del("product_own:" + id);
         ::utils::LruCache::incrementProductVersion();
         ::utils::JsonBuilder out;
         out.beginObj().strField("id", id).strField("message", "rejected").strField("moderation_status", "rejected").boolField("is_visible", false).endObj();
@@ -292,24 +338,32 @@ void AdminController::rejectReel(const HttpRequestPtr& req, std::function<void(c
         std::move(cb));
 }
 void AdminController::pendingReelsBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    wrapAdminNoStore(cb);
     std::string uid = checkAdmin(req);
-    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
+    if (uid.empty()) { cb(adminAuthError(req)); return; }
     int limit = 50;
     if (!parseIntParam(req, "limit", 50, limit)) {
         auto r = ::utils::jsonError("invalid_limit"); r->setStatusCode(k400BadRequest); cb(r); return;
     }
     limit = std::clamp(limit, 1, 100);
+    int offset = 0;
+    if (!parseIntParam(req, "offset", 0, offset)) {
+        auto r = ::utils::jsonError("invalid_offset"); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    offset = std::clamp(offset, 0, 100000);
     try {
         auto db = ::utils::resolveDb();
         if (!db) { auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
         auto res = db->execSqlSync(
             "SELECT id,title,description,merchant_id,merchant_name,created_at,moderation_status "
-            "FROM reels WHERE moderation_status<>'approved' AND is_deleted=false "
-            "ORDER BY created_at DESC LIMIT $1", static_cast<long long>(limit));
+            "FROM reels WHERE moderation_status='pending' AND is_deleted=false "
+            "ORDER BY created_at DESC,id DESC LIMIT $1 OFFSET $2", static_cast<long long>(limit + 1), static_cast<long long>(offset));
+        const bool hasMore = res.size() > static_cast<size_t>(limit);
         ::utils::JsonBuilder out;
         out.beginObj().key("reels").beginArr();
         int reelCount = 0;
         for (auto &r : res) {
+            if (reelCount >= limit) break;
             out.beginObj().strField("id", r["id"].as<std::string>())
                .strField("title", r["title"].isNull()?"":r["title"].as<std::string>())
                .strField("description", r["description"].isNull()?"":r["description"].as<std::string>())
@@ -320,7 +374,7 @@ void AdminController::pendingReelsBlocking(const HttpRequestPtr& req, std::funct
                .endObj();
             ++reelCount;
         }
-        out.endArr().intField("count", reelCount).intField("limit", limit).endObj();
+        out.endArr().intField("count", reelCount).intField("limit", limit).intField("offset", offset).boolField("has_more", hasMore).endObj();
         auto resp = ::utils::jsonResponse(std::move(out));
         resp->addHeader("Cache-Control", "no-store");
         cb(resp);
@@ -330,9 +384,10 @@ void AdminController::pendingReelsBlocking(const HttpRequestPtr& req, std::funct
     }
 }
 void AdminController::setReelModerationBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id, bool approve) {
+    wrapAdminNoStore(cb);
     std::string uid = checkAdmin(req);
-    if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
-    if (id.empty() || id.size() > 128) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
+    if (uid.empty()) { cb(adminAuthError(req)); return; }
+    if (id.empty() || id.size() > 128 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
     try {
         auto db = ::utils::resolveDb();
         if (!db) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
@@ -340,7 +395,7 @@ void AdminController::setReelModerationBlocking(const HttpRequestPtr& req, std::
             ? db->execSqlSync("UPDATE reels SET is_visible=true, moderation_status='approved' WHERE id=$1 AND is_deleted=false RETURNING id", id)
             : db->execSqlSync("UPDATE reels SET is_visible=false, moderation_status='rejected' WHERE id=$1 AND is_deleted=false RETURNING id", id);
         if (upd.empty()) { auto r = ::utils::jsonError("not found"); r->setStatusCode(k404NotFound); cb(r); return; }
-        LOG_WARN << "admin_audit actor=" << uid << " action=" << (approve ? "approve_reel" : "reject_reel") << " target=" << id << " outcome=ok";
+        LOG_WARN << "admin_audit actor=" << logSafeId(uid) << " action=" << (approve ? "approve_reel" : "reject_reel") << " target=" << logSafeId(id) << " outcome=ok";
         ::utils::LruCache::instance().del("reel:" + id);
         ::utils::RedisCache::instance().del("reel:" + id);
         ::utils::LruCache::incrementReelVersion();

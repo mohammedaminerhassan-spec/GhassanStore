@@ -12,14 +12,14 @@ import com.example.data.database.ProductEntity
 import com.example.data.database.ReelEntity
 import com.example.data.repository.EngagementRepository
 import com.example.data.repository.ShopRepository
-import com.example.core.localization.AppLanguage
 import com.example.data.ai.remote.AiApiService
 import com.example.domain.usecase.ai.GetSalesCoachResponseUseCase
-import com.example.domain.repository.PayPalRepository
+import com.example.data.ai.repository.PayPalRepositoryImpl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 @HiltViewModel
@@ -30,11 +30,11 @@ class ShopViewModel @Inject constructor(
     private val secureStorage: com.example.core.security.SecureStorage,
     private val engagementRepository: EngagementRepository,
     private val getSalesCoachResponse: GetSalesCoachResponseUseCase,
-    payPalRepository: PayPalRepository,
+    payPalRepository: PayPalRepositoryImpl,
     private val aiApiService: AiApiService,
 ) : AndroidViewModel(application) {
-    private val _appLanguage = MutableStateFlow(AppLanguage.ARABIC)
-    val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
+    // Language has a single source of truth: AuthViewModel.appLanguage.
+    // (A duplicate flow lived here and was only ever written at init.)
     private val paypal = ShopPayPalController(viewModelScope, secureStorage, payPalRepository)
     private val aiCoach = ShopAiCoachController(viewModelScope, getSalesCoachResponse, secureStorage)
     private val uploadTracker = ShopReelUploadTracker(viewModelScope)
@@ -46,13 +46,9 @@ class ShopViewModel @Inject constructor(
     val error: StateFlow<String?> = _error.asStateFlow()
     fun clearError() { _error.value = null }
     suspend fun fetchCurrentAccount(): com.example.data.ai.remote.UserDto? = repository.fetchMe()
-    // Lightweight snapshots are used for selectors/recommendation hints only.
-    // The actual Home and Reels feeds use PagingSource and never retain the
-    // entire growing table in a StateFlow.
-    val allProducts: StateFlow<List<ProductEntity>> = repository.getRecentProducts(300)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allReels: StateFlow<List<ReelEntity>> = repository.getRecentVisibleReels(300)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    // NOTE: the former allProducts/allReels 300-row StateFlows were deleted:
+    // grep showed zero readers outside the deleted sortedReels combine below.
+    // Feeds are paging-backed; per-merchant lists use the flows below.
     fun productsForMerchant(merchantId: String): Flow<List<ProductEntity>> =
         if (merchantId.isBlank()) flowOf(emptyList()) else repository.getRecentProductsByMerchant(merchantId, limit = 100)
     fun recentProductsForMerchant(merchantId: String, limit: Int = 100): Flow<List<ProductEntity>> =
@@ -78,16 +74,22 @@ class ShopViewModel @Inject constructor(
     private val _followingIds = MutableStateFlow<Set<String>>(emptySet())
     val followingIds: StateFlow<Set<String>> = _followingIds.asStateFlow()
     fun toggleFollow(targetUserId: String) {
-        val current = _followingIds.value.toMutableSet()
-        val isFollowing = current.contains(targetUserId)
-        if (isFollowing) {
-            current.remove(targetUserId)
-        } else {
-            current.add(targetUserId)
+        // Atomic read-modify-write (the old toMutableSet() snapshot lost
+        // concurrent toggles), optimistic apply, rollback on failure.
+        val wasFollowing = _followingIds.value.contains(targetUserId)
+        _followingIds.update { cur ->
+            if (wasFollowing) cur - targetUserId else cur + targetUserId
         }
-        _followingIds.value = current
         viewModelScope.launch {
-            repository.persistFollow(targetUserId, !isFollowing)
+            try {
+                repository.persistFollow(targetUserId, !wasFollowing)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _followingIds.update { cur ->
+                    if (wasFollowing) cur + targetUserId else cur - targetUserId
+                }
+            }
         }
     }
     init {
@@ -110,34 +112,50 @@ class ShopViewModel @Inject constructor(
         reelsExhausted = false
         merchantsExhausted = false
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                repository.resetMerchantPagination()
-                repository.syncMerchantsFromServer(maxPages = 1)
-                if (!repository.hasMoreMerchantPages()) merchantsExhausted = true
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _error.value = "تعذر مزامنة المتاجر، تحقق من الاتصال"
-            }
-            try {
-                repository.syncProductsFromServer(maxPages = 1)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _error.value = "تعذر مزامنة المنتجات، تحقق من الاتصال"
-            }
-            try {
-                repository.syncReelsFromServer(maxPages = 1)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _error.value = "تعذر مزامنة الريلز، تحقق من الاتصال"
+            // Independent first pages sync in parallel instead of serially
+            // (was: merchants -> products -> reels wall-clock sum).
+            kotlinx.coroutines.coroutineScope {
+                val merchants = kotlinx.coroutines.async {
+                    try {
+                        repository.resetMerchantPagination()
+                        repository.syncMerchantsFromServer(maxPages = 1)
+                        if (!repository.hasMoreMerchantPages()) merchantsExhausted = true
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        _error.value = "تعذر مزامنة المتاجر، تحقق من الاتصال"
+                    }
+                }
+                val products = kotlinx.coroutines.async {
+                    try {
+                        repository.syncProductsFromServer(maxPages = 1)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        _error.value = "تعذر مزامنة المنتجات، تحقق من الاتصال"
+                    }
+                }
+                val reels = kotlinx.coroutines.async {
+                    try {
+                        repository.syncReelsFromServer(maxPages = 1)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        _error.value = "تعذر مزامنة الريلز، تحقق من الاتصال"
+                    }
+                }
+                kotlinx.coroutines.awaitAll(merchants, products, reels)
             }
         }
     }
     fun onSessionEnded() {
         syncedUserId = null
         merchantsExhausted = false
+        productsExhausted = false
+        reelsExhausted = false
+        loadingMoreMerchants = false
+        loadingMoreProducts = false
+        loadingMoreReels = false
     }
 
     // ---- Lazy pagination -------------------------------------------------
@@ -221,53 +239,17 @@ class ShopViewModel @Inject constructor(
             if (ids.isEmpty()) flowOf(emptyList()) else repository.observeReelsByIds(ids)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    private val likedCategories: StateFlow<Map<String, Int>> = engagementRepository.likedCategories
     val reelReactions: StateFlow<Map<String, String>> = engagementRepository.reelReactions
-    private val _reelCategoryMap = MutableStateFlow<Map<String, String>>(emptyMap())
-    private data class ReelsSortInput(
-        val reels: List<ReelEntity>,
-        val products: List<ProductEntity>,
-        val likedCats: Map<String, Int>,
-        val catMap: Map<String, String>
-    )
-    val sortedReels: StateFlow<List<ReelEntity>> = combine(
-        allReels, allProducts, engagementRepository.likedCategories, _reelCategoryMap
-    ) { reels, products, likedCats, catMap ->
-        ReelsSortInput(reels, products, likedCats, catMap)
-    }.map { input ->
-        if (input.reels.isEmpty()) return@map input.reels
-        val categoryByReel = input.catMap.ifEmpty {
-            input.products.associate { p -> p.id to p.category }
-        }
-        val now = System.currentTimeMillis()
-        val source = input.reels.take(50)
-        val ranked = source.map { reel ->
-            val category = categoryByReel[reel.productId] ?: ""
-            val catBoost = input.likedCats[category] ?: 0
-            val freshness = 1.0 - ((now - reel.dateAdded) / 86400000.0 / 30.0).coerceIn(0.0, 1.0)
-            val popularity = (reel.likesCount * 3 + reel.viewsCount).toDouble() / 1000.0
-            val score = (catBoost * 10.0) + (popularity * 2.0) + (freshness * 5.0)
-            reel to score
-        }.sortedByDescending { it.second }.map { it.first }
-        val priority = ranked.take(200).toMutableList()
-        val fresh = ranked.drop(200).filter { now - it.dateAdded < 86400000L }.take(20)
-        if (fresh.isNotEmpty()) {
-            // FIX #9b: the old loop called priority.add(0, reel) N times — O(N²)
-            // because each insertion shifts every existing element by one slot.
-            // A single addAll(0, list) is one O(N) copy instead.
-            priority.addAll(0, fresh.reversed())
-        }
-        val priorityIds = priority.mapTo(HashSet(priority.size)) { it.id }
-        val remainder = ranked.filterNot { it.id in priorityIds }
-        val uncappedTail = input.reels.drop(source.size).filterNot { it.id in priorityIds }
-        priority + remainder + uncappedTail
-    }.flowOn(kotlinx.coroutines.Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(3000), emptyList())
-    init {
-        val langCode = secureStorage.getString(StorageKeys.LANG_CODE, AppLanguage.ARABIC.code)
-        val matchedLang = AppLanguage.entries.find { it.code == langCode } ?: AppLanguage.ARABIC
-        _appLanguage.value = matchedLang
-        viewModelScope.launch {
+    // sortedReels/_reelCategoryMap/ReelsSortInput deleted: grep showed zero
+    // readers; the reels feed is paged (pagedReels) in date order.
+    // Single-flight owner for the one-time initial reels sync. The repository
+    // methods (syncReelsFromServer etc.) are G-owned; the VM-side Mutex here
+    // is what stops init + onSessionChanged racing into duplicate syncs.
+    private val initialSyncMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var initialSyncDone = false
+    suspend fun ensureInitialSync() {
+        initialSyncMutex.withLock {
+            if (initialSyncDone) return
             try {
                 // Room is the read cache. Only an empty cache causes one small
                 // initial server page; revisiting the feed does not refetch reels.
@@ -279,13 +261,19 @@ class ShopViewModel @Inject constructor(
                 if (localCount == 0 && online && !token.isNullOrBlank()) {
                     repository.syncReelsFromServer(maxPages = 1)
                 }
+                initialSyncDone = true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
+                initialSyncDone = true
                 _error.value = "تعذر تحميل الريلز، تحقق من الاتصال"
+            } finally {
+                _reelsLoading.value = false
             }
-            _reelsLoading.value = false
         }
+    }
+    init {
+        viewModelScope.launch { ensureInitialSync() }
     }
     fun refreshReels() {
         _reelsLoading.value = true
@@ -306,13 +294,13 @@ class ShopViewModel @Inject constructor(
     val subscriptionPlan: StateFlow<String> get() = paypal.subscriptionPlan
     val subscriptionTier: StateFlow<com.example.domain.model.SubscriptionTier> get() = paypal.subscriptionTier
     fun initiatePayPalPayment(
-        context: Context,
+        activity: android.app.Activity,
         planId: String,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
-    ) = paypal.initiatePayPalPayment(context, planId, onSuccess, onError)
-    fun checkSubscriptionStatus(onSuccess: (() -> Unit)? = null) =
-        paypal.checkSubscriptionStatus(onSuccess)
+    ) = paypal.initiatePayPalPayment(activity, planId, onSuccess, onError)
+    fun checkSubscriptionStatus(onSuccess: (() -> Unit)? = null, onError: ((String) -> Unit)? = null) =
+        paypal.checkSubscriptionStatus(onSuccess, onError)
     fun deepLinkCapturePayPal(orderId: String) = paypal.deepLinkCapturePayPal(orderId)
     fun cancelSubscription(onDone: ((Boolean) -> Unit)? = null) = paypal.cancelSubscription(onDone)
     val subscriptionPlans: StateFlow<List<com.example.data.ai.dto.SubscriptionPlan>> = paypal.plans
@@ -334,6 +322,7 @@ class ShopViewModel @Inject constructor(
         desc: String,
         onDecision: (PublishModerationDecision) -> Unit
     ) = aiCoach.inspectContentForPublish(title, category, desc, onDecision)
+    private val viewsPrefsLock = Any()
     fun reportReelViewOncePerDay(reelId: String) {
         if (reelId.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -341,10 +330,29 @@ class ShopViewModel @Inject constructor(
                 val app = getApplication<Application>()
                 val prefs = app.getSharedPreferences("ghassanstore_views", Context.MODE_PRIVATE)
                 val key = "view_$reelId"
-                val last = prefs.getLong(key, 0L)
-                if (System.currentTimeMillis() - last < 24L * 60L * 60L * 1000L) return@launch
+                val now = System.currentTimeMillis()
+                // Prune stale dedupe entries (>24h would pass the check below
+                // anyway) so the prefs file does not grow one key per reel
+                // ever watched. Only the (non-suspending) prefs ops are locked.
+                val alreadyReported = synchronized(viewsPrefsLock) {
+                    val editor = prefs.edit()
+                    var pruned = false
+                    for ((k, v) in prefs.all) {
+                        if (k.startsWith("view_") && v is Long && now - v > 24L * 60L * 60L * 1000L) {
+                            editor.remove(k)
+                            pruned = true
+                        }
+                    }
+                    if (pruned) editor.apply()
+                    now - prefs.getLong(key, 0L) < 24L * 60L * 60L * 1000L
+                }
+                if (alreadyReported) return@launch
                 val ok = repository.reportReelView(reelId)
-                if (ok) prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+                if (ok) {
+                    synchronized(viewsPrefsLock) {
+                        prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+                    }
+                }
             } catch (_: Exception) {}
         }
     }
@@ -380,6 +388,8 @@ class ShopViewModel @Inject constructor(
         }
     fun observeReelById(reelId: String) = repository.observeReelById(reelId)
     fun observeProductById(productId: String) = repository.observeProductById(productId)
+    suspend fun fetchProductById(productId: String): ProductEntity? =
+        repository.fetchProductById(productId)
     fun toggleReelLike(reelId: String, productId: String?) { viewModelScope.launch {
             val isLikedNow = engagementRepository.toggleLikedReel(reelId)
             if (productId != null) {
@@ -403,6 +413,11 @@ class ShopViewModel @Inject constructor(
     fun syncCommentsFromServer(reelId: String) {
         viewModelScope.launch { repository.syncCommentsFromServer(reelId) }
     }
+    // Optimistic comment bubbles (ChatVM pattern): temp entities shown while
+    // the real comment round-trips; removed on success (Room emits the real
+    // row) or on failure (with the error toast).
+    private val _pendingComments = MutableStateFlow<List<CommentEntity>>(emptyList())
+    val pendingComments: StateFlow<List<CommentEntity>> = _pendingComments.asStateFlow()
     private var commentSendInFlight = false
     fun addCommentToReel(reelId: String, text: String, imageUri: android.net.Uri? = null, onComplete: () -> Unit = {}) {
         if (text.trim().isBlank() && imageUri == null) return
@@ -410,12 +425,29 @@ class ShopViewModel @Inject constructor(
         // so a double-tap / IME-send + tap sent the same comment twice.
         if (commentSendInFlight) return
         commentSendInFlight = true
-        if (!com.example.core.util.ConnectivityUtil.isOnline(getApplication())) {
-            android.widget.Toast.makeText(getApplication(), "لا يوجد اتصال — تعذر إرسال التعليق", android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
+        // try/finally restructure: EVERY exit path (offline early-return
+        // included — it previously leaked the flag and blocked all future
+        // comments after one offline attempt) resets the guard.
         viewModelScope.launch {
+            var tempId: String? = null
             try {
+                if (!com.example.core.util.ConnectivityUtil.isOnline(getApplication())) {
+                    android.widget.Toast.makeText(getApplication(), "لا يوجد اتصال — تعذر إرسال التعليق", android.widget.Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val me = currentUser.value
+                val temp = CommentEntity(
+                    id = "temp_${java.util.UUID.randomUUID()}",
+                    reelId = reelId,
+                    merchantId = me?.id ?: "",
+                    merchantName = me?.name ?: "",
+                    merchantAvatar = me?.avatarUri ?: "",
+                    commentText = text.trim(),
+                    imageUrl = "",
+                    timestamp = System.currentTimeMillis()
+                )
+                tempId = temp.id
+                _pendingComments.value = _pendingComments.value + temp
                 val newlyCreated = repository.addComment(reelId, text.trim(), imageUri)
                 if (imageUri != null && newlyCreated.imageUrl.isBlank()) {
                     android.widget.Toast.makeText(getApplication(), "تم إرسال النص بدون الصورة (تعذر رفعها)", android.widget.Toast.LENGTH_LONG).show()
@@ -427,13 +459,18 @@ class ShopViewModel @Inject constructor(
                 android.util.Log.e("ShopVM", "addCommentToReel failed reel=$reelId", e)
                 android.widget.Toast.makeText(getApplication(), "تعذر إرسال التعليق، حاول مجدداً", android.widget.Toast.LENGTH_SHORT).show()
             } finally {
+                tempId?.let { tid ->
+                    _pendingComments.value = _pendingComments.value.filterNot { it.id == tid }
+                }
                 commentSendInFlight = false
             }
         }
     }
     fun deleteCommentFromReel(commentId: String) {
         viewModelScope.launch {
-            repository.deleteComment(commentId)
+            if (!repository.deleteComment(commentId)) {
+                android.widget.Toast.makeText(getApplication(), "تعذر حذف التعليق، حاول مجدداً", android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
 }

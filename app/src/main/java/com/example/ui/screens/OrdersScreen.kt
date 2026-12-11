@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,8 +59,23 @@ fun OrdersScreen(
             val isOfflineNow by com.example.ui.components.rememberIsOffline()
             com.example.ui.components.OfflineBanner(isOffline = isOfflineNow, onRetry = { ordersViewModel.refresh() })
             if (isLoading && orders.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    androidx.compose.material3.CircularProgressIndicator(color = Brand)
+                // Skeleton rows instead of a bare spinner.
+                com.example.ui.components.ShimmerEffectHost {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(5) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(92.dp)
+                                    .clip(RoundedCornerShape(AppRadius.md))
+                                    .shimmerEffect()
+                            )
+                        }
+                    }
                 }
             } else if (loadError != null && orders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -82,20 +98,26 @@ fun OrdersScreen(
                     )
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                PullToRefreshBox(
+                    isRefreshing = isLoading,
+                    onRefresh = { ordersViewModel.refresh() },
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    items(orders, key = { it.id }) { order ->
-                        OrderCard(order = order, onProductClick = onProductClick, onRemove = {
-                            // Server orders go through a real cancel (restock +
-                            // cross-device sync); only never-sent local orders
-                            // are removed locally. (Was: local-only filter that
-                            // resurrected on every refresh.)
-                            if (order.status == "pending_sync") ordersViewModel.removeOrder(order.id)
-                            else pendingCancelOrder = order
-                        })
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(orders, key = { it.id }) { order ->
+                            OrderCard(order = order, onProductClick = onProductClick, onRemove = {
+                                // Server orders go through a real cancel (restock +
+                                // cross-device sync); only never-sent local orders
+                                // are removed locally. (Was: local-only filter that
+                                // resurrected on every refresh.)
+                                if (order.status == "pending_sync") ordersViewModel.removeOrder(order.id)
+                                else pendingCancelOrder = order
+                            })
+                        }
                     }
                 }
             }
@@ -145,7 +167,8 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
     Surface(
         shape = RoundedCornerShape(AppRadius.md),
         color = LocalAppColors.current.surfaceVariant,
-        modifier = Modifier.fillMaxWidth()
+        // Full-card clickable (was: only image + text column bypassed).
+        modifier = Modifier.fillMaxWidth().clickable { onProductClick(order.product.id) }
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -178,7 +201,11 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
                     maxLines = 1
                 )
                 Text(
-                    text = "${order.product.price} ${order.product.currency} × ${order.quantity}",
+                    text = remember(order.product.price, order.product.currency, order.quantity) {
+                        val total = formatPrice(order.product.price * order.quantity, order.product.currency)
+                        if (order.quantity > 1) "$total (${formatPrice(order.product.price, order.product.currency)} × ${order.quantity})"
+                        else total
+                    },
                     color = Brand,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold
@@ -203,9 +230,16 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
             if (order.status == "confirmed" || order.status == "pending_sync") {
                 TextButton(
                     onClick = onRemove,
-                    colors = ButtonDefaults.textButtonColors(contentColor = Error)
+                    colors = ButtonDefaults.textButtonColors(contentColor = Error),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("حذف", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    // Label matches the action: a server order is CANCELLED
+                    // (restocked), only a never-sent local order is deleted.
+                    Text(
+                        text = if (order.status == "pending_sync") "حذف" else "إلغاء الطلب",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

@@ -32,10 +32,22 @@ if [ "$(id -u)" = "0" ]; then
       chown -R app:app "$d" 2>/dev/null || true
     fi
   done
-  # Logs stay private, but nginx runs as a different user and must be able to
-  # read the media files it serves, so uploads keep o+rX.
-  chmod -R ug+rwX,o-rwx /app/logs 2>/dev/null || true
-  chmod -R ug+rwX,o+rX /app/uploads /app/static 2>/dev/null || true
+  # E-19: permissions are TOP-LEVEL ONLY -- no recursive walk over the media
+  # tree on every boot (thousands of files, slow restarts). Files are only
+  # ever created by the dropped-privilege app process, so a correctly
+  # permissioned top directory implies correctly permissioned contents
+  # created after this boot; pre-existing files keep the mode they were
+  # created with. Split by sensitivity: nginx (different user) must read
+  # PUBLIC product media (o+rX on uploads/products + upload roots it
+  # traverses), while private media must stay o-rwx.
+  chmod ug+rwX,o-rwx /app/logs 2>/dev/null || true
+  chmod ug+rwX,o+rX /app/uploads /app/static 2>/dev/null || true
+  for d in /app/uploads/products; do
+    [ -d "$d" ] && chmod ug+rwX,o+rX "$d" 2>/dev/null || true
+  done
+  for d in /app/uploads/private /app/uploads/tmp; do
+    [ -d "$d" ] && chmod ug+rwX,o-rwx "$d" 2>/dev/null || true
+  done
 fi
 
 # 2b. The backend writes every uploaded byte below /app/uploads and its
@@ -75,7 +87,7 @@ fi
 # it: the ledger may legitimately lag during a staged rollout, and a slow
 # DATABASE_URL must not hang startup (5s connect timeout, errors ignored).
 # Keep LATEST_MIGRATION in sync with backend/database/migrate-prod.sh.
-LATEST_MIGRATION="54_perf_indexes_cleanup.sql"
+LATEST_MIGRATION="64_comments_moderation_and_seq_index.sql"
 if [ -n "$DATABASE_URL" ] && command -v psql >/dev/null 2>&1; then
   ledger_latest=$(PGCONNECT_TIMEOUT=5 psql "$DATABASE_URL" -tAX -c \
     "SELECT CASE WHEN to_regclass('public.migration_ledger') IS NULL THEN ''

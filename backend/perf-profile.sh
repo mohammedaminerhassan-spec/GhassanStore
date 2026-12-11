@@ -79,13 +79,24 @@ fi
 
 hr "slowest SQL statements"
 if have docker; then
-  docker exec "$DB_CONTAINER" psql -U "${POSTGRES_USER:-ghassan}" -d "${POSTGRES_DB:-ghassanstore}" -c \
-    "SELECT calls, round(total_exec_time::numeric,1) AS total_ms, \
-            round(mean_exec_time::numeric,2) AS mean_ms, \
-            left(regexp_replace(query, '\s+', ' ', 'g'), 110) AS query \
-     FROM pg_stat_statements \
-     ORDER BY total_exec_time DESC LIMIT 10;" 2>/dev/null || \
-    echo "pg_stat_statements is not installed or the db container is not named 'db'"
+  # E-29: guard on the view's existence first. The compose postgres command
+  # does not shared_preload_libraries pg_stat_statements, so on the stock
+  # deployment this section must SKIP CLEANLY (one line) instead of dumping
+  # a psql error. To enable permanently: add
+  # -c shared_preload_libraries=pg_stat_statements (and CREATE EXTENSION)
+  # to the db service -- a deliberate ops change, not done here.
+  if docker exec "$DB_CONTAINER" psql -U "${POSTGRES_USER:-ghassan}" -d "${POSTGRES_DB:-ghassanstore}" -tAX -c \
+       "SELECT count(*) FROM pg_views WHERE viewname='pg_stat_statements'" 2>/dev/null | grep -q '^[1-9]'; then
+    docker exec "$DB_CONTAINER" psql -U "${POSTGRES_USER:-ghassan}" -d "${POSTGRES_DB:-ghassanstore}" -c \
+      "SELECT calls, round(total_exec_time::numeric,1) AS total_ms, \
+              round(mean_exec_time::numeric,2) AS mean_ms, \
+              left(regexp_replace(query, '\s+', ' ', 'g'), 110) AS query \
+       FROM pg_stat_statements \
+       ORDER BY total_exec_time DESC LIMIT 10;" 2>/dev/null || \
+      echo "pg_stat_statements query failed"
+  else
+    echo "pg_stat_statements not available (view absent or db container '$DB_CONTAINER' unreachable) - skipping"
+  fi
 else
   echo "docker not found - skipping"
 fi

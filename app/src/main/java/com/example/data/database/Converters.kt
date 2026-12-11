@@ -1,10 +1,6 @@
 package com.example.data.database
-import androidx.room.TypeConverter
-import com.example.data.ai.local.AiCacheType
+// Legacy cache-type converter removed with the deleted cache entity;
+// MIGRATION_23_24 drops the legacy table. Class kept (empty) because
+// ShopDatabase references it via @TypeConverters.
 class Converters {
-    @TypeConverter
-    fun fromAiCacheType(type: AiCacheType): String = type.name
-    @TypeConverter
-    fun toAiCacheType(value: String): AiCacheType =
-        runCatching { AiCacheType.valueOf(value) }.getOrDefault(AiCacheType.ANALYTICS_REPORT)
 }

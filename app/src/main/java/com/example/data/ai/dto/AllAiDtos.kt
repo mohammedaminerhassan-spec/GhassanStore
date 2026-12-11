@@ -1,157 +1,13 @@
 package com.example.data.ai.dto
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
-@JsonClass(generateAdapter = true)
-data class RankingSignalRequestDto(
-    @Json(name = "product_id") val productId: String = "",
-    @Json(name = "signal_type") val signalType: String = "",
-    @Json(name = "value") val value: Double = 0.0,
-    @Json(name = "user_id") val userId: String = ""
-)
-@JsonClass(generateAdapter = true)
-data class RankedFeedRequestDto(
-    @Json(name = "product_ids") val product_ids: List<String>,
-    @Json(name = "user_id") val user_id: String?,
-    @Json(name = "section") val section: String,
-    @Json(name = "page") val page: Int,
-    @Json(name = "page_size") val page_size: Int,
-    @Json(name = "user_interests") val user_interests: List<String>?
-)
-@JsonClass(generateAdapter = true)
-data class RankedFeedResponseDto(
-    val section: String = "",
-    val total: Int = 0,
-    val page: Int = 1,
-    val has_next_page: Boolean = false,
-    val items: List<RankedProductDto> = emptyList()
-)
-@JsonClass(generateAdapter = true)
-data class RankedProductDto(
-    val product_id: String = "",
-    val rank_position: Int = 0,
-    val final_score: Float = 0f,
-    val image_quality_score: Float = 0f,
-    val ctr_score: Float = 0f,
-    val engagement_score: Float = 0f,
-    val freshness_score: Float = 0f,
-    val seller_rep_score: Float = 0f,
-    val user_affinity_score: Float = 0f,
-    val is_promoted: Boolean = false,
-    val is_flagged: Boolean = false,
-    val feed_section: String = ""
-)
-@JsonClass(generateAdapter = true)
-data class SearchRequestDto(
-    @Json(name = "query") val query: String,
-    @Json(name = "page") val page: Int,
-    @Json(name = "page_size") val page_size: Int,
-    @Json(name = "category") val category: String?,
-    @Json(name = "min_price") val min_price: Double?,
-    @Json(name = "max_price") val max_price: Double?,
-    @Json(name = "sort_by") val sort_by: String,
-    @Json(name = "typo_correction") val typo_correction: Boolean,
-    @Json(name = "synonyms") val synonyms: Boolean,
-    @Json(name = "lang") val lang: String
-)
-@JsonClass(generateAdapter = true)
-data class SearchResponseDto(
-    val query: String = "",
-    val corrected_query: String? = null,
-    val detected_language: String = "",
-    val total_results: Int = 0,
-    val page: Int = 1,
-    val page_size: Int = 0,
-    val has_next_page: Boolean = false,
-    val results: List<SearchHitDto> = emptyList(),
-    val suggestions: List<SuggestionDto> = emptyList(),
-    val related_searches: List<String> = emptyList(),
-    val search_duration_ms: Long = 0L
-)
-@JsonClass(generateAdapter = true)
-data class SearchHitDto(
-    val product_id: String = "",
-    val title: String = "",
-    val description: String = "",
-    val category: String = "",
-    val price: Double = 0.0,
-    val currency: String = "MAD",
-    val logo_uri: String = "",
-    val merchant_name: String = "",
-    val relevance_score: Float = 0f,
-    val matched_tokens: List<String> = emptyList(),
-    val ranking_score: Float = 0f
-)
-@JsonClass(generateAdapter = true)
-data class SuggestionDto(
-    val text: String = "",
-    val type: String = "",
-    val score: Float = 0f,
-    val product_count: Int?
-)
-@JsonClass(generateAdapter = true)
-data class RecommendationRequestDto(
-    @Json(name = "user_id") val user_id: String?,
-    @Json(name = "viewed_product_ids") val viewed_product_ids: List<String>,
-    @Json(name = "favorite_product_ids") val favorite_product_ids: List<String>,
-    @Json(name = "category_interests") val category_interests: List<String>,
-    @Json(name = "types") val types: List<String>,
-    @Json(name = "limit_per_section") val limit_per_section: Int
-)
-@JsonClass(generateAdapter = true)
-data class RecommendationResponseDto(
-    val user_id: String?,
-    val generated_at: Long = 0L,
-    val sections: List<RecommendationSectionDto> = emptyList()
-)
-@JsonClass(generateAdapter = true)
-data class RecommendationSectionDto(
-    val type: String = "",
-    val title: String = "",
-    val subtitle: String?,
-    val algorithm: String = "",
-    val items: List<RecommendedProductDto> = emptyList()
-)
-@JsonClass(generateAdapter = true)
-data class RecommendedProductDto(
-    val product_id: String = "",
-    val title: String = "",
-    val price: Double = 0.0,
-    val currency: String = "MAD",
-    val logo_uri: String = "",
-    val merchant_name: String = "",
-    val category: String = "",
-    val confidence_score: Float = 0f,
-    val reason_code: String = "",
-    val reason_label: String = ""
-)
-@JsonClass(generateAdapter = true)
-data class VisionAnalysisRequestDto(
-    val image_base64: String,
-    val mime_type: String,
-    val product_id: String?,
-    val provider: String = "GEMINI_VISION"
-)
-@JsonClass(generateAdapter = true)
-data class VisionAnalysisResponseDto(
-    val image_score: Float = 0f,
-    val is_blurry: Boolean = false,
-    val blur_score: Float = 0f,
-    val lighting_score: Float = 0f,
-    val background_score: Float = 0f,
-    val visibility_score: Float = 0f,
-    val angle_score: Float = 0f,
-    val is_cropped: Boolean = false,
-    val appears_fake: Boolean = false,
-    val fake_confidence: Float = 0f,
-    val resolution_width: Int = 0,
-    val resolution_height: Int = 0,
-    val resolution_quality: String = "",
-    val issues: List<String> = emptyList(),
-    // Fail closed: backend vision is disabled (503, authoritative=false,
-    // availability="disabled"); defaults must never claim otherwise.
-    val authoritative: Boolean = false,
-    val availability: String = "disabled"
-)
+// D-2: RankingSignal/RankedFeed DTOs deleted (only callers were the
+// deleted SearchRankingRepositoryImpl + its AiApiService endpoints).
+// D-2: Search/Suggestion DTOs deleted (only callers were the deleted
+// SemanticSearchRepositoryImpl + its AiApiService endpoints).
+// D-2: Recommendation + Vision DTOs deleted (only callers were the
+// deleted RecommendationRepositoryImpl / VisionAiRepositoryImpl and the
+// deleted AiApiService.getRecommendations/analyzeImage endpoints).
 @JsonClass(generateAdapter = true)
 data class ContentModerationResponseDto(
     // Fail closed: an empty/malformed payload must not read as "safe".
@@ -429,6 +285,11 @@ data class MerchantSyncDto(
     @Json(name = "reels_count") val reelsCount: Int = 0,
     @Json(name = "is_verified") val isVerified: Boolean = false,
     @Json(name = "has_subscription") val hasSubscription: Boolean = false,
+    // Backend SocialController listMerchants sends these (SELECT lines
+    // 899-901, strField 922-924); previously dropped by this DTO.
+    @Json(name = "account_type") val accountType: String = "",
+    @Json(name = "store_description") val storeDescription: String = "",
+    @Json(name = "store_address") val storeAddress: String = "",
     @Json(name = "store_response_time") val storeResponseTime: String = "",
     @Json(name = "store_payment_info") val storePaymentInfo: String = ""
 )

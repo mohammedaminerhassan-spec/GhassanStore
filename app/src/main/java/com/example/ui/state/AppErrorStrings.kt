@@ -20,7 +20,7 @@ fun userErrorString(
     fallback: String = "حدث خطأ غير متوقع، حاول مرة أخرى",
 ): String = when (error) {
     null -> fallback
-    is AppError.Network.NoConnection, is AppError.NetworkError -> NETWORK_ERROR
+    is AppError.Network.NoConnection -> NETWORK_ERROR
     is AppError.Network.Timeout -> TIMEOUT_ERROR
     is AppError.Network.ServerError -> userErrorStringForCode(error.code, fallback)
     is AppError.Network.Unknown -> fallback

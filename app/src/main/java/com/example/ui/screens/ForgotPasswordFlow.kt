@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -17,6 +19,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,7 +30,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -107,7 +118,10 @@ fun ForgotPasswordFlow(
     var code by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    var verificationId by remember { mutableStateOf<String?>(null) }
+    // verificationId is a plain string: survive rotation/process death so a
+    // phone manual-confirm after recreation doesn't dead-end on a lost id.
+    // ForceResendingToken is not parcelable/saveable — stays in memory.
+    var verificationId by rememberSaveable { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var firebaseLoading by remember { mutableStateOf(false) }
     var otpErrorTrigger by remember { mutableStateOf(0) }
@@ -219,16 +233,19 @@ fun ForgotPasswordFlow(
                             .addOnCompleteListener { task ->
                                 firebaseLoading = false
                                 // Never leave a FirebaseAuth session behind and
-                                // never advance unverified: the backend verdict
-                                // (passwordResetVerified effect above) decides
-                                // whether the flow moves to step 3.
+                                // never advance unverified.
                                 FirebaseAuth.getInstance().signOut()
                                 if (task.isSuccessful) {
-                                    scope.launch {
-                                        try {
-                                            authViewModel.verifyPasswordReset(normalizedPhone, code)
-                                        } catch (_: Exception) {}
-                                    }
+                                    // Instant verification exposed no smsCode
+                                    // (credential.smsCode is null here), so we
+                                    // must NOT call the backend verifier with
+                                    // the still-empty `code` state — that sent
+                                    // "" and failed silently. Require the
+                                    // user to enter the delivered code and
+                                    // confirm manually (backend verdict then
+                                    // decides step 3), instead of pretending
+                                    // auto-verification completed the flow.
+                                    toast("تم التحقق من رقمك تلقائياً. أدخل الرمز المُرسل إليك ثم اضغط تأكيد.", true)
                                 } else {
                                     toast("فشل التحقق التلقائي. أدخل الرمز يدوياً.", true)
                                 }
@@ -272,6 +289,9 @@ fun ForgotPasswordFlow(
             return
         }
         if (!requireOnline()) return
+        // Drop stale results from any previous attempt first, otherwise the
+        // step-advancing effects below re-fire on the cached `true`.
+        authViewModel.clearResults()
         if (target.contains('@')) {
             if (!android.util.Patterns.EMAIL_ADDRESS.matcher(target).matches()) {
                 toast("الرجاء إدخال بريد إلكتروني صحيح")
@@ -305,6 +325,7 @@ fun ForgotPasswordFlow(
             return
         }
         if (!requireOnline()) return
+        authViewModel.clearResults()
         if (target.contains('@')) {
             scope.launch {
                 try {
@@ -333,6 +354,7 @@ fun ForgotPasswordFlow(
             return
         }
         if (!requireOnline()) return
+        authViewModel.clearResults()
         val target = email.trim()
         if (target.contains('@')) {
             scope.launch { authViewModel.verifyPasswordReset(target, code) }
@@ -395,6 +417,7 @@ fun ForgotPasswordFlow(
             return
         }
         if (!requireOnline()) return
+        authViewModel.clearResults()
         val target = email.trim()
         val backendId = if (target.contains('@')) {
             target
@@ -436,14 +459,20 @@ fun ForgotPasswordFlow(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Box(
-                modifier = Modifier.size(40.dp).clip(CircleShape).background(Color(0xFF1A1730))
+                modifier = Modifier.size(48.dp).clip(CircleShape)
+                    .background(Color(0xFF1A1730).copy(alpha = if (busy) 0.45f else 1f))
                     .border(1.dp, FpStroke, CircleShape)
                     .clickable(interactionSource = backButtonInteractionSource, indication = null) {
                         if (busy) return@clickable
                         if (step > 1) onStepChange(step - 1) else onBackToLogin()
+                    }
+                    .semantics {
+                        contentDescription = "رجوع"
+                        role = androidx.compose.ui.semantics.Role.Button
+                        if (busy) disabled()
                     },
                 contentAlignment = Alignment.Center
-            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(18.dp)) }
+            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = Color.White, modifier = Modifier.size(18.dp)) }
             Text("استعادة الحساب", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
             Box(
                 modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(FpPurple.copy(alpha = .18f))
@@ -471,7 +500,8 @@ fun ForgotPasswordFlow(
                     otpErrorTrigger = otpErrorTrigger,
                     resendSeconds = resendSeconds,
                     onConfirm = ::onConfirmCodeClicked,
-                    onResend = ::onResendClicked
+                    onResend = ::onResendClicked,
+                    onChangeIdentifier = { onStepChange(1) }
                 )
                 else -> FpStepNewPassword(
                     newPassword, { newPassword = it },
@@ -495,7 +525,18 @@ fun ForgotPasswordFlow(
 }
 @Composable private fun FpStepEmailPhone(identifier: String, onIdentifierChange: (String) -> Unit, isLoading: Boolean, onSend: () -> Unit) {
     FpStepShell(Icons.Default.Email, "نسيت كلمة السر؟", "أدخل بريدك الإلكتروني أو رقم هاتفك — سنرسل لك رمزاً مؤقتاً") {
-        FpOutlinedField(identifier, onIdentifierChange, "البريد الإلكتروني أو رقم الهاتف", { Icon(Icons.Default.Email, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) })
+        val isEmail = identifier.contains('@')
+        FpOutlinedField(
+            value = identifier,
+            onValueChange = onIdentifierChange,
+            placeholder = "البريد الإلكتروني أو رقم الهاتف",
+            leadingIcon = { Icon(Icons.Default.Email, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (isEmail) KeyboardType.Email else KeyboardType.Phone,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(onDone = { if (!isLoading) onSend() })
+        )
         Spacer(Modifier.height(6.dp)); PrimaryButton(text = "إرسال", isLoading = isLoading, modifier = Modifier.fillMaxWidth(), onClick = onSend)
     }
 }
@@ -507,7 +548,8 @@ fun ForgotPasswordFlow(
     otpErrorTrigger: Int,
     resendSeconds: Int,
     onConfirm: () -> Unit,
-    onResend: () -> Unit
+    onResend: () -> Unit,
+    onChangeIdentifier: () -> Unit = {}
 ) {
     val channel = if (identifier.contains('@')) "بريدك الإلكتروني" else "رقم هاتفك"
     FpStepShell(Icons.Default.Key, "أدخل رمز التحقق", "أرسلنا رمزاً من 6 أرقام إلى $channel") {
@@ -519,6 +561,13 @@ fun ForgotPasswordFlow(
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = "تغيير",
+                color = FpPurple,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(vertical = 8.dp).clickable { onChangeIdentifier() }
             )
         }
         OtpBoxes(
@@ -542,9 +591,43 @@ fun ForgotPasswordFlow(
     onSave: () -> Unit,
     awaitingAutoLogin: Boolean = false
 ) {
+    var showPassword by remember { mutableStateOf(false) }
+    var showConfirm by remember { mutableStateOf(false) }
     FpStepShell(Icons.Default.Lock, "كلمة مرور جديدة", "اختر كلمة مرور قوية لا تقل عن 8 أحرف — لن تدخل التطبيق بالكلمة القديمة") {
-        FpOutlinedField(password, onPassword, "كلمة المرور الجديدة", { Icon(Icons.Default.Lock, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) }, visualTransformation = PasswordVisualTransformation())
-        FpOutlinedField(confirm, onConfirm, "تأكيد كلمة المرور", { Icon(Icons.Default.Lock, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) }, visualTransformation = PasswordVisualTransformation())
+        FpOutlinedField(
+            value = password, onValueChange = onPassword, placeholder = "كلمة المرور الجديدة",
+            leadingIcon = { Icon(Icons.Default.Lock, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) },
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                        if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (showPassword) "إخفاء كلمة المرور" else "إظهار كلمة المرور",
+                        tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)
+                    )
+                }
+            },
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation()
+        )
+        if (password.isNotEmpty() && password.length < 8) {
+            Text("كلمة المرور يجب أن تحتوي على 8 أحرف على الأقل", color = Color(0xFFEF4444), fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
+        }
+        FpOutlinedField(
+            value = confirm, onValueChange = onConfirm, placeholder = "تأكيد كلمة المرور",
+            leadingIcon = { Icon(Icons.Default.Lock, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) },
+            trailingIcon = {
+                IconButton(onClick = { showConfirm = !showConfirm }) {
+                    Icon(
+                        if (showConfirm) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (showConfirm) "إخفاء كلمة المرور" else "إظهار كلمة المرور",
+                        tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)
+                    )
+                }
+            },
+            visualTransformation = if (showConfirm) VisualTransformation.None else PasswordVisualTransformation()
+        )
+        if (confirm.isNotEmpty() && confirm != password) {
+            Text("كلمتا المرور غير متطابقتين", color = Color(0xFFEF4444), fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
+        }
         Spacer(Modifier.height(6.dp)); PrimaryButton(text = if (awaitingAutoLogin) "جاري تسجيل الدخول..." else "استعادة", isLoading = isLoading, modifier = Modifier.fillMaxWidth(), onClick = onSave)
     }
 }
@@ -558,6 +641,6 @@ fun ForgotPasswordFlow(
         content()
     }
 }
-@Composable private fun FpOutlinedField(value: String, onValueChange: (String) -> Unit, placeholder: String, leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null, visualTransformation: VisualTransformation = VisualTransformation.None) {
-    OutlinedTextField(value, onValueChange, modifier = Modifier.fillMaxWidth().height(58.dp), placeholder = { Text(placeholder, color = Color.White.copy(.65f), fontSize = 14.sp) }, leadingIcon = leadingIcon, trailingIcon = trailingIcon, visualTransformation = visualTransformation, singleLine = true, shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = FpPurple.copy(.65f), unfocusedBorderColor = FpStroke, focusedContainerColor = FpFieldBg, unfocusedContainerColor = FpFieldBg, focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = FpPurple))
+@Composable private fun FpOutlinedField(value: String, onValueChange: (String) -> Unit, placeholder: String, leadingIcon: (@Composable () -> Unit)? = null, trailingIcon: (@Composable () -> Unit)? = null, visualTransformation: VisualTransformation = VisualTransformation.None, keyboardOptions: KeyboardOptions = KeyboardOptions.Default, keyboardActions: KeyboardActions = KeyboardActions.Default) {
+    OutlinedTextField(value, onValueChange, modifier = Modifier.fillMaxWidth().height(58.dp), placeholder = { Text(placeholder, color = Color.White.copy(.65f), fontSize = 14.sp) }, leadingIcon = leadingIcon, trailingIcon = trailingIcon, visualTransformation = visualTransformation, singleLine = true, keyboardOptions = keyboardOptions, keyboardActions = keyboardActions, shape = RoundedCornerShape(16.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = FpPurple.copy(.65f), unfocusedBorderColor = FpStroke, focusedContainerColor = FpFieldBg, unfocusedContainerColor = FpFieldBg, focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = FpPurple))
 }

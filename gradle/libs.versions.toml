@@ -7,11 +7,10 @@ googleDevtoolsKsp = "2.2.10-2.0.2"
 coreKtx = "1.15.0"
 activityCompose = "1.9.3"
 
-# 2025.05.01 (Compose 1.8.1) is REQUIRED by multiplatform-markdown-renderer
-# 0.34.0, which is built against Compose 1.8.0: with the old 2024.12.01 BOM
-# (foundation 1.7.6) the Markdown composable linked against a BasicText
-# overload that does not exist in foundation 1.7.6 -> NoSuchMethodError
-# crash whenever an AI-chat reply rendered (live-verified in logcat).
+# Compose BOM kept at 2025.05.01. (The markdown-renderer constraint that
+# originally pinned this BOM is gone — entries deleted, AiChatScreen strips
+# markers itself — so a BOM downgrade is now possible in principle, but
+# deferred: it needs a build-verified pass, not a blind edit.)
 composeBom = "2025.05.01"
 
 navigationCompose = "2.8.5"
@@ -54,14 +53,11 @@ roborazzi = "1.59.0"
 secrets = "2.0.1"
 
 securityCrypto = "1.1.0"
-timber = "5.0.1"
 mockito = "5.18.0"
 mockitoKotlin = "5.2.0"
 truth = "1.4.4"
 
-camerax = "1.6.2"
 media3 = "1.7.1"
-osmdroid = "6.1.20"
 playServicesLocation = "21.3.0"
 agora = "4.4.1"
 
@@ -70,12 +66,9 @@ zxing = "3.5.3"
 # against Maven Central: 2.14 exists, 2.14.0 does not. Latest 2.x is 2.14.
 leakcanary = "2.14"
 
-# Markdown renderer from Maven Central (immutable artifacts). Replaces the old
-# JitPack-only com.github.jeziellago:compose-markdown whose mutable tag was a
-# supply-chain risk. Core + Material3 theme modules; image loading stays out
-# (separate coil artifact, not needed for AI chat text).
-markdownRenderer = "0.34.0"
-profileinstaller = "1.4.1"
+# Markdown renderer and profileinstaller entries deleted: zero code
+# references (AiChatScreen strips markers itself; baseline-profile
+# installer was unused).
 
 [libraries]
 
@@ -133,12 +126,7 @@ googleid = { group = "com.google.android.libraries.identity.googleid", name = "g
 kotlinx-coroutines-play-services = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-play-services", version.ref = "coroutinesPlayServices" }
 agora-rtc = { group = "io.agora.rtc", name = "full-sdk", version.ref = "agora" }
 
-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
-osmdroid = { group = "org.osmdroid", name = "osmdroid-android", version.ref = "osmdroid" }
 play-services-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "playServicesLocation" }
 
 hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
@@ -147,10 +135,6 @@ hilt-android-compiler = { group = "com.google.dagger", name = "hilt-android-comp
 androidx-hilt-navigation-compose = { group = "androidx.hilt", name = "hilt-navigation-compose", version.ref = "hiltNavigationCompose" }
 androidx-hilt-work = { group = "androidx.hilt", name = "hilt-work", version.ref = "hiltExt" }
 androidx-hilt-compiler = { group = "androidx.hilt", name = "hilt-compiler", version.ref = "hiltExt" }
-
-# Maven Central, see the markdownRenderer version note above.
-markdown-renderer = { group = "com.mikepenz", name = "multiplatform-markdown-renderer", version.ref = "markdownRenderer" }
-markdown-renderer-m3 = { group = "com.mikepenz", name = "multiplatform-markdown-renderer-m3", version.ref = "markdownRenderer" }
 
 androidx-paging-runtime = { group = "androidx.paging", name = "paging-runtime", version.ref = "paging" }
 androidx-paging-compose = { group = "androidx.paging", name = "paging-compose", version.ref = "paging" }
@@ -180,10 +164,7 @@ androidx-material = { group = "com.google.android.material", name = "material", 
 
 androidx-core = { group = "androidx.test", name = "core", version = "1.6.1" }
 
-timber = { group = "com.jakewharton.timber", name = "timber", version.ref = "timber" }
-
 leakcanary = { group = "com.squareup.leakcanary", name = "leakcanary-android", version.ref = "leakcanary" }
-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
 
 mockito-core = { group = "org.mockito", name = "mockito-core", version.ref = "mockito" }
 mockito-kotlin = { group = "org.mockito.kotlin", name = "mockito-kotlin", version.ref = "mockitoKotlin" }

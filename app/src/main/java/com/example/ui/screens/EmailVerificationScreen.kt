@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -12,6 +12,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -45,21 +46,30 @@ fun EmailVerificationScreen(
 ) {
     var enteredCode by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    // Absolute resend deadline (epoch ms), saveable: rotation/process death
+    // previously reset the 60s lockout, enabling resend spam, and a failed
+    // resend started the lockout before the server confirmed anything.
+    var resendAvailableAt by rememberSaveable(email) {
+        mutableLongStateOf(System.currentTimeMillis() + 60_000L)
+    }
     var resendTimer by remember { mutableIntStateOf(60) }
-    var canResend by remember { mutableStateOf(false) }
+    var attempts by remember { mutableIntStateOf(0) }
+    val canResend = resendTimer <= 0
     var verifying by remember { mutableStateOf(false) }
     var otpErrorTrigger by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val backInteractionSource = remember { MutableInteractionSource() }
     val resendInteractionSource = remember { MutableInteractionSource() }
     val backToLoginInteractionSource = remember { MutableInteractionSource() }
-    LaunchedEffect(resendTimer, canResend) {
-        if (!canResend && resendTimer > 0) {
-            while (resendTimer > 0) {
-                delay(1000)
-                resendTimer--
+    LaunchedEffect(resendAvailableAt) {
+        while (true) {
+            val remainingMs = resendAvailableAt - System.currentTimeMillis()
+            if (remainingMs <= 0) {
+                resendTimer = 0
+                break
             }
-            canResend = true
+            resendTimer = ((remainingMs + 999) / 1000).toInt()
+            delay(250)
         }
     }
     Box(
@@ -74,7 +84,7 @@ fun EmailVerificationScreen(
         Box(
             modifier = Modifier
                 .size(360.dp)
-                // Static ambient glow (no blur render layer â€” expensive).
+                // Static ambient glow (no blur render layer — expensive).
                 .offset(x = (-35).dp, y = 80.dp)
                 .background(
                     Brush.radialGradient(listOf(Color(0xFF7C3AED).copy(alpha = 0.22f), Color.Transparent)),
@@ -156,11 +166,15 @@ fun EmailVerificationScreen(
                 enabled = !verifying,
                 errorTrigger = otpErrorTrigger
             )
+            val emailVerificationContext = androidx.compose.ui.platform.LocalContext.current
             LaunchedEffect(enteredCode) {
                 if (enteredCode.length == 6 && !verifying) {
                     verifying = true
                     val ok = try {
                         viewModel.verifyEmail(email, enteredCode)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        verifying = false
+                        throw e
                     } catch (_: Exception) {
                         false
                     }
@@ -169,9 +183,28 @@ fun EmailVerificationScreen(
                         onVerificationSuccess()
                     } else {
                         otpErrorTrigger++
-                        error = Localization.getString("verification_failed", lang)
+                        attempts++
+                        // The VM collapses wrong-code and network failures
+                        // into `false`; distinguish offline explicitly so
+                        // the user isn't told their code is wrong when the
+                        // request never reached the server.
+                        error = if (!com.example.core.util.ConnectivityUtil.isOnline(emailVerificationContext)) {
+                            Localization.getString("error_network", lang)
+                                .takeIf { it != "error_network" }
+                                ?: "لا يوجد اتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً."
+                        } else {
+                            Localization.getString("verification_failed", lang)
+                        }
                     }
                 }
+            }
+            if (attempts > 0 && error != null) {
+                Text(
+                    text = "محاولات خاطئة: $attempts — تأكد من الرمز المُرسل لبريدك، أو اطلب رمزاً جديداً",
+                    color = Color(0xFF8E8EA8),
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
             }
             Spacer(modifier = Modifier.height(8.dp))
             AnimatedVisibility(visible = error != null) {
@@ -195,15 +228,25 @@ fun EmailVerificationScreen(
                     fontWeight = if (canResend) FontWeight.Bold else FontWeight.Normal,
                     modifier = if (canResend) Modifier.clickable(
                     ) {
-                        canResend = false
-                        resendTimer = 60
+                        // Lockout starts only after the server confirms the
+                        // resend; a failed send leaves the action available.
                         scope.launch {
-                            val ok = viewModel.resendCode(email)
-                            error = if (!ok) {
-                                Localization.getString("resend_failed", lang)
+                            val ok = try {
+                                viewModel.resendCode(email)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                false
+                            }
+                            if (ok) {
+                                attempts = 0
+                                error = null
+                                resendAvailableAt = System.currentTimeMillis() + 60_000L
+                            } else {
+                                error = Localization.getString("resend_failed", lang)
                                     .takeIf { it != "resend_failed" }
-                                    ?: "ØªØ¹Ø°Ø± Ø¥Ø±Ø³Ø§Ù„ Ø§Ù„Ø±Ù…Ø²ØŒ Ø­Ø§ÙˆÙ„ Ù…Ø¬Ø¯Ø¯Ø§Ù‹"
-                            } else null
+                                    ?: "تعذر إرسال الرمز، حاول مجدداً"
+                            }
                         }
                     } else Modifier
                 )
@@ -213,7 +256,8 @@ fun EmailVerificationScreen(
                 text = Localization.getString("back_to_login", lang),
                 color = Color(0xFF8E8EA8),
                 fontSize = 13.sp,
-                modifier = Modifier.clickable(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp).clickable(
+                    interactionSource = backToLoginInteractionSource, indication = null
                 ) { onBack() }
             )
         }

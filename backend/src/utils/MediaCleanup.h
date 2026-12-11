@@ -79,9 +79,10 @@ public:
             exec->execSqlSync(sql, args...);
         } catch (const std::exception& e) {
             LOG_WARN << "media_assets bookkeeping skipped: " << e.what();
-            if (savepoint) {
-                try { exec->execSqlSync("ROLLBACK TO SAVEPOINT media_assets_optional"); } catch (...) {}
-            }
+            // Always attempt the rollback: when SAVEPOINT creation itself
+            // failed the flag is false, but a rollback attempt is harmless
+            // (guarded) and is the only recovery if the savepoint exists.
+            try { exec->execSqlSync("ROLLBACK TO SAVEPOINT media_assets_optional"); } catch (...) {}
             return false;
         }
         if (savepoint) {
@@ -101,9 +102,7 @@ public:
             out = exec->execSqlSync(sql, args...);
         } catch (const std::exception& e) {
             LOG_WARN << "media_assets bookkeeping skipped: " << e.what();
-            if (savepoint) {
-                try { exec->execSqlSync("ROLLBACK TO SAVEPOINT media_assets_optional"); } catch (...) {}
-            }
+            try { exec->execSqlSync("ROLLBACK TO SAVEPOINT media_assets_optional"); } catch (...) {}
             return false;
         }
         if (savepoint) {
@@ -148,12 +147,13 @@ public:
         std::string batch;
         batch.reserve(urls.size() * 160 + 2);
         batch.push_back('[');
+        // appendEscaped() already surrounds the value with quotes; adding
+        // our own produced ""local"" and poisoned every bookkeeping batch
+        // (invalid jsonb -> aborted transaction -> lost product/reel).
         const auto quoted = [](const std::string& s) {
             std::string o;
             o.reserve(s.size() + 2);
-            o.push_back('"');
             ::utils::detail::appendEscaped(o, s.data(), s.size());
-            o.push_back('"');
             return o;
         };
         bool first = true;
@@ -168,7 +168,9 @@ public:
                 localHit ? StorageKind::Local : StorageKind::Object);
             const std::string key = storage + "\x1f" + local + "\x1f" + "" + "\x1f" + objectKey;
             if (!seenKeys.insert(key).second) continue;  // already in this batch
-            const long long size = fileSizeOf(url);
+            // M-11: object-store URLs never stat (size stays 0 = unknown,
+            // COALESCE in SQL keeps any existing size); only local files stat.
+            const long long size = localHit ? fileSizeOf(url) : 0;
             const std::string mime = mimeForExtension(extensionOf(url));
             if (!first) batch.push_back(',');
             first = false;
@@ -195,42 +197,52 @@ public:
         // The two bookkeeping statements below are optional: the media
         // itself is already stored and the product row is already written.
         //
-        // They run through runOptional(), which wraps them in a SAVEPOINT.
-        // A failed statement aborts the whole transaction in PostgreSQL, so
-        // swallowing the error left the transaction unusable: the COMMIT
-        // silently rolled the product back and the API still answered
-        // "created", so the product existed nowhere.
+        // They run under ONE savepoint (M-11; was one per statement via
+        // runOptional): both-or-nothing bookkeeping. A failed statement
+        // aborts the whole transaction in PostgreSQL, so swallowing the
+        // error left the transaction unusable: the COMMIT silently rolled
+        // the product back and the API still answered "created".
         //
         // 1) Bind an unreferenced upload (including a brand-new upload whose
         //    deleted_at is NULL) to the product/reel that now owns its URL.
-        runOptional(exec,
-            "UPDATE media_assets m SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
-            "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(v.byte_size,0), m.byte_size), mime_type=v.mime_type, "
-            "public_url=v.public_url "
-            "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
-            "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
-            "WHERE m.storage_kind=v.storage_kind AND m.local_path=v.local_path "
-            "AND m.remote_public_id=v.remote_public_id AND m.object_key=v.object_key "
-            "AND m.owner_id=$4 AND m.ref_table='' AND m.ref_id=''",
-            refTable, refId, kindName, ownerId, batch);
         // 2) Register the assets that are still unknown.
-        // Never adopt bytes that another caller owns: an attacker who references
-        // a victim's unclaimed upload must not end up with a row pointing at
-        // those bytes (which would let them trigger the purge later).
-        runOptional(exec,
-            "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
-            "SELECT v.storage_kind, v.local_path, v.remote_public_id, v.object_key, v.public_url, $1, $2, $3, $4, v.byte_size, v.mime_type "
-            "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
-            "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
-            "WHERE NOT EXISTS ("
-            "  SELECT 1 FROM media_assets e "
-            "  WHERE e.storage_kind = v.storage_kind AND e.local_path = v.local_path "
-            "    AND e.remote_public_id = v.remote_public_id AND e.object_key = v.object_key "
-            "    AND e.owner_id IS NOT NULL AND e.owner_id <> $1) "
-            "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
-            "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(EXCLUDED.byte_size,0), media_assets.byte_size), "
-            "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
-            ownerId, kindName, refTable, refId, batch);
+        //    Never adopt bytes that another caller owns: an attacker who
+        //    references a victim's unclaimed upload must not end up with a
+        //    row pointing at those bytes (which would let them trigger the
+        //    purge later).
+        bool sp = false;
+        try { exec->execSqlSync("SAVEPOINT media_attach"); sp = true; } catch (...) {}
+        try {
+            exec->execSqlSync(
+                "UPDATE media_assets m SET ref_table=$1, ref_id=$2, kind=$3, owner_id=$4, "
+                "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(v.byte_size,0), m.byte_size), mime_type=v.mime_type, "
+                "public_url=v.public_url "
+                "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
+                "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
+                "WHERE m.storage_kind=v.storage_kind AND m.local_path=v.local_path "
+                "AND m.remote_public_id=v.remote_public_id AND m.object_key=v.object_key "
+                "AND m.owner_id=$4 AND m.ref_table='' AND m.ref_id=''",
+                refTable, refId, kindName, ownerId, batch);
+            exec->execSqlSync(
+                "INSERT INTO media_assets (storage_kind,local_path,remote_public_id,object_key,public_url,owner_id,kind,ref_table,ref_id,byte_size,mime_type) "
+                "SELECT v.storage_kind, v.local_path, v.remote_public_id, v.object_key, v.public_url, $1, $2, $3, $4, v.byte_size, v.mime_type "
+                "FROM jsonb_to_recordset($5::jsonb) AS v(storage_kind text, local_path text, "
+                "remote_public_id text, object_key text, public_url text, byte_size bigint, mime_type text) "
+                "WHERE NOT EXISTS ("
+                "  SELECT 1 FROM media_assets e "
+                "  WHERE e.storage_kind = v.storage_kind AND e.local_path = v.local_path "
+                "    AND e.remote_public_id = v.remote_public_id AND e.object_key = v.object_key "
+                "    AND e.owner_id IS NOT NULL AND e.owner_id <> $1) "
+                "ON CONFLICT (storage_kind,local_path,remote_public_id,ref_table,ref_id,object_key) DO UPDATE SET "
+                "deleted_at=NULL, purged_at=NULL, byte_size=COALESCE(NULLIF(EXCLUDED.byte_size,0), media_assets.byte_size), "
+                "mime_type=EXCLUDED.mime_type, owner_id=EXCLUDED.owner_id, public_url=EXCLUDED.public_url",
+                ownerId, kindName, refTable, refId, batch);
+            if (sp) { try { exec->execSqlSync("RELEASE SAVEPOINT media_attach"); } catch (...) {} }
+        } catch (const std::exception& e) {
+            LOG_WARN << "media_assets attach skipped: " << e.what();
+            try { exec->execSqlSync("ROLLBACK TO SAVEPOINT media_attach"); } catch (...) {}
+            try { exec->execSqlSync("RELEASE SAVEPOINT media_attach"); } catch (...) {}
+        }
     }
     static void markDeletedByRef(const drogon::orm::DbClientPtr& db,
                                  const std::string& refTable,

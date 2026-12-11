@@ -1,4 +1,6 @@
 package com.example.data.ai.repository
+import com.example.core.domain.AppError
+import com.example.core.domain.Result
 import com.example.data.ai.dto.DashboardOverviewDto
 import com.example.data.ai.remote.AiApiService
 import com.example.domain.model.ai.DashboardGrowth
@@ -14,18 +16,23 @@ class DashboardAnalyticsRepositoryImpl @Inject constructor(
     private val aiApiService: AiApiService
 ) : IDashboardAnalyticsRepository {
     override suspend fun getOverview(period: String): Result<DashboardOverview> {
+        // Converted to core Result to match IDashboardAnalyticsRepository
+        // (F). HTTP code preserved via AppError.Network.ServerError (the
+        // same mapping RepositoryImpls uses); empty 200 body is Unknown.
         return try {
             val response = aiApiService.getDashboardOverview(period)
             val body = response.body()
             if (response.isSuccessful && body != null) {
-                Result.success(body.toDomain())
+                Result.Success(body.toDomain())
+            } else if (!response.isSuccessful) {
+                Result.Error(AppError.Network.ServerError(response.code(), response.message()))
             } else {
-                Result.failure(IllegalStateException("analytics_failed"))
+                Result.Error(AppError.Unknown(IllegalStateException("analytics_empty_body")))
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.Error(AppError.Unknown(e))
         }
     }
     private fun DashboardOverviewDto.toDomain() = DashboardOverview(

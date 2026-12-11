@@ -6,10 +6,14 @@ import android.location.Location
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 object GeoUtils {
@@ -42,9 +46,13 @@ object GeoUtils {
         val maxDistance = 0.30
         return commercialZones
             .map { zone ->
-                val dist = Math.sqrt(
-                    (zone.lat - lat) * (zone.lat - lat) + (zone.lng - lng) * (zone.lng - lng)
-                )
+                // F-56: scale longitude degrees by cos(latitude) — a degree
+                // of lng is far shorter than a degree of lat at Moroccan
+                // latitudes' northern edge and the raw Euclidean distance
+                // systematically skewed zone matching east/west.
+                val dLat = zone.lat - lat
+                val dLng = (zone.lng - lng) * kotlin.math.cos(Math.toRadians((zone.lat + lat) / 2.0))
+                val dist = Math.sqrt(dLat * dLat + dLng * dLng)
                 zone to dist
             }
             .filter { it.second <= maxDistance }
@@ -61,15 +69,23 @@ object GeoUtils {
     // coordinates across screens; uncached, each was a Nominatim HTTP call
     // (also their 1 req/s usage policy). Nulls are cached too (sentinel
     // key presence distinguishes "looked up, failed" from "not looked up").
-    private val geocodeCache = java.util.concurrent.ConcurrentHashMap<String, String?>()
+    // F-56: entries expire after CACHE_TTL_MS instead of flush-all at 256,
+    // which caused a thundering herd of repeat lookups after every clear.
+    private data class GeocodeCacheEntry(val value: String?, val createdAtMs: Long)
+    private val geocodeCache = java.util.concurrent.ConcurrentHashMap<String, GeocodeCacheEntry>()
+    private const val GEOCACHE_TTL_MS = 24L * 60L * 60L * 1000L
     private fun geocodeKey(lat: Double, lng: Double): String =
         "${kotlin.math.round(lat * 1000.0).toLong()}:${kotlin.math.round(lng * 1000.0).toLong()}"
     suspend fun reverseGeocode(lat: Double, lng: Double): String? {
         val key = geocodeKey(lat, lng)
-        if (geocodeCache.containsKey(key)) return geocodeCache[key]
+        val now = System.currentTimeMillis()
+        geocodeCache[key]?.let { entry ->
+            if (now - entry.createdAtMs < GEOCACHE_TTL_MS) return entry.value
+        }
         val result = reverseGeocodeUncached(lat, lng)
-        if (geocodeCache.size > 256) geocodeCache.clear()
-        geocodeCache[key] = result
+        geocodeCache.entries.removeIf { now - it.value.createdAtMs >= GEOCACHE_TTL_MS }
+        if (geocodeCache.size > 512) geocodeCache.clear()
+        geocodeCache[key] = GeocodeCacheEntry(result, now)
         return result
     }
     private suspend fun reverseGeocodeUncached(lat: Double, lng: Double): String? = suspendCancellableCoroutine { cont ->
@@ -78,7 +94,9 @@ object GeoUtils {
         }
         try {
             val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$lat&lon=$lng&accept-language=ar,fr&zoom=18"
-            val request = Request.Builder().url(url).header("User-Agent", "GhassanStoreApp/1.0").build()
+            // F-56: identifiable UA with contact (Nominatim usage policy
+            // requires a valid identifier, not a bare app/version string).
+            val request = Request.Builder().url(url).header("User-Agent", "GhassanStoreApp/1.0 (support@ghassanstore.ma)").build()
             val call = httpClient.newCall(request)
             // Cancellation wiring: abandoning the coroutine cancels the HTTP
             // call instead of letting it run (and resume into a dead
@@ -132,23 +150,55 @@ object GeoUtils {
     }
     suspend fun getCurrentLocation(context: Context): Location? {
         if (!hasLocationPermission(context)) return null
-        return suspendCancellableCoroutine { cont ->
-            fun resumeUnlessCancelled(value: Location?) {
-                if (cont.isActive) cont.resume(value)
-            }
-            try {
-                val client: FusedLocationProviderClient =
-                    LocationServices.getFusedLocationProviderClient(context)
-                client.lastLocation
-                    .addOnSuccessListener { location: Location? -> resumeUnlessCancelled(location) }
-                    .addOnFailureListener { resumeUnlessCancelled(null) }
-            } catch (_: SecurityException) {
-                resumeUnlessCancelled(null)
+        // F-56: lastLocation alone is null/stale on fresh devices and cold
+        // starts. Fall back to a fresh balanced-power fix, bounded by a
+        // timeout so callers never hang on a silent provider.
+        return withTimeoutOrNull(4_000L) {
+            val client: FusedLocationProviderClient =
+                LocationServices.getFusedLocationProviderClient(context)
+            val last: Location? = try {
+                suspendCancellableCoroutine { cont ->
+                    fun resumeUnlessCancelled(value: Location?) {
+                        if (cont.isActive) cont.resume(value)
+                    }
+                    try {
+                        client.lastLocation
+                            .addOnSuccessListener { location: Location? -> resumeUnlessCancelled(location) }
+                            .addOnFailureListener { resumeUnlessCancelled(null) }
+                    } catch (_: Exception) {
+                        resumeUnlessCancelled(null)
+                    }
+                }
             } catch (_: Exception) {
-                resumeUnlessCancelled(null)
+                null
+            }
+            if (last != null) return@withTimeoutOrNull last
+            val tokenSource = CancellationTokenSource()
+            try {
+                suspendCancellableCoroutine { cont ->
+                    fun resumeUnlessCancelled(value: Location?) {
+                        if (cont.isActive) cont.resume(value)
+                    }
+                    cont.invokeOnCancellation {
+                        try { tokenSource.cancel() } catch (_: Exception) {}
+                    }
+                    try {
+                        client.getCurrentLocation(
+                            Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                            tokenSource.token
+                        )
+                            .addOnSuccessListener { location: Location? -> resumeUnlessCancelled(location) }
+                            .addOnFailureListener { resumeUnlessCancelled(null) }
+                    } catch (_: Exception) {
+                        resumeUnlessCancelled(null)
+                    }
+                }
+            } catch (_: Exception) {
+                null
             }
         }
     }
     fun formatCoordinates(lat: Double, lng: Double): String =
-        String.format("%.5f, %.5f", lat, lng)
+        // F-56: fixed locale so digits/separators are stable in share text.
+        String.format(Locale.US, "%.5f, %.5f", lat, lng)
 }

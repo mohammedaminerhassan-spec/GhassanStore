@@ -10,7 +10,7 @@ import com.example.core.security.StorageKeys
 import com.example.data.repository.LoginResult
 import com.example.data.repository.ShopRepository
 import com.example.data.repository.SignupResult
-import com.example.domain.repository.AuthRepositoryInterface
+import com.example.data.ai.remote.AuthApiService
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +24,11 @@ import com.example.ui.state.userErrorString
 @HiltViewModel
 class AuthViewModel @Inject constructor(
     application: Application,
-    private val authRepository: AuthRepositoryInterface,
+    // AuthRepositoryInterface deleted by F: auth ops go through the concrete
+    // ShopRepository delegations (AuthStore), except reset-password submit,
+    // which only AuthApiService exposes (no store delegation exists) — that
+    // one call uses the API directly below.
+    private val authApiService: AuthApiService,
     private val shopRepository: ShopRepository,
     private val secureStorage: SecureStorage
 ) : AndroidViewModel(application) {
@@ -43,9 +47,11 @@ class AuthViewModel @Inject constructor(
         secureStorage.getBoolean(StorageKeys.IS_DARK_THEME, systemPrefersDark())
     )
     private fun systemPrefersDark(): Boolean = try {
-        val res = android.content.res.Resources.getSystem()
-        val id = res.getIdentifier("config_darkMode", "integer", "android")
-        id > 0 && res.getInteger(id) == 1
+        // App-context configuration (Resources.getSystem() is the *system*
+        // context and can disagree with the app's night mode).
+        val mode = getApplication<Application>().resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        mode == android.content.res.Configuration.UI_MODE_NIGHT_YES
     } catch (_: Exception) {
         false
     }
@@ -59,13 +65,25 @@ class AuthViewModel @Inject constructor(
     val currentUser = shopRepository.currentUser
     val sessionResolved = shopRepository.sessionResolved
     init {
+        // Premium follows the session continuously (was: one-shot read at
+        // init, so a user restored after VM creation never got premium).
         viewModelScope.launch {
-            val user = shopRepository.currentUser.value
-            if (user != null) {
-                val premiumStatus = shopRepository.checkPremiumStatus(user.id)
-                _isPremium.value = premiumStatus
+            shopRepository.currentUser.collect { user ->
+                _isPremium.value = if (user == null) false else try {
+                    shopRepository.checkPremiumStatus(user.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
             }
         }
+    }
+    /** Shared success side-effects for every sign-in/signup flow. */
+    private fun onAuthSuccess() {
+        com.example.data.calls.CallSignaling.start()
+        registerPushTokenForCurrentUser()
+        refreshPremiumStatus()
     }
     fun toggleDarkTheme(isDark: Boolean) {
         _isDarkTheme.value = isDark
@@ -75,12 +93,7 @@ class AuthViewModel @Inject constructor(
         _appLanguage.value = language
         secureStorage.putString(StorageKeys.LANG_CODE, language.code)
     }
-    @Deprecated("Premium activation is server-authoritative; use the payment repository and refresh status.")
-    fun activatePremium(@Suppress("UNUSED_PARAMETER") planId: String) {
-        viewModelScope.launch {
-            _isPremium.value = shopRepository.checkPremiumStatus(currentUser.value?.id.orEmpty())
-        }
-    }
+    // activatePremium deleted: grep-zero callers (deprecated no-op wrapper).
     fun refreshPremiumStatus() {
         val userId = currentUser.value?.id ?: return
         viewModelScope.launch {
@@ -97,7 +110,7 @@ class AuthViewModel @Inject constructor(
         _error.value = null
         viewModelScope.launch {
             try {
-                val result = authRepository.performEmailPasswordLogin(email, password)
+                val result = shopRepository.performEmailPasswordLogin(email, password)
                 _loginResult.value = result
                 if (result != LoginResult.SUCCESS) {
                     val lang = _appLanguage.value
@@ -113,9 +126,7 @@ class AuthViewModel @Inject constructor(
                         else -> Localization.getString("error_network", lang)
                     }
                 } else {
-                    com.example.data.calls.CallSignaling.start()
-                    registerPushTokenForCurrentUser()
-                    refreshPremiumStatus()
+                    onAuthSuccess()
                 }
             } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 _error.value = Localization.getString("error_network", _appLanguage.value)
@@ -155,9 +166,7 @@ class AuthViewModel @Inject constructor(
                 val ok = shopRepository.performGoogleLogin(idToken, email, name, avatarUrl)
                 if (ok) {
                     _loginResult.value = LoginResult.SUCCESS
-                    com.example.data.calls.CallSignaling.start()
-                    registerPushTokenForCurrentUser()
-                    refreshPremiumStatus()
+                    onAuthSuccess()
                 } else {
                     // A failed attempt must not leave a previous SUCCESS in the
                     // result flow: the login screen navigates on every SUCCESS
@@ -182,9 +191,7 @@ class AuthViewModel @Inject constructor(
                 val ok = shopRepository.performFacebookLogin(firebaseIdToken)
                 if (ok) {
                     _loginResult.value = LoginResult.SUCCESS
-                    com.example.data.calls.CallSignaling.start()
-                    registerPushTokenForCurrentUser()
-                    refreshPremiumStatus()
+                    onAuthSuccess()
                 } else {
                     _loginResult.value = null
                     _error.value = Localization.getString("error_login", _appLanguage.value)
@@ -203,7 +210,7 @@ class AuthViewModel @Inject constructor(
         _error.value = null
         viewModelScope.launch {
             try {
-                val result = authRepository.performEmailPasswordSignup(email, name, phone, password)
+                val result = shopRepository.performEmailPasswordSignup(email, name, phone, password)
                 _signupResult.value = result
                 if (result != SignupResult.SUCCESS) {
                     val lang = _appLanguage.value
@@ -216,9 +223,7 @@ class AuthViewModel @Inject constructor(
                         else -> Localization.getString("error_network", lang)
                     }
                 } else {
-                    com.example.data.calls.CallSignaling.start()
-                    registerPushTokenForCurrentUser()
-                    refreshPremiumStatus()
+                    onAuthSuccess()
                 }
             } catch (e: CancellationException) { throw e } catch (_: Exception) {
                 _error.value = Localization.getString("error_network", _appLanguage.value)
@@ -227,12 +232,8 @@ class AuthViewModel @Inject constructor(
             }
         }
     }
-    fun isValidEmail(email: String): Boolean = authRepository.isValidEmail(email)
-    fun checkEmailExists(email: String) {
-        viewModelScope.launch {
-            _otpSent.value = if (authRepository.checkEmailExists(email)) email else null
-        }
-    }
+    // isValidEmail/checkEmailExists VM wrappers deleted: grep-zero callers
+    // (the repository methods remain for domain-layer users).
     private val _passwordResetResult = MutableStateFlow<Boolean?>(null)
     val passwordResetResult: StateFlow<Boolean?> = _passwordResetResult.asStateFlow()
     private val _passwordResetVerified = MutableStateFlow<Boolean?>(null)
@@ -244,7 +245,7 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             _isLoading.value = true
             try {
-                val sent = authRepository.requestPasswordReset(email)
+                val sent = shopRepository.requestPasswordResetByEmail(email)
                 _otpSent.value = if (sent) email else null
                 _passwordResetResult.value = sent
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -264,7 +265,7 @@ class AuthViewModel @Inject constructor(
         _passwordResetVerified.value = null
         _isLoading.value = true
         try {
-            val valid = authRepository.verifyPasswordReset(email, code)
+            val valid = shopRepository.verifyPasswordResetCode(email, code)
             if (valid) _verificationCode = code
             _passwordResetVerified.value = valid
             return valid
@@ -281,7 +282,9 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             _isLoading.value = true
             try {
-                val success = authRepository.updatePassword(email, _verificationCode, newPassword)
+                val success = authApiService.resetPassword(
+                    com.example.data.ai.remote.ResetPasswordRequestDto(email, _verificationCode, newPassword)
+                ).isSuccessful
                 if (success) _verificationCode = ""
                 _passwordUpdateResult.value = success
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -296,13 +299,14 @@ class AuthViewModel @Inject constructor(
         _loginResult.value = null
         _signupResult.value = null
         _error.value = null
+        _verificationCode = ""
         _otpSent.value = null
         _passwordResetResult.value = null
         _passwordResetVerified.value = null
         _passwordUpdateResult.value = null
         _isPremium.value = false
         com.example.data.calls.CallSignaling.stop()
-        authRepository.logout()
+        shopRepository.logout()
     }
     private val _accountDeleted = MutableStateFlow<Boolean?>(null)
     val accountDeleted: StateFlow<Boolean?> = _accountDeleted.asStateFlow()

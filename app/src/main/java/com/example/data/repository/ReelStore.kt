@@ -14,6 +14,7 @@ import com.example.data.sync.SyncManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 /**
  * Number of reels fetched per request. The reels feed is a vertical pager:
  * one reel at a time is played, so a small page is enough and the next page
@@ -31,6 +32,8 @@ class ReelStore(
 ) {
     // Single-flight guard for loadMoreReels (see ProductStore, H1).
     private val loadMoreInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    // G-15: shared-cursor mutex across sync + loadMore.
+    private val feedMutex = kotlinx.coroutines.sync.Mutex()
     suspend fun resumePendingUploadsForMerchant(merchantId: String) {
         if (merchantId.isBlank()) return
         val currentOwner = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
@@ -58,10 +61,12 @@ class ReelStore(
     suspend fun getReelById(id: String): ReelEntity? = shopDao.getReelById(id)
     suspend fun insertReel(reel: ReelEntity) {
         val user = session.currentUserValue()
+        // M-08: count only a genuinely new reel owned by the current user.
+        val isNew = shopDao.getReelById(reel.id) == null
         shopDao.insertReel(reel)
-        if (user != null) {
+        if (user != null && isNew && reel.merchantId == user.id) {
+            runCatching { shopDao.incrementMerchantReels(user.id) }
             val updatedUser = user.copy(reelsCount = user.reelsCount + 1)
-            shopDao.insertMerchant(updatedUser)
             session.setCurrentUser(updatedUser)
         }
         val isRemote = reel.videoUri.startsWith("http://") || reel.videoUri.startsWith("https://")
@@ -105,8 +110,11 @@ class ReelStore(
     }
     fun getReelsByMerchant(merchantId: String): Flow<List<ReelEntity>> =
         shopDao.getReelsByMerchant(merchantId)
-    suspend fun addReelDirectly(productId: String, videoUri: String, description: String) {
-        val user = session.currentUserValue() ?: return
+    suspend fun addReelDirectly(productId: String, videoUri: String, description: String): Boolean {
+        val user = session.currentUserValue() ?: return false
+        // M-08: a "direct" (local-file) upload needs a local source; remote
+        // URLs belong to the server-reel path, blank sources are nonsense.
+        if (videoUri.isBlank() || videoUri.startsWith("http://") || videoUri.startsWith("https://")) return false
         val reelId = java.util.UUID.randomUUID().toString()
         val reel = ReelEntity(
             id = reelId,
@@ -134,21 +142,35 @@ class ReelStore(
             )
         )
         SyncManager(context).enqueueReelUpload(reelId)
+        runCatching { shopDao.incrementMerchantReels(user.id) }
         val updatedUser = user.copy(reelsCount = user.reelsCount + 1)
-        shopDao.insertMerchant(updatedUser)
         session.setCurrentUser(updatedUser)
+        return true
     }
     suspend fun retryReelUpload(reelId: String) {
         shopDao.resetReelOutboxToPending(reelId)
         SyncManager(context).enqueueReelUpload(reelId, replace = true)
     }
     suspend fun softDeleteReel(reelId: String): Boolean {
-        val deletedOnServer = try {
-            aiApiService.deleteReelOnServer(reelId).isSuccessful
-        } catch (_: Exception) { false }
-        if (!deletedOnServer) return false
-        shopDao.softDeleteReel(reelId)
-        return true
+        // G-29: a never-uploaded local reel is deleted locally (cancel +
+        // cascade) — asking the server would 404 and the pending upload
+        // would resurrect a reel the user just deleted.
+        val outbox = try { shopDao.getReelOutboxById(reelId) } catch (_: Exception) { null }
+        if (outbox != null) {
+            SyncManager(context).cancelReelUpload(reelId)
+            shopDao.deleteReelCascade(reelId)
+            return true
+        }
+        val deleteResponse = try {
+            aiApiService.deleteReelOnServer(reelId)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { null }
+        if (deleteResponse?.isSuccessful == true || deleteResponse?.code() == 404) {
+            SyncManager(context).cancelReelUpload(reelId)
+            shopDao.deleteReelCascade(reelId)
+            return true
+        }
+        return false
     }
     suspend fun updateReelDescription(reelId: String, newDescription: String): Boolean =
         withContext(Dispatchers.IO) {
@@ -164,12 +186,13 @@ class ReelStore(
                 return@withContext false
             }
             if (!response.isSuccessful) return@withContext false
-            // The backend re-runs moderation and may hide a reel while the edit
-            // is pending review. Keep the local cache aligned with that decision.
-            val body = response.body() ?: return@withContext false
+            // M-09: a 2xx means the server accepted the edit even when the
+            // response body is empty — apply locally, adopting visibility
+            // only when the body carries it (backend re-runs moderation).
+            val body = response.body()
             shopDao.insertReel(existing.copy(
                 description = newDescription,
-                isVisible = body.isVisible ?: existing.isVisible
+                isVisible = body?.isVisible ?: existing.isVisible
             ))
             true
         }
@@ -202,6 +225,11 @@ class ReelStore(
     suspend fun syncReelsFromServer(
         maxPages: Int = 1,
         preserveCursor: Boolean = false
+    ): Boolean = feedMutex.withLock { syncReelsLocked(maxPages, preserveCursor) }
+
+    private suspend fun syncReelsLocked(
+        maxPages: Int = 1,
+        preserveCursor: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             // Do not rewind the reel pager during periodic background refreshes.
@@ -213,6 +241,7 @@ class ReelStore(
             // server returned + oldest fetched dateAdded bound.
             val fetchedIds = mutableListOf<String>()
             var minFetchedDateAdded = Long.MAX_VALUE
+            var maxFetchedDateAdded = 0L
             while (hasMore && pageCount++ < maxPages) {
                 val response = try {
                     aiApiService.getReels(page = null, limit = REEL_PAGE_SIZE, cursor = cursor)
@@ -232,6 +261,7 @@ class ReelStore(
                     fetchedIds.addAll(serverReels.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } })
                     serverReels.forEach { dto ->
                         if (dto.dateAdded in 1 until minFetchedDateAdded) minFetchedDateAdded = dto.dateAdded
+                        if (dto.dateAdded > maxFetchedDateAdded) maxFetchedDateAdded = dto.dateAdded
                     }
                 }
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
@@ -241,11 +271,10 @@ class ReelStore(
                 if (!hasMore) break
                 kotlinx.coroutines.delay(50)
             }
-            // H3: reconcile server-side reel deletions (fresh path only,
-            // same window rule as products).
-            if (!preserveExistingCursor && fetchedIds.isNotEmpty() && minFetchedDateAdded != Long.MAX_VALUE) {
+            // G-05: reconcile only inside the fetched date window.
+            if (!preserveExistingCursor && fetchedIds.isNotEmpty() && minFetchedDateAdded != Long.MAX_VALUE && maxFetchedDateAdded >= minFetchedDateAdded) {
                 try {
-                    shopDao.deleteGhostReels(fetchedIds.distinct(), minFetchedDateAdded)
+                    shopDao.deleteGhostReelsInWindow(fetchedIds.distinct(), minFetchedDateAdded, maxFetchedDateAdded)
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                   catch (_: Exception) { }
             }
@@ -263,7 +292,9 @@ class ReelStore(
      * downloading thousands of reels at once.
      */
     fun hasMoreReelsPages(): Boolean = session.getStoredCursor("reels") != null
-    suspend fun loadMoreReels(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun loadMoreReels(): Boolean = feedMutex.withLock { loadMoreReelsLocked() }
+
+    private suspend fun loadMoreReelsLocked(): Boolean = withContext(Dispatchers.IO) {
         if (!loadMoreInFlight.compareAndSet(false, true)) return@withContext false
         try {
         val cursor = session.getStoredCursor("reels") ?: return@withContext false
@@ -325,8 +356,17 @@ class ReelStore(
                     )
                 } else {
                     shopDao.insertReel(ex.copy(
+                        // M-15: identity fields server-authoritative; views never
+                        // regress below locally counted values (MAX), likes are
+                        // server truth (unlikes must propagate).
+                        productId = dto.productId.takeIf { it.isNotBlank() } ?: ex.productId,
+                        merchantId = dto.merchantId.takeIf { it.isNotBlank() } ?: ex.merchantId,
+                        merchantName = dto.merchantName.takeIf { it.isNotBlank() } ?: ex.merchantName,
+                        merchantAvatar = dto.merchantAvatar.takeIf { it.isNotBlank() } ?: ex.merchantAvatar,
                         videoUri = dto.videoUri, thumbnailUri = dto.thumbnailUri, audioUri = dto.audioUri,
-                        description = dto.description, viewsCount = dto.viewsCount, likesCount = dto.likesCount,
+                        description = dto.description,
+                        viewsCount = maxOf(ex.viewsCount, dto.viewsCount),
+                        likesCount = dto.likesCount,
                         isVisible = dto.isVisible ?: ex.isVisible
                     ).resolved())
                 }

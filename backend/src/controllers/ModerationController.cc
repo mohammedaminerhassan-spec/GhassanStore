@@ -83,11 +83,17 @@ void ModerationController::checkBlocking(const HttpRequestPtr& req, std::functio
     if (title.size() > 500) title = ::utils::truncateUtf8(title, 500);
     if (cat.size() > 200) cat = ::utils::truncateUtf8(cat, 200);
     if (desc.size() > 4000) desc = ::utils::truncateUtf8(desc, 4000);
-    if (!aiQuotaAllow(uid, cb, 60, "check")) return;
-    if (!g_ai) {
-        auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
-        cb(r); return;
+    // Provider availability BEFORE charging quota (shared "moderation"
+    // bucket with analyze-images: one Gemini budget per user, not two
+    // additive ones).
+    {
+        const char* gk = std::getenv("GEMINI_API_KEY");
+        if (!g_ai || !gk || !*gk) {
+            auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
+            cb(r); return;
+        }
     }
+    if (!aiQuotaAllow(uid, cb, 60, "moderation")) return;
     auto r = g_ai->moderate(title, cat, desc, lang);
     ::utils::JsonBuilder out;
     out.beginObj().boolField("evaluated", !r.providerFailed);
@@ -126,6 +132,15 @@ void ModerationController::salesCoachBlocking(const HttpRequestPtr& req, std::fu
     if (language.size() > 60) language = ::utils::truncateUtf8(language, 60);
     if (msg.empty()) {
         auto r = ::utils::jsonError("message_required"); r->setStatusCode(k400BadRequest); cb(r); return;
+    }
+    // Sales-coach is an NVIDIA provider call: with no key configured it must
+    // fail 503 BEFORE quota is charged (previously a canned "not configured"
+    // sentence was returned as a 200 AI reply, and quota was burned anyway).
+    {
+        const char* nk = std::getenv("NVIDIA_API_KEY");
+        if (!g_ai || !nk || !*nk) {
+            auto r = ::utils::jsonError("ai_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
+        }
     }
     if (!aiQuotaAllow(uid, cb, 200, "chat")) return;
     ::utils::JsonBuilder aiHistB;
@@ -349,21 +364,38 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
             }
         }
 
-        // Charge per provider batch, not per request: up to 12 images make
-        // up to 4 Gemini vision calls below, and a 1-unit charge let one
-        // request buy four calls at the price of one (M-10). Text-only
-        // requests (no images) charge the single base unit.
+        // Provider availability BEFORE charging quota, and ONE atomic
+        // multi-unit charge (was: a loop of 1-unit charges that could
+        // partially consume budget, re-ran the ban check per unit, then
+        // checked the provider). The shared "moderation" bucket unifies
+        // text+vision Gemini spend per user.
+        if (!g_ai) {
+            auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
+            r->addHeader("Retry-After", ::utils::retryAfterFor(::utils::Governor::Class::Heavy)); done(r); return;
+        }
+        {
+            const char* gk = std::getenv("GEMINI_API_KEY");
+            if (!gk || !*gk) {
+                auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
+                r->addHeader("Retry-After", ::utils::retryAfterFor(::utils::Governor::Class::Heavy)); done(r); return;
+            }
+        }
         {
             const int units = imageUrls.empty()
                 ? 1
                 : static_cast<int>((imageUrls.size() + 2) / 3);
-            for (int u = 0; u < units; ++u) {
-                if (!aiQuotaAllow(uid, done, 60, "analyze_images")) return;
+            switch (::utils::aiQuotaCheck(uid, 60, "moderation", units)) {
+                case ::utils::AiQuotaResult::Allowed: break;
+                case ::utils::AiQuotaResult::NoUser: {
+                    auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); done(r); return;
+                }
+                case ::utils::AiQuotaResult::Suspended:
+                    done(::utils::accountSuspendedResponse()); return;
+                case ::utils::AiQuotaResult::Exceeded:
+                default: {
+                    auto r = ::utils::jsonError("ai_quota_exceeded"); r->setStatusCode(k429TooManyRequests); done(r); return;
+                }
             }
-        }
-        if (!g_ai) {
-            auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
-            r->addHeader("Retry-After", "30"); done(r); return;
         }
 
         // With no images this endpoint intentionally falls back to text-only
@@ -373,7 +405,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
             const auto result = g_ai->moderate(title, category, description, lang, 8L);
             if (result.providerFailed) {
                 auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
-                r->addHeader("Retry-After", "30"); done(r); return;
+                r->addHeader("Retry-After", ::utils::retryAfterFor(::utils::Governor::Class::Heavy)); done(r); return;
             }
             ::utils::JsonBuilder out;
             out.beginObj().boolField("is_safe", result.isSafe).strField("reason", result.reason)
@@ -392,7 +424,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
         float minConfidence = 1.0f;
         std::string safeReason;
         std::string unsafeReason;
-        std::string generated = description;
+        std::string generated;
         std::vector<std::string> seenViolations;
         for (std::size_t start = 0; start < imageUrls.size(); start += 3) {
             const std::size_t end = std::min(imageUrls.size(), start + 3);
@@ -401,7 +433,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
             const auto result = g_ai->moderateImages(batch, title, category, description, lang, 8L);
             if (result.providerFailed) {
                 auto r = ::utils::jsonError("moderation_unavailable"); r->setStatusCode(k503ServiceUnavailable);
-                r->addHeader("Retry-After", "30"); done(r); return;
+                r->addHeader("Retry-After", ::utils::retryAfterFor(::utils::Governor::Class::Heavy)); done(r); return;
             }
             allSafe = allSafe && result.isSafe;
             minConfidence = std::min(minConfidence, result.confidenceScore);
@@ -409,7 +441,7 @@ void ModerationController::analyzeImagesCompat(const HttpRequestPtr& req, std::f
                 if (!result.isSafe && unsafeReason.empty()) unsafeReason = result.reason;
                 else if (result.isSafe && safeReason.empty()) safeReason = result.reason;
             }
-            if (generated == description && !result.generatedDescription.empty())
+            if (generated.empty() && !result.generatedDescription.empty())
                 generated = result.generatedDescription;
             for (const auto& violation : result.violations) {
                 if (seenViolations.size() >= 8) break;

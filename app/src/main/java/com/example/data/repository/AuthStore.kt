@@ -34,11 +34,15 @@ class AuthStore(
         return try {
             val resp = authApiService.checkEmailExists(clean)
             if (resp.isSuccessful) resp.body()?.exists == true
-            else shopDao.getMerchantById(clean) != null
+            // G-37: local fallback must match on the email COLUMN (merchant
+            // PKs are server ids), and only for definitive/transport-class
+            // failures — a 429 must not be masked as "email is free".
+            else if (resp.code() == 404 || resp.code() in 500..599) shopDao.getMerchantByEmail(clean) != null
+            else false
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
-            shopDao.getMerchantById(clean) != null
+            shopDao.getMerchantByEmail(clean) != null
         }
     }
     suspend fun performEmailPasswordLogin(login: String, password: String): LoginResult = withContext(Dispatchers.IO) {
@@ -180,6 +184,7 @@ class AuthStore(
     }
 
     private suspend fun applySession(token: String, refreshToken: String?, user: UserDto?) {
+        val clearGenAtEntry = session.currentClearGeneration()
         val email = user?.email?.trim()?.lowercase().orEmpty()
         val phone = user?.phone.orEmpty()
         // The token is the authoritative credential. A missing/partial user
@@ -195,23 +200,46 @@ class AuthStore(
             ?: email.takeIf { it.isNotBlank() }
             ?: phone.takeIf { it.isNotBlank() }
             ?: "token_" + token.hashCode().toUInt().toString(16)
-        val previousId = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
-        if (!previousId.isNullOrBlank() && previousId != canonicalId) {
+        val previousId = com.example.core.security.TokenStore.getUserId()
+            ?: secureStorage.getString(SecureStorage.KEY_USER_ID, null)
+        val crossUser = !previousId.isNullOrBlank() && previousId != canonicalId
+        if (crossUser) {
             session.clearSessionLocal()
         }
         session.awaitPendingLocalClear()
+        if (session.currentClearGeneration() != clearGenAtEntry) {
+            // A clear raced past our await (another logout/login interleaved):
+            // re-await the newest chained clear so its key removals cannot
+            // land after the writes below (G-01/G-38).
+            session.awaitPendingLocalClear()
+        }
         // Critical keys throw SecureStorageUnavailableException when the
         // Keystore is flaky. Writing them all inside one try used to skip the
         // user id and every profile key after the first failure. Each write is
         // now independent, so one failed key cannot destroy the whole session.
         if (token.isNotEmpty()) {
-            runCatching { secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, token) }
-                .onFailure { android.util.Log.w("AuthStore", "could not persist auth token", it) }
-            com.example.data.ai.remote.TokenStore.setToken(token)
-            if (!refreshToken.isNullOrEmpty()) {
-                runCatching { secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, refreshToken) }
+            // F-18: single-writer routing — the access/refresh pair is written
+            // atomically w.r.t. the refresh authenticator (TokenRefreshLock),
+            // so a login can never clobber a half-rotated pair. Memory is
+            // updated first inside setTokenPair, so a Keystore failure keeps
+            // the live session usable; durability is verified below (G-38).
+            val durable = com.example.core.security.TokenStore.setTokenPair(
+                token, refreshToken?.takeIf { it.isNotEmpty() }
+            )
+            com.example.core.security.TokenStore.setUserId(canonicalId)
+            if (refreshToken.isNullOrEmpty() && crossUser) {
+                // G-38: never inherit the previous account's refresh token.
+                // (Removal only — F's TokenStore has no pair-clear API, and
+                // removing a stale key cannot create a mixed pair.)
+                runCatching { secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN) }
             }
-            runCatching { secureStorage.putString(SecureStorage.KEY_USER_ID, canonicalId) }
+            // G-38: read-back verify — a swallowed put failure must be visible
+            // (the in-memory token keeps this session alive; the next launch
+            // will surface it as logged-out, but logs/tests can see it now).
+            val storedToken = runCatching { secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) }.getOrNull()
+            if (!durable || storedToken != token) {
+                android.util.Log.w("AuthStore", "auth token not durable after persist (keystore flaky); memory-only session")
+            }
         }
         // Only non-blank values overwrite: a partial user object (the case
         // this function exists to survive) must not blank a stored profile.
@@ -258,13 +286,23 @@ class AuthStore(
         persistUserSession(merchant)
         session.setCurrentUser(merchant)
     }
-    suspend fun tryRefreshTokenSilently(): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * @param failedToken the access token the caller just saw rejected, when
+     * known. G-10: with a known failed token this is a no-op success when
+     * storage already holds a different (rotated) token — AuthExpired events
+     * alone must not force a fresh rotation on every occurrence.
+     */
+    suspend fun tryRefreshTokenSilently(failedToken: String? = null): Boolean = withContext(Dispatchers.IO) {
         // Shared single-flight with the OkHttp Authenticator (blocking
         // refresh on this IO thread): both paths serialize on the same
         // monitor inside refreshBlocking, so a silent refresh can never
         // race a 401-driven refresh with the same refresh token.
-        val current = com.example.data.ai.remote.TokenStore.getToken()
+        val current = com.example.core.security.TokenStore.getToken()
             ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+        if (!current.isNullOrBlank() && failedToken != null && current != failedToken) {
+            // Another path already rotated past the token that failed.
+            return@withContext true
+        }
         val refreshed = try {
             com.example.core.di.NetworkModule.refreshBlocking(refreshClient, secureStorage, current)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -279,7 +317,13 @@ class AuthStore(
         return@withContext try {
             val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return@withContext null
             val response = authApiService.getMe("Bearer $token")
-            if (response.isSuccessful) response.body()?.user else null
+            // M-25 (minimal, signature kept): a 401 here means revocation/
+            // expiry (authenticator already tried to refresh), anything else
+            // is transient — logged distinctly instead of conflated as null.
+            if (response.isSuccessful) response.body()?.user else {
+                android.util.Log.w("AuthStore", "fetchMe HTTP ${response.code()}")
+                null
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -312,9 +356,17 @@ class AuthStore(
         val capturedFcmToken = runCatching {
             secureStorage.getString(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN, null)
         }.getOrNull()
+        // G-02: capture auth + refresh + owner synchronously BEFORE launching
+        // (or clearing) — the previous code read them inside the IO job that
+        // raced clearSessionLocal's key removals, losing the server logout.
+        val capturedToken = com.example.core.security.TokenStore.getToken()
+            ?: runCatching { secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) }.getOrNull()
+        val capturedRefresh = runCatching { secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN) }.getOrNull()
+        val capturedOwner = session.currentUserValue()?.id
+            ?: runCatching { secureStorage.getString(SecureStorage.KEY_USER_ID, null) }.getOrNull()
         appScope.launch(Dispatchers.IO) {
-            val token = runCatching { secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) }.getOrNull()
-            val refresh = runCatching { secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN) }.getOrNull()
+            val token = capturedToken
+            val refresh = capturedRefresh
             val fcmToken = capturedFcmToken
             if (!token.isNullOrBlank()) {
                 try {
@@ -330,13 +382,15 @@ class AuthStore(
             // The device is no longer registered for this account.
             try { secureStorage.remove(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN) } catch (_: Exception) {}
         }
-        session.clearSessionLocal()
+        session.clearSessionLocal(capturedOwner)
     }
     private fun persistUserSession(merchant: MerchantEntity) {
         // Per-key isolation (same invariant as applySession): one failed
         // secure write must not skip the remaining keys.
+        // F-18: user id goes through the single-writer TokenStore, never a
+        // direct SecureStorage put (login/refresh pair safety).
+        com.example.core.security.TokenStore.setUserId(merchant.id)
         val writes: List<Pair<String, String>> = listOf(
-            SecureStorage.KEY_USER_ID to merchant.id,
             StorageKeys.LOGGED_IN_EMAIL to merchant.email.ifBlank { merchant.id },
             StorageKeys.LOGGED_IN_NAME to merchant.name,
             StorageKeys.LOGGED_IN_PHONE to merchant.phone,
@@ -407,6 +461,9 @@ class AuthStore(
     }
     suspend fun checkPremiumStatus(userId: String): Boolean {
         if (userId.isBlank()) return false
+        // The endpoint answers for the *current* token's account only.
+        val currentId = session.currentUserValue()?.id
+        if (currentId != null && currentId != userId) return false
         return try {
             val response = authApiService.getSubscriptionStatus()
             response.isSuccessful && response.body()?.active == true

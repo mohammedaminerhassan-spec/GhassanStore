@@ -46,11 +46,10 @@ public:
             return;
         }
         if (s == State::Open) return;
-        const auto now = std::chrono::steady_clock::now();
-        if (lastFailureAt_ == std::chrono::steady_clock::time_point{} ||
-            now - lastFailureAt_ > std::chrono::seconds(60)) {
-            fails_.store(0, std::memory_order_release);
-        }
+        // Closed state counts CONSECUTIVE failures: any success resets the
+        // streak immediately (the old 60s window let failures spread over a
+        // minute accumulate toward the threshold despite intervening success).
+        fails_.store(0, std::memory_order_release);
     }
     void onFailure() {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -64,13 +63,13 @@ public:
             openLocked();
             return;
         }
+        // Stale-probe gate: a late failure from a superseded probe must not
+        // increment the CURRENT generation's failure count.
+        if (s == State::HalfOpen && probeInFlight_ &&
+            probeGen_ != generation_.load(std::memory_order_acquire)) return;
         const int f = fails_.fetch_add(1, std::memory_order_acq_rel) + 1;
         lastFailureAt_ = std::chrono::steady_clock::now();
         if (s == State::Closed && f >= threshold_) openLocked();
-    }
-    void releaseProbe() {
-        std::lock_guard<std::mutex> lk(mtx_);
-        probeInFlight_ = false;
     }
     // Generation-aware release used by ProbeGuard: a guard created before a
     // takeover must not clear the replacement probe's slot on destruction.

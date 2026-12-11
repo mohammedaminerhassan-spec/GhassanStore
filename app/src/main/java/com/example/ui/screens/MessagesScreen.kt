@@ -23,6 +23,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,7 +51,7 @@ fun MessagesScreen(
     modifier: Modifier = Modifier,
     lang: AppLanguage = AppLanguage.ARABIC
 ) {
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     val conversations by chatViewModel.conversations.collectAsStateWithLifecycle()
     val isLoading by chatViewModel.isLoading.collectAsStateWithLifecycle()
     // A failed load used to render the empty state with no explanation.
@@ -90,6 +94,10 @@ fun MessagesScreen(
                     .size(48.dp)
                     .clip(CircleShape)
                     .background(LocalAppColors.current.surfaceVariant)
+                    .semantics {
+                        role = androidx.compose.ui.semantics.Role.Button
+                        contentDescription = "رجوع"
+                    }
                     .clickable { onBack() }
                     .align(Alignment.CenterStart),
                 contentAlignment = Alignment.Center
@@ -111,7 +119,8 @@ fun MessagesScreen(
                     fontWeight = FontWeight.ExtraBold,
                     color = LocalAppColors.current.onBackground
                 )
-                val totalUnread = filteredConversations.sumOf { it.unreadCount }
+                // Unfiltered total: searching must not rewrite the unread count.
+                val totalUnread = conversations.sumOf { it.unreadCount }
                 if (totalUnread > 0) {
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -127,6 +136,10 @@ fun MessagesScreen(
                     .clip(CircleShape)
                     .background(BrandLight.copy(alpha = 0.15f))
                     .border(1.dp, BrandLight.copy(alpha = 0.3f), CircleShape)
+                    .semantics {
+                        role = androidx.compose.ui.semantics.Role.Button
+                        contentDescription = "محادثة جديدة"
+                    }
                     .clickable { onNewChat() }
                     .align(Alignment.CenterEnd),
                 contentAlignment = Alignment.Center
@@ -180,17 +193,17 @@ fun MessagesScreen(
                 }
             )
             AnimatedVisibility(visible = searchQuery.isNotEmpty()) {
-                Icon(
-                    Icons.Default.Close,
-                    contentDescription = "مسح",
-                    tint = LocalAppColors.current.onSurfaceMuted,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { searchQuery = "" }
-                )
+                IconButton(
+                    onClick = { searchQuery = "" },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "مسح البحث",
+                        tint = LocalAppColors.current.onSurfaceMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
         if (isLoading) {
@@ -211,41 +224,37 @@ fun MessagesScreen(
                 label = "messages_content"
             ) { isEmpty ->
                 if (isEmpty) {
-                    MessagesEmptyState(hasSearchQuery = searchQuery.isNotBlank(), lang = lang)
+                    MessagesEmptyState(hasSearchQuery = searchQuery.isNotBlank(), lang = lang, onNewChat = onNewChat)
                 } else {
-                    // The set of ids that already played their entrance
-                    // animation lived inside the AnimatedContent content
-                    // lambda, so it was reset on every empty/non-empty
-                    // transition, and it was MUTATED DURING COMPOSITION,
-                    // which is a state-write violation and can throw under
-                    // concurrent modification.
-                    val animatedConversationIds = remember { mutableStateListOf<String>() }
-                    LaunchedEffect(filteredConversations.map { it.id }) {
-                        filteredConversations.take(12).forEach { conv ->
-                            if (conv.id !in animatedConversationIds) {
-                                animatedConversationIds.add(conv.id)
-                            }
-                        }
-                    }
+                    // No per-row entrance animation: the previous guard set
+                    // was populated but never read, so the first 12 rows
+                    // re-faded on every scroll re-entry. Static rows are
+                    // also the cheapest to scroll.
                     val messagesListState = androidx.compose.runtime.saveable.rememberSaveable(
                         saver = androidx.compose.foundation.lazy.LazyListState.Saver
                     ) { androidx.compose.foundation.lazy.LazyListState() }
-                    LazyColumn(
-                        state = messagesListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = AppSpacing.xxl)
+                    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                        isRefreshing = isLoading,
+                        onRefresh = { chatViewModel.fetchConversations() },
+                        modifier = Modifier.fillMaxSize()
                     ) {
-                        itemsIndexed(
-                            filteredConversations,
-                            key = { _, conv -> conv.id }
-                        ) { index, conv ->
-                            val shouldAnimate = index < 12
-                            PremiumConversationItem(
-                                conversation = conv,
-                                index = index,
-                                animateIn = shouldAnimate,
-                                onClick = { onNavigateToChat(conv.id) }
-                            )
+                        LazyColumn(
+                            state = messagesListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = AppSpacing.xxl)
+                        ) {
+                            itemsIndexed(
+                                filteredConversations,
+                                key = { _, conv -> conv.id }
+                            ) { index, conv ->
+                                PremiumConversationItem(
+                                    conversation = conv,
+                                    index = index,
+                                    animateIn = false,
+                                    lang = lang,
+                                    onClick = { onNavigateToChat(conv.id) }
+                                )
+                            }
                         }
                     }
                 }
@@ -271,7 +280,7 @@ private fun MessagesLoadingState() {
     }
 }
 @Composable
-private fun MessagesEmptyState(hasSearchQuery: Boolean, lang: AppLanguage = AppLanguage.ARABIC) {
+private fun MessagesEmptyState(hasSearchQuery: Boolean, lang: AppLanguage = AppLanguage.ARABIC, onNewChat: () -> Unit = {}) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -320,10 +329,9 @@ private fun MessagesEmptyState(hasSearchQuery: Boolean, lang: AppLanguage = AppL
                     color = LocalAppColors.current.onSurfaceMuted,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
-                GsBadge(
-                    text = Localization.getString("coming_soon_badge", lang),
-                    color = Gold
-                )
+                Button(onClick = onNewChat) {
+                    Text("ابدأ محادثة جديدة")
+                }
             }
         }
     }
@@ -333,6 +341,7 @@ fun PremiumConversationItem(
     conversation: ConversationUiModel,
     index: Int,
     animateIn: Boolean = true,
+    lang: AppLanguage = AppLanguage.ARABIC,
     onClick: () -> Unit
 ) {
     val avatarInitial = conversation.name.take(1).uppercase()
@@ -358,6 +367,10 @@ fun PremiumConversationItem(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer { alpha = enterAnim.value }
+            .semantics {
+                role = androidx.compose.ui.semantics.Role.Button
+                contentDescription = conversation.name
+            }
             .clickable { onClick() }
             .background(
                 if (hasUnread) BrandLight.copy(alpha = 0.03f) else Color.Transparent
@@ -377,7 +390,7 @@ fun PremiumConversationItem(
                 if (conversation.otherUserAvatar.isNotEmpty()) {
                     coil3.compose.AsyncImage(
                         model = rememberThumbRequest(conversation.otherUserAvatar, 192),
-                        contentDescription = null,
+                        contentDescription = conversation.name,
                         modifier = Modifier.fillMaxSize().clip(CircleShape),
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop
                     )
@@ -393,6 +406,7 @@ fun PremiumConversationItem(
             if (conversation.otherUserOnline) {
                 Box(
                     modifier = Modifier
+                        .semantics { contentDescription = Localization.getString("online", lang) }
                         .size(15.dp)
                         .align(Alignment.BottomEnd)
                         .border(2.dp, LocalAppColors.current.background, CircleShape)

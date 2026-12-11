@@ -47,6 +47,9 @@ public:
         unsigned long long misses{0};
         unsigned long long bytes{0};
         unsigned long long entries{0};
+        // M-6: oversize puts rejected (>256KB) — exposed for /metrics so a
+        // working-set mismatch is visible instead of silent sampled logs.
+        unsigned long long oversizedRejects{0};
     };
     Stats stats();
 private:
@@ -93,6 +96,7 @@ private:
     static std::atomic<int> reelVersion_;
     static std::atomic<unsigned long long> hits_;
     static std::atomic<unsigned long long> misses_;
+    static std::atomic<unsigned long long> oversizedRejects_;
 };
 struct DurablePendingReelView {
     std::string reelId;
@@ -127,6 +131,14 @@ public:
     bool set(const std::string& key, const std::string& val, int ttlSec);
     bool del(const std::string& key);
     bool incrWithTtl(const std::string& key, int ttlSec, long long& out);
+    // M-13 atomic check-and-charge: single Lua INCRBY; charges `delta` only
+    // when the resulting total stays <= cap (else rolls back and out=-1).
+    // Returns false on any Redis failure — `out` untouched; callers must
+    // fail closed and must NOT retry against a local counter (double-charge).
+    bool incrByCapped(const std::string& key, long long delta, long long cap, int ttlSec, long long& out);
+    // M-5 pool gauges for /metrics.
+    std::size_t poolSize() const { return poolSize_.load(std::memory_order_relaxed); }
+    unsigned long long poolTimeouts() const { return poolTimeouts_.load(std::memory_order_relaxed); }
     // In-process fixed-window counter used ONLY as the fallback when Redis is
     // unavailable, so a Redis outage cannot silently disable rate limits
     // (product/reel/order creation budgets feed paid moderation calls).
@@ -147,7 +159,7 @@ private:
     RedisCache();
     ~RedisCache();
     bool initPool();
-    std::mutex initMtx_;
+    std::atomic<unsigned long long> poolTimeouts_{0};
     std::atomic<size_t> poolSize_{0};
     std::atomic<bool> available_{false};
     std::atomic<unsigned long long> healthEpoch_{0};
@@ -163,7 +175,9 @@ private:
     std::string password_;
 #ifdef HAVE_HIREDIS
     struct Pool;
-    std::shared_ptr<Pool> pool_;
+    // H-3: atomic shared_ptr snapshot — readers never take initMtx_ per op;
+    // writers CAS-install/clear. (C++20 atomic<shared_ptr>.)
+    std::atomic<std::shared_ptr<Pool>> pool_;
     std::shared_ptr<Pool> snapshotPool();
 #endif
 };

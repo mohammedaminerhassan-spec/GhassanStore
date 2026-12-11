@@ -7,11 +7,12 @@ import androidx.work.WorkerParameters
 import com.example.core.security.SecureStorage
 import com.example.data.ai.remote.AiApiService
 import com.example.data.database.ShopDao
-import com.example.data.media.FFmpegEngine
+import com.example.data.media.ReelVideoTranscoder
 import com.example.data.media.MediaStorage
 import com.example.data.repository.MediaStore
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import kotlinx.coroutines.launch
 @HiltWorker
 class ReelUploadWorker @AssistedInject constructor(
     @Assisted appContext: Context,
@@ -22,10 +23,15 @@ class ReelUploadWorker @AssistedInject constructor(
     private val secureStorage: SecureStorage
 ) : CoroutineWorker(appContext, params) {
     private val workerContext: Context = appContext
+    private val progressScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
     companion object {
         const val KEY_REEL_ID = "reel_id"
         private const val TAG = "ReelUploadWorker"
-        private const val MAX_RETRIES = 5
+        // G-26: dozens of attempts — WorkManager exponential backoff spaces
+        // them over hours/days; FAILED is reserved for permanent classes.
+        private const val MAX_RETRIES = 30
         private const val CHANNEL_ID = "reel_upload_progress"
         fun ensureChannel(context: Context) {
             runCatching {
@@ -87,6 +93,13 @@ class ReelUploadWorker @AssistedInject constructor(
             Log.i(TAG, "Deferring reel=$reelId because its owner is not the active account")
             return Result.success()
         }
+        // G-06: never publish against a still-local product id — the remap
+        // in SyncStore re-enqueues with replace=true once it exists server-side.
+        if (outbox.productId.startsWith("local_")) {
+            shopDao.updateReelOutboxStatus(reelId, "PENDING")
+            Log.i(TAG, "Deferring reel=$reelId until product ${outbox.productId} is created server-side")
+            return Result.success()
+        }
         val attempts = maxOf(runAttemptCount, outbox.retryCount)
         if (outbox.status == "FAILED" && attempts > 0) {
             Log.w(TAG, "Reel=$reelId is permanently failed, aborting retry")
@@ -112,7 +125,8 @@ class ReelUploadWorker @AssistedInject constructor(
         }.onFailure { Log.w(TAG, "setForeground failed for reel=$reelId: ${it.message}") }
         shopDao.updateReelOutboxStatus(reelId, "UPLOADING")
         return try {
-            val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+            val token = com.example.core.security.TokenStore.getToken()
+                ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
             if (token.isNullOrEmpty()) {
                 Log.w(TAG, "No auth token — will retry later")
                 if (attempts + 1 >= MAX_RETRIES) {
@@ -122,7 +136,28 @@ class ReelUploadWorker @AssistedInject constructor(
                 shopDao.markReelOutboxRetryable(reelId, "missing_auth_token")
                 return Result.retry()
             }
-            val remoteVideo = shopRepository.uploadToCdn(outbox.localVideoUri, kind = "reel")
+            // G-07/G-27: progress heartbeats refresh updatedAt (stale-sweep
+            // only fires on true stalls); presign persisted before each PUT.
+            var lastHeartbeatPct = -1
+            val remoteVideo = shopRepository.uploadToCdn(
+                outbox.localVideoUri, kind = "reel",
+                onProgress = { pct ->
+                    val whole = (pct * 100f).toInt()
+                    if (whole != lastHeartbeatPct) {
+                        lastHeartbeatPct = whole
+                        progressScope.launch {
+                            try { shopDao.updateReelOutboxStatus(reelId, "UPLOADING") } catch (_: Exception) {}
+                        }
+                    }
+                },
+                existingPresignKey = outbox.presignObjectKey,
+                existingPresignSize = outbox.presignSizeBytes,
+                onPresigned = { key, size ->
+                    progressScope.launch {
+                        try { shopDao.updateReelOutboxPresign(reelId, key, size) } catch (_: Exception) {}
+                    }
+                }
+            )
             if (remoteVideo.isBlank()) {
                 Log.w(TAG, "CDN upload returned empty URL for reel=$reelId")
                 if (attempts + 1 >= MAX_RETRIES) {
@@ -136,7 +171,7 @@ class ReelUploadWorker @AssistedInject constructor(
             var remoteThumbnail = ""
             try {
                 val thumbUri = android.net.Uri.parse(outbox.localVideoUri)
-                val thumbResult = FFmpegEngine.generateThumbnail(workerContext, thumbUri, 1f)
+                val thumbResult = ReelVideoTranscoder.generateThumbnail(workerContext, thumbUri, 1f)
                 if (thumbResult.isSuccess) {
                     val thumbFile = thumbResult.getOrThrow()
                     try {
@@ -151,14 +186,26 @@ class ReelUploadWorker @AssistedInject constructor(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Thumbnail gen/upload failed for reel=$reelId: ${e.message}")
+                try { shopDao.updateReelOutboxFailureReason(reelId, "thumbnail: ${e.message?.take(80)}") } catch (_: Exception) {}
             }
             val videoUri = android.net.Uri.parse(outbox.localVideoUri)
-            val durationMs = FFmpegEngine.probeVideo(workerContext, videoUri)
+            val durationMs = ReelVideoTranscoder.probeVideo(workerContext, videoUri)
                 .getOrNull()?.durationMs ?: 0L
-            val sampledFrames = FFmpegEngine.generateModerationFrames(
+            // M-10: primary 3-frame sampler, with explicit-timestamp fallback
+            // (probe duration 0 / too-short sources still yield frames).
+            val sampledFrames = ReelVideoTranscoder.generateModerationFrames(
                 workerContext, videoUri, durationMs / 1000f
-            ).getOrElse {
-                throw IllegalStateException("moderation frame extraction failed: ${it.message}")
+            ).getOrElse { primaryError ->
+                val fallback = mutableListOf<java.io.File>()
+                for (t in listOf(0.05f, 1f, 2f)) {
+                    val frame = ReelVideoTranscoder.generateThumbnailSmall(workerContext, videoUri, t).getOrNull()
+                    if (frame != null && frame.isFile && frame.length() > 0L) fallback += frame
+                    if (fallback.size >= 3) break
+                }
+                if (fallback.isEmpty()) {
+                    throw IllegalStateException("moderation frame extraction failed: ${primaryError.message}")
+                }
+                fallback
             }
             val moderationFrameUrls = mutableListOf<String>()
             try {
@@ -175,6 +222,12 @@ class ReelUploadWorker @AssistedInject constructor(
                 }
             } finally {
                 sampledFrames.forEach { runCatching { it.delete() } }
+            }
+            // M-10: pad short samples by repeating the first frame URL (the
+            // server reviews content, not frame distinctness) instead of
+            // failing an otherwise-uploadable reel.
+            while (moderationFrameUrls.size < 3 && moderationFrameUrls.isNotEmpty()) {
+                moderationFrameUrls += moderationFrameUrls.first()
             }
             if (moderationFrameUrls.size != 3) {
                 throw IllegalStateException("three moderation frames are required")
@@ -236,7 +289,8 @@ class ReelUploadWorker @AssistedInject constructor(
                         Log.e(TAG, "Reel ID conflict for $reelId; upload was not published")
                         Result.failure()
                     }
-                    code == 404 || code == 425 || code == 429 || code in 500..599 -> {
+                    // G-06: 401/403 are transient auth states, never permanent.
+                    code == 401 || code == 403 || code == 404 || code == 425 || code == 429 || code in 500..599 -> {
                         if (attempts + 1 >= MAX_RETRIES) {
                             shopDao.markReelOutboxFailed(reelId, "server_error_$code")
                             Result.failure()

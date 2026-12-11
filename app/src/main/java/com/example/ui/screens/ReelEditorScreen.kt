@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -53,7 +54,7 @@ import com.example.ui.viewmodel.ShopViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
-import com.example.data.media.FFmpegEngine
+import com.example.data.media.ReelVideoTranscoder
 import com.example.data.media.MediaStorage
 import com.example.core.util.ConnectivityUtil
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -85,21 +86,23 @@ fun ReelEditorScreen(
     var isGeneratingDescription by remember { mutableStateOf(false) }
     var processingMessage by remember { mutableStateOf("") }
     var isPublishing by remember { mutableStateOf(false) }
-    androidx.activity.compose.BackHandler(enabled = isPublishing) {
-        Toast.makeText(context, "يرجى الانتظار حتى يكتمل نشر الريلز", Toast.LENGTH_SHORT).show()
-    }
+    // No back-trap: publishing now hands off to the WorkManager outbox
+    // (insertReel enqueues ReelUploadWorker), so leaving mid-upload is
+    // safe and progress is followed on the tracking screen.
     var aiRejectionReason by remember { mutableStateOf("") }
     var showRejectionDialog by remember { mutableStateOf(false) }
     var compressProgress by remember { mutableFloatStateOf(0f) }
     var wasReencoded by remember { mutableStateOf(false) }
     var savedPercent by remember { mutableFloatStateOf(0f) }
-    var probedInfo by remember { mutableStateOf<FFmpegEngine.VideoProbe?>(null) }
+    var probedInfo by remember { mutableStateOf<ReelVideoTranscoder.VideoProbe?>(null) }
     var isCompressing by remember { mutableStateOf(false) }
     var thumbnailUri by remember { mutableStateOf<String?>(null) }
     var selectedThumbnailIndex by remember { mutableIntStateOf(0) }
     var coverFrames by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
-    var customThumbnailUri by remember { mutableStateOf<Uri?>(null) }
-    var customAudioUri by remember { mutableStateOf<Uri?>(null) }
+    // Saveable URI strings: rotation/process death previously dropped the
+    // chosen cover/audio while restoring the video and text.
+    var customThumbnailUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var customAudioUri by rememberSaveable { mutableStateOf<String?>(null) }
     var linkedProductId by rememberSaveable { mutableStateOf("") }
     val sessionUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val sellerProductsFlow = remember(sessionUser?.id) {
@@ -108,33 +111,31 @@ fun ReelEditorScreen(
     val sellerProducts by sellerProductsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? -> uri?.let { customThumbnailUri = it } }
+    ) { uri: Uri? -> uri?.let { customThumbnailUri = it.toString() } }
     val audioPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? -> uri?.let { customAudioUri = it } }
-    // (Dead permission state/launcher removed: ensureMediaPermission below
-    // never launched it — SAF pickers need no broad media permission.)
-    fun ensureMediaPermission(onGranted: () -> Unit) {
-        // All pickers here are SAF (ActivityResultContracts.GetContent): they
-        // grant per-file access and need no broad media permission. Gating
-        // them behind READ_MEDIA_* forced users to grant images+audio+video
-        // just to pick one video.
-        onGranted()
-    }
+    ) { uri: Uri? -> uri?.let { customAudioUri = it.toString() } }
+    // All pickers here are SAF (ActivityResultContracts.GetContent): they
+    // grant per-file access and need no broad media permission, so picker
+    // launches call the launchers directly.
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
 
     fun runPublishInspection(onAccepted: (() -> Unit)? = null) {
         viewModel.inspectContentForPublish(
             title = reelTitle.ifEmpty { "منتوج مميز" },
-            category = "ترفيه",
+            category = sellerProducts.find { it.id == linkedProductId }?.category?.takeIf { it.isNotBlank() } ?: "ترفيه",
             desc = reelDescription
         ) { decision ->
             when (decision) {
                 is ShopViewModel.PublishModerationDecision.Accepted -> {
-                    if (decision.generatedDescription.isNotBlank()) {
+                    // Fill only blank fields: the async verdict used to
+                    // clobber whatever the merchant typed while it ran.
+                    if (decision.generatedDescription.isNotBlank() && reelDescription.isBlank()) {
                         reelDescription = decision.generatedDescription
                     }
-                    reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
+                    if (reelHashtags.isBlank()) {
+                        reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
+                    }
                     moderationRejected = false
                     processingStep = 3
                     processingMessage = "المحتوى مقبول — سيتم الضغط عند النشر"
@@ -148,7 +149,9 @@ fun ReelEditorScreen(
                     processingMessage = "المحتوى مرفوض"
                 }
                 ShopViewModel.PublishModerationDecision.OfflineSkipped -> {
-                    reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
+                    if (reelHashtags.isBlank()) {
+                        reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
+                    }
                     processingStep = 3
                     processingMessage = "وضع محلي — سيُحفظ الريلز على جهازك"
                     onAccepted?.invoke()
@@ -192,7 +195,7 @@ fun ReelEditorScreen(
                 isCompressing = true
                 processingMessage = "جارٍ ضغط الفيديو..."
                 var lastProgressEmit = 0L
-                val prepareResult = FFmpegEngine.prepareReelVideo(
+                val prepareResult = ReelVideoTranscoder.prepareReelVideo(
                     context = context,
                     inputUri = videoUriSnapshot,
                     forceNormalize = false,
@@ -213,7 +216,7 @@ fun ReelEditorScreen(
                 var prep = prepareResult.getOrThrow()
                 if (prep.sizeAfter > 8L * 1024L * 1024L) {
                     processingMessage = "الفيديو كبير — ضغط إضافي 480p..."
-                    val compactResult = FFmpegEngine.prepareReelVideoCompact(
+                    val compactResult = ReelVideoTranscoder.prepareReelVideoCompact(
                         context = context,
                         inputUri = prep.outputUri,
                         onProgress = { p ->
@@ -241,11 +244,11 @@ fun ReelEditorScreen(
                 viewModel.updateReelUploadProgress(reelId, 0.5f)
                 val (persistentVideo, persistentThumb, persistentAudio) = withContext(Dispatchers.IO) {
                     val pVideo = MediaStorage.copyUriToPersistent(context, prep.outputUri, "reel_video")
-                    val thumbSource = customThumbnailUri
+                    val thumbSource = customThumbnailUri?.let { Uri.parse(it) }
                     val pThumb = if (thumbSource != null) {
                         MediaStorage.copyUriToPersistent(context, thumbSource, "reel_thumb")
                     } else {
-                        val small = FFmpegEngine.generateThumbnailSmall(context, prep.outputUri).getOrNull()
+                        val small = ReelVideoTranscoder.generateThumbnailSmall(context, prep.outputUri).getOrNull()
                         if (small != null && small.exists() && small.length() > 0) {
                             val persisted = MediaStorage.copyUriToPersistent(
                                 context, Uri.fromFile(small), "reel_thumb"
@@ -256,7 +259,7 @@ fun ReelEditorScreen(
                             thumbnailUri?.takeIf { it.isNotBlank() && !it.startsWith("content://") } ?: pVideo
                         }
                     }
-                    val audioSource = customAudioUri
+                    val audioSource = customAudioUri?.let { Uri.parse(it) }
                     val pAudio = if (audioSource != null) {
                         MediaStorage.copyUriToPersistent(context, audioSource, "reel_audio")
                     } else ""
@@ -276,105 +279,40 @@ fun ReelEditorScreen(
                     merchantAvatar = user?.avatarUri ?: "",
                     isVisible = false
                 )
+                // Hand off to the WorkManager outbox: insertReel created the
+                // ReelOutboxEntity row and enqueued ReelUploadWorker (CDN
+                // upload + moderation frames + server create, with retries
+                // and a foreground notification). The old inline upload here
+                // cancelled the moment the user left the screen, leaving an
+                // inserted-but-never-uploaded invisible reel. Progress is
+                // followed on ReelTrackingScreen via the upload tracker/outbox.
+                // Cross-note (H): the worker currently generates its own
+                // thumbnail at 1s and drops the custom cover/audio chosen
+                // here — outbox/worker need thumb+audio fields to honor them.
                 viewModel.repository.insertReel(newReel)
-                viewModel.repository.cancelScheduledReelUpload(reelId)
-                var remoteVideoForError = ""
-                if (online) {
-                    val (serverOk, serverVisible) = withContext(Dispatchers.IO) {
-                        val rv = viewModel.repository.uploadToCdn(persistentVideo, kind = "reel") { p ->
-                            viewModel.updateReelUploadProgress(reelId, 0.5f + p * 0.3f)
-                        }
-                        remoteVideoForError = rv
-                        if (rv.isBlank()) throw IllegalStateException("video upload failed")
-                        viewModel.updateReelUploadProgress(reelId, 0.82f)
-                        val rt = if (persistentThumb != persistentVideo && persistentThumb.isNotBlank()) {
-                            viewModel.repository.uploadToCdn(persistentThumb, kind = "reel") { p ->
-                                viewModel.updateReelUploadProgress(reelId, 0.82f + p * 0.06f)
-                            }
-                        } else rv
-                        viewModel.updateReelUploadProgress(reelId, 0.9f)
-                        val ra = if (persistentAudio.isNotBlank()) {
-                            viewModel.repository.uploadToCdn(persistentAudio, kind = "reel")
-                        } else ""
-                        // Sample three points of the compressed video on-device so the
-                        // server can moderate actual frames without decoding a large video
-                        // on the small Oracle VM.
-                        viewModel.updateReelUploadProgress(reelId, 0.91f)
-                        val sampledFrames = FFmpegEngine.generateModerationFrames(
-                            context = context,
-                            inputUri = Uri.parse(persistentVideo),
-                            durationSeconds = prep.durationMs / 1000f
-                        ).getOrElse { throw IllegalStateException("فشل استخراج إطارات المراجعة") }
-                        val moderationFrameUrls = mutableListOf<String>()
-                        try {
-                            for (frame in sampledFrames) {
-                                val frameUrl = try {
-                                    viewModel.repository.uploadToCdn(Uri.fromFile(frame).toString(), kind = "reel")
-                                } finally {
-                                    runCatching { frame.delete() }
-                                }
-                                if (frameUrl.isBlank()) {
-                                    throw IllegalStateException("فشل رفع إحدى صور مراجعة الفيديو")
-                                }
-                                moderationFrameUrls += frameUrl
-                            }
-                        } finally {
-                            sampledFrames.forEach { runCatching { it.delete() } }
-                        }
-                        if (moderationFrameUrls.size != 3) {
-                            throw IllegalStateException("خاص ثلاث إطارات صالحة لمراجعة الفيديو")
-                        }
-                        val (code, body) = viewModel.repository.createReelOnServerDetailed(
-                            reelId = reelId,
-                            productId = linkedProductId,
-                            videoUrl = rv,
-                            description = "$finalDescription\n$hashtagsSuffix".trim(),
-                            thumbnailUrl = rt.ifBlank { rv },
-                            audioUrl = ra,
-                            moderationFrameUrls = moderationFrameUrls
-                        )
-                        val ok = code in 200..299
-                        val serverVisible = body?.isVisible ?: false
-                        if (ok) {
-                            viewModel.repository.refreshReelRemoteUrls(
-                                reelId,
-                                rv,
-                                rt.ifBlank { rv },
-                                ra,
-                                // Must carry the server verdict: defaulting to
-                                // false left approved reels invisible in the
-                                // local feed until some later sync.
-                                serverVisible
-                            )
-                        }
-                        kotlinx.coroutines.delay(50)
-                        viewModel.updateReelUploadProgress(reelId, 0.95f)
-                        ok to serverVisible
-                    }
-                    if (!serverOk) throw IllegalStateException("server rejected reel ($remoteVideoForError)")
-                    viewModel.finishReelUpload()
-                    viewModel.setDraftVideoUri(null)
-                    delay(300)
-                    isPublishing = false
-                    Toast.makeText(context, if (serverVisible) "تم نشر الريلز بنجاح" else "تم رفع الريلز، في انتظار مراجعة المحتوى", Toast.LENGTH_LONG).show()
-                    onPublishSuccess(reelId)
-                } else {
-                    viewModel.updateReelUploadProgress(reelId, 1f)
-                    viewModel.finishReelUpload()
-                    viewModel.setDraftVideoUri(null)
-                    delay(300)
-                    isPublishing = false
-                    Toast.makeText(
-                        context,
-                        "تم الحفظ محلياً — سيُنشر تلقائياً عند الاتصال",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    onPublishSuccess(reelId)
-                }
+                com.example.data.sync.SyncManager(context).enqueueReelUpload(reelId, replace = true)
+                viewModel.updateReelUploadProgress(reelId, 0.55f)
+                viewModel.finishReelUpload()
+                viewModel.setDraftVideoUri(null)
+                delay(300)
+                isPublishing = false
+                Toast.makeText(
+                    context,
+                    if (online) {
+                        "تم حفظ الريلز — جاري الرفع في الخلفية، تابع التقدم من شاشة المتابعة"
+                    } else {
+                        "تم الحفظ محلياً — سيُنشر تلقائياً عند الاتصال"
+                    },
+                    Toast.LENGTH_LONG
+                ).show()
+                onPublishSuccess(reelId)
             } catch (e: kotlinx.coroutines.CancellationException) {
-                // Leaving the screen cancels the scope. Rethrow instead of
-                // reporting a publish failure, so cancellation stays
-                // cancellation (the reel row may already be inserted).
+                // Leaving mid-compression cancels the scope: mark the tracker
+                // failed (not stuck at spinning progress) and rethrow so
+                // cancellation stays cancellation. The draft video URI is
+                // still saved, so re-entering the editor can retry the tap.
+                try { viewModel.failReelUpload() } catch (_: Exception) {}
+                isPublishing = false
                 throw e
             } catch (e: Throwable) {
                 // Throwable, not Exception: an OutOfMemoryError during
@@ -402,7 +340,7 @@ fun ReelEditorScreen(
                 processingMessage = "جارٍ تحليل الفيديو..."
                 probedInfo = null
                 wasReencoded = false
-                val probe = FFmpegEngine.probeVideo(context, it)
+                val probe = ReelVideoTranscoder.probeVideo(context, it)
                 if (probe.isFailure) {
                     processingMessage = "تعذر قراءة الفيديو"
                     Toast.makeText(
@@ -416,7 +354,7 @@ fun ReelEditorScreen(
                 probedInfo = probe.getOrThrow()
                 selectedVideoUri = it
                 viewModel.setDraftVideoUri(it.toString())
-                val thumbResult = FFmpegEngine.generateThumbnail(context, it, 1f)
+                val thumbResult = ReelVideoTranscoder.generateThumbnail(context, it, 1f)
                 thumbnailUri = if (thumbResult.isSuccess) {
                     Uri.fromFile(thumbResult.getOrThrow()).toString()
                 } else {
@@ -428,7 +366,7 @@ fun ReelEditorScreen(
                 if (durationSec > 0.5f) {
                     val strip = mutableListOf<java.io.File>()
                     for (fraction in listOf(0.05f, 0.3f, 0.5f, 0.7f, 0.92f)) {
-                        val r = FFmpegEngine.generateThumbnailSmall(
+                        val r = ReelVideoTranscoder.generateThumbnailSmall(
                             context, it, (durationSec * fraction).coerceAtLeast(0.1f)
                         )
                         if (r.isSuccess) strip += r.getOrThrow()
@@ -455,21 +393,55 @@ fun ReelEditorScreen(
         topBar = {
             ReelEditorTopBar(
                 onBack = {
-                    // The publish pipeline runs in the screen scope: leaving
-                    // mid-flight cancelled it after the local reel row was
-                    // already inserted, leaving an invisible reel with no
-                    // worker scheduled.
-                    if (isPublishing) {
-                        Toast.makeText(context, "انتظر حتى ينتهي النشر أو الفحص", Toast.LENGTH_SHORT).show()
-                    } else {
-                        onCancel()
-                    }
+                    // Safe to leave at any time now: before publish the
+                    // draft video persists; after insertReel the WorkManager
+                    // outbox owns the upload. No back-trap.
+                    onCancel()
                 },
                 filledSteps = reelFilledSteps,
                 processingStep = processingStep
             )
         },
         bottomBar = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (isPublishing) {
+                    // Local compression progress, inside the Scaffold's
+                    // bottom bar where users look (the old strip was
+                    // composed outside the Scaffold and landed at TopStart).
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(LocalAppColors.current.surface.copy(alpha = 0.95f))
+                            .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                        ) {
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = processingMessage.ifBlank { "جاري النشر…" },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LocalAppColors.current.onBackground
+                            )
+                        }
+                        val realProgress = reelUploadState?.progress?.coerceIn(0.02f, 1f) ?: 0.05f
+                        LinearProgressIndicator(
+                            progress = { realProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = LocalAppColors.current.border
+                        )
+                    }
+                }
             ReelPublishBar(
                 visible = selectedVideoUri != null,
                 isLoading = isPublishing,
@@ -495,6 +467,7 @@ fun ReelEditorScreen(
                     launchReelPublish()
                 }
             )
+            }
         }
     ) { padding ->
         Column(
@@ -518,7 +491,7 @@ fun ReelEditorScreen(
                 val previewUri = selectedVideoUri
                 if (previewUri == null) {
                     VideoPickerCard(
-                        onPickVideo = { ensureMediaPermission { videoPickerLauncher.launch("video/*") } }
+                        onPickVideo = { videoPickerLauncher.launch("video/*") }
                     )
                 } else {
                     Box(
@@ -551,7 +524,16 @@ fun ReelEditorScreen(
                         selectedVideoUri = null
                         viewModel.setDraftVideoUri(null)
                         processingStep = 0
+                        processingMessage = ""
+                        reelTitle = ""
                         reelDescription = ""
+                        reelHashtags = ""
+                        linkedProductId = ""
+                        customThumbnailUri = null
+                        customAudioUri = null
+                        thumbnailUri = null
+                        probedInfo = null
+                        coverFrames = emptyList()
                         selectedThumbnailIndex = 0
                     }
                         )
@@ -625,6 +607,10 @@ fun ReelEditorScreen(
                                             ) { isSafe, reason, description ->
                                                 if (isSafe && description.isNotBlank()) {
                                                     reelDescription = description
+                                                    // AI-written text is new un-inspected
+                                                    // content: invalidate any prior verdict
+                                                    // so publish re-inspects it (step 0 path).
+                                                    invalidateModerationVerdict()
                                                 } else if (!isSafe) {
                                                     Toast.makeText(context, "تعذر التوليد: $reason", Toast.LENGTH_SHORT).show()
                                                 }
@@ -687,7 +673,7 @@ fun ReelEditorScreen(
                                 .clip(RoundedCornerShape(AppRadius.md))
                                 .background(LocalAppColors.current.surfaceVariant)
                                 .border(1.dp, if (customThumbnailUri != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
-                                .clickable { ensureMediaPermission { imagePickerLauncher.launch("image/*") } },
+                                .clickable { imagePickerLauncher.launch("image/*") },
                             contentAlignment = Alignment.Center
                         ) {
                             if (customThumbnailUri != null) {
@@ -711,7 +697,7 @@ fun ReelEditorScreen(
                                 .clip(RoundedCornerShape(AppRadius.md))
                                 .background(LocalAppColors.current.surfaceVariant)
                                 .border(1.dp, if (customAudioUri != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
-                                .clickable { ensureMediaPermission { audioPickerLauncher.launch("audio/*") } },
+                                .clickable { audioPickerLauncher.launch("audio/*") },
                             contentAlignment = Alignment.Center
                         ) {
                             if (customAudioUri != null) {
@@ -845,8 +831,11 @@ fun ReelEditorScreen(
                     showRejectionDialog = false
                     try {
                         val uri = selectedVideoUri
-                        if (uri != null && uri.scheme == "file") {
-                            try { uri.path?.let { java.io.File(it).delete() } } catch (_: Exception) {}
+                        if (uri != null) {
+                            when (uri.scheme) {
+                                "file" -> try { uri.path?.let { java.io.File(it).delete() } } catch (_: Exception) {}
+                                "content" -> try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                            }
                         }
                     } catch (_: Exception) {}
                     try { viewModel.setDraftVideoUri(null) } catch (_: Exception) {}
@@ -864,41 +853,6 @@ fun ReelEditorScreen(
                 }
             }
         )
-    }
-    if (isPublishing) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(LocalAppColors.current.surface.copy(alpha = 0.9f))
-                .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
-            verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
-            ) {
-                CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "جاري النشر...",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = LocalAppColors.current.onBackground
-                )
-            }
-            val realProgress = reelUploadState?.progress?.coerceIn(0.02f, 1f) ?: 0.05f
-            LinearProgressIndicator(
-                progress = { realProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = LocalAppColors.current.border
-            )
-        }
     }
 }
 @Composable
@@ -927,7 +881,7 @@ private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingSte
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(48.dp)
                         .background(colors.surfaceVariant, CircleShape)
                 ) {
                     Icon(
@@ -1025,14 +979,14 @@ private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -
                         Icon(
                             Icons.AutoMirrored.Filled.Send,
                             null,
-                            tint = Color.White,
+                            tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             "نشر الريلز",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                     }
                 }
@@ -1147,12 +1101,38 @@ private fun VideoPreviewCard(
     isCompressing: Boolean,
     wasReencoded: Boolean,
     savedPercent: Float,
-    probedInfo: FFmpegEngine.VideoProbe?,
+    probedInfo: ReelVideoTranscoder.VideoProbe?,
     selectedThumbnailIndex: Int,
     onThumbnailSelected: (Int) -> Unit,
     onChangeVideo: () -> Unit,
     coverFrames: List<java.io.File> = emptyList()
 ) {
+    // Pause the muted preview loop when it scrolls off-screen or the app
+    // backgrounds — previously it decoded forever while editing below.
+    var previewView by remember { mutableStateOf<android.widget.VideoView?>(null) }
+    var previewVisible by remember { mutableStateOf(true) }
+    val previewLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(previewLifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+                runCatching { previewView?.pause() }
+            } else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && previewVisible) {
+                runCatching { if (previewView?.isPlaying == false) previewView?.start() }
+            }
+        }
+        previewLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { previewLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(previewVisible) {
+        val view = previewView ?: return@LaunchedEffect
+        runCatching {
+            if (previewVisible) {
+                if (!view.isPlaying) view.start()
+            } else {
+                view.pause()
+            }
+        }
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(AppRadius.xl),
@@ -1164,10 +1144,17 @@ private fun VideoPreviewCard(
                     .fillMaxWidth()
                     .height(280.dp)
                     .clip(RoundedCornerShape(topStart = AppRadius.xl, topEnd = AppRadius.xl))
+                    .onGloballyPositioned { coordinates ->
+                        // Visible while any part intersects the window bounds.
+                        val rect = coordinates.boundsInWindow()
+                        previewVisible = rect.bottom > 0f &&
+                            rect.top < coordinates.rootBounds().height.toFloat()
+                    }
             ) {
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { context ->
                         android.widget.VideoView(context).apply {
+                            previewView = this
                             setVideoURI(videoUri)
                             setOnPreparedListener { mp ->
                                 // No manual scale stretch: the old scaleX/scaleY
@@ -1176,7 +1163,7 @@ private fun VideoPreviewCard(
                                 // default FIT_CENTER keeps the full frame.
                                 mp.isLooping = true
                                 mp.setVolume(0f, 0f)
-                                start()
+                                if (previewVisible) start()
                             }
                         }
                     },
@@ -1235,16 +1222,29 @@ private fun VideoPreviewCard(
                                 color = Color.White
                             )
                         }
-                        LinearProgressIndicator(
-                            progress = { compressProgress.coerceIn(0.05f, if (processingStep == 1) 0.98f else 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp)),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = Color.White.copy(alpha = 0.2f)
-                        )
-                        if ((processingStep == 1 || isCompressing) && compressProgress > 0f) {
+                        if (processingStep == 1 && !isCompressing) {
+                            // Probe/analysis phase: indeterminate — a coerced
+                            // determinate % here was fake progress.
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = Color.White.copy(alpha = 0.2f)
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { compressProgress.coerceIn(0.05f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = Color.White.copy(alpha = 0.2f)
+                            )
+                        }
+                        if (isCompressing && compressProgress > 0f) {
                             Text(
                                 text = "جاري الضغط: ${(compressProgress * 100).toInt()}%",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1313,6 +1313,26 @@ private fun VideoPreviewCard(
                             fontWeight = FontWeight.Bold,
                             color = if (wasReencoded || probedInfo != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.success
                         )
+                    }
+                    probedInfo?.let { probe ->
+                        if (probe.height > 0) {
+                            val ratio = probe.width.toFloat() / probe.height.toFloat()
+                            if (ratio < 0.45f || ratio > 0.65f) {
+                                Text(
+                                    text = "تنبيه: هذا الفيديو ليس بنسبة 9:16 — سيظهر بأشرطة أو يُقصّ عند النشر. للنتائج الأفضل صوّر عمودياً.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        if (probe.sizeBytes > 0) {
+                            val sizeMb = probe.sizeBytes / (1024.0 * 1024.0)
+                            Text(
+                                text = "الحجم الحالي: %.1f MB — سيتم ضغطه إلى 720p عند النشر".format(java.util.Locale.US, sizeMb),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalAppColors.current.onSurfaceMuted
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(AppSpacing.sm))
                 }

@@ -12,10 +12,14 @@ import coil3.request.CachePolicy
 import okio.Path.Companion.toOkioPath
 import com.example.BuildConfig
 import com.example.core.di.CertPinning
-import com.example.data.ai.remote.TokenStore
+import com.example.core.security.TokenStore
 import com.example.data.calls.CallRepository
 import com.example.data.sync.SyncManager
+import com.example.core.common.ApplicationScope
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import javax.inject.Inject
@@ -27,6 +31,9 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     lateinit var secureStorage: com.example.core.security.SecureStorage
     @Inject
     lateinit var callRepository: com.example.data.calls.CallRepository
+    @Inject
+    @ApplicationScope
+    lateinit var appScope: CoroutineScope
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -51,26 +58,21 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
                     val isFirstPartyHost = apiHost.isNotEmpty() &&
                         targetUrl.host.equals(apiHost, ignoreCase = true)
                     if (isFirstPartyHost &&
-                        ::secureStorage.isInitialized &&
                         targetUrl.encodedPath.contains("/media/private/")
                     ) {
-                        val token = secureStorage.getStringSafe(
-                            com.example.core.security.SecureStorage.KEY_AUTH_TOKEN
-                        )
+                        // F-13: memory-cached token only — no per-request
+                        // Keystore/decrypt round-trip in the image pipeline.
+                        val token = TokenStore.getToken()
                         if (!token.isNullOrBlank()) {
                             reqBuilder.header("Authorization", "Bearer $token")
                         }
                     }
                 } catch (_: Exception) {}
-                if (BuildConfig.DEBUG) {
-                    reqBuilder.header("ngrok-skip-browser-warning", "true")
-                } else {
-                    // A release build can be pointed at the tunnel domain as
-                    // well. Without this header ngrok answers the image
-                    // request with its HTML interstitial and Coil fails to
-                    // decode it.
-                    com.example.core.di.TunnelHeaders.apply(reqBuilder, targetUrl.host)
-                }
+                // F-30: host-scoped tunnel header in every build type (debug
+                // previously sent it to ALL hosts). A release build pointed
+                // at a tunnel domain needs it too, or ngrok answers the
+                // image request with its HTML interstitial.
+                com.example.core.di.TunnelHeaders.apply(reqBuilder, targetUrl.host)
                 chain.proceed(reqBuilder.build())
             }
             .build()
@@ -105,7 +107,10 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
         secureStorage.warmUpAsync()
         TokenStore.bind(secureStorage)
         CallRepository.bind(callRepository)
-        SyncManager(this)
+        // F-03: WorkManager.getInstance() inside SyncManager.<init>
+        // synchronously initializes WorkManager + opens its DB — never on
+        // the main thread during Application.onCreate.
+        appScope.launch(Dispatchers.IO) { SyncManager(applicationContext) }
         initCrashReporting()
     }
 
@@ -123,6 +128,14 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     private fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            // F-12: report to Crashlytics FIRST. The file write below can be
+            // cut short when the runtime kills the dying process; the remote
+            // report must not depend on local disk I/O completing.
+            try {
+                com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                    .recordException(throwable)
+            } catch (_: Throwable) {
+            }
             try {
                 val dir = java.io.File(filesDir, "crashes").apply { mkdirs() }
                 val stamp = java.text.SimpleDateFormat(
@@ -144,12 +157,13 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
                     ?.forEach { runCatching { it.delete() } }
             } catch (_: Throwable) {
             }
-            try {
-                com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
-                    .recordException(throwable)
-            } catch (_: Throwable) {
+            if (previous != null) {
+                previous.uncaughtException(thread, throwable)
+            } else {
+                // No previous handler: returning would leave a zombie
+                // process with a dead thread. Kill explicitly.
+                android.os.Process.killProcess(android.os.Process.myPid())
             }
-            previous?.uncaughtException(thread, throwable)
         }
     }
 

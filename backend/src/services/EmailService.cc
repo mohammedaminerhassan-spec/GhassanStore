@@ -55,10 +55,64 @@ long long bumpLocal(const std::string& key, int windowSec) {
     }
     return e.count;
 }
-long long bumpCounter(const std::string& key, int windowSec) {
+long long bumpCounter(const std::string& key, int windowSec, bool& fromRedis) {
     long long n = 0;
-    if (::utils::RedisCache::instance().incrWithTtl(key, windowSec, n)) return n;
+    fromRedis = ::utils::RedisCache::instance().incrWithTtl(key, windowSec, n);
+    if (fromRedis) return n;
     return bumpLocal(key, windowSec);
+}
+// Undo one bumpCounter charge (provider 4xx: the send never happened, so the
+// attempt must not burn the recipient's/global budget). Redis tier uses a
+// best-effort read-modify-write decrement (no DECR API in RedisCache); the
+// re-armed TTL approximates the remaining window — acceptable for a limiter.
+void refundCounter(const std::string& key, int windowSec, bool fromRedis) {
+    if (!fromRedis) {
+        std::lock_guard<std::mutex> lk(g_localMtx);
+        auto it = g_local.find(key);
+        if (it != g_local.end() && it->second.count > 0) --it->second.count;
+        return;
+    }
+    std::string cur;
+    if (!::utils::RedisCache::instance().get(key, cur)) return;
+    long long n = 0;
+    try { n = std::stoll(cur); } catch (...) { return; }
+    if (n <= 0) return;
+    ::utils::RedisCache::instance().set(key, std::to_string(n - 1), windowSec);
+}
+// Strict-enough address validation for an outbound-only sender: exactly one
+// '@', bounded local part without dot edge cases, dotted domain with valid
+// labels and an alphabetic TLD of >=2 chars, no whitespace/control/brackets.
+bool isValidEmailAddress(const std::string& to) {
+    if (to.size() < 3 || to.size() > 320) return false;
+    const auto at = to.find('@');
+    if (at == std::string::npos || at != to.rfind('@')) return false;
+    if (at == 0 || at > 64) return false;
+    const std::string local = to.substr(0, at);
+    const std::string domain = to.substr(at + 1);
+    if (domain.empty() || domain.size() > 253) return false;
+    if (local.front() == '.' || local.back() == '.' || local.find("..") != std::string::npos) return false;
+    for (unsigned char c : local) {
+        if (c <= 0x20 || c == 0x7f || c == '"' || c == '(' || c == ')' || c == ',' ||
+            c == ':' || c == ';' || c == '<' || c == '>' || c == '[' || c == ']' || c == '\\') return false;
+    }
+    if (domain.find('.') == std::string::npos) return false;
+    size_t start = 0;
+    std::string tld;
+    while (start <= domain.size()) {
+        const size_t dot = domain.find('.', start);
+        const std::string label = domain.substr(start, dot == std::string::npos ? std::string::npos : dot - start);
+        if (label.empty() || label.size() > 63) return false;
+        if (label.front() == '-' || label.back() == '-') return false;
+        for (unsigned char c : label) {
+            if (!(std::isalnum(c) || c == '-')) return false;
+        }
+        tld = label;
+        if (dot == std::string::npos) break;
+        start = dot + 1;
+    }
+    if (tld.size() < 2) return false;
+    for (unsigned char c : tld) if (!std::isalpha(c)) return false;
+    return true;
 }
 const char* envValue(const char* primary, const char* fallback) {
     const char* v = std::getenv(primary);
@@ -73,7 +127,7 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
         const char* from = envValue("RESEND_FROM_EMAIL", "RESET_FROM_EMAIL");
         if (!key || !*key || !from || !*from || to.empty()) return false;
         if (to.size() > 320 || subject.size() > 200 || textBody.size() > 10000) return false;
-        if (to.find('@') == std::string::npos) return false;
+        if (!isValidEmailAddress(to)) return false;
         if (to.find_first_of("\r\n") != std::string::npos) return false;
         if (subject.find_first_of("\r\n") != std::string::npos) return false;
         // Canonical lowercase key: case variants of the same address must
@@ -86,14 +140,16 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
         static ::utils::CircuitBreaker breaker(10, std::chrono::seconds(30));
         if (!breaker.allow()) return false;
         ::utils::CircuitBreaker::ProbeGuard probeGuard(breaker);
-        const long long perRecipient = bumpCounter("email:to:" + toKey, 3600);
+        bool recipientFromRedis = false, globalFromRedis = false;
+        const long long perRecipient = bumpCounter("email:to:" + toKey, 3600, recipientFromRedis);
         if (perRecipient >= 0 && perRecipient > kPerRecipientHourlyLimit) {
             LOG_WARN << "EmailService: hourly limit reached for recipient";
             return false;
         }
-        const long long global = bumpCounter("email:global", 60);
+        const long long global = bumpCounter("email:global", 60, globalFromRedis);
         if (global >= 0 && global > kGlobalPerMinuteLimit) {
             LOG_WARN << "EmailService: global per-minute limit reached";
+            refundCounter("email:to:" + toKey, 3600, recipientFromRedis);
             return false;
         }
         ::utils::JsonBuilder bodyB;
@@ -109,9 +165,18 @@ bool EmailService::send(const std::string& to, const std::string& subject, const
             probeGuard.dismiss();
             return true;
         }
-        if (resp.code == 0 || resp.code >= 500) {
+        // 401/403 = bad API key/configuration: count toward the breaker so a
+        // broken credential fails fast instead of paying a provider RTT (and
+        // quota) on every send. Other 4xx are request-specific.
+        if (resp.code == 0 || resp.code >= 500 || resp.code == 401 || resp.code == 403) {
             breaker.onFailure();
             probeGuard.dismiss();
+        }
+        if (resp.code >= 400 && resp.code < 500) {
+            // Provider rejected the send itself: refund both quota bumps so a
+            // malformed-address/provider-config error cannot burn budgets.
+            refundCounter("email:to:" + toKey, 3600, recipientFromRedis);
+            refundCounter("email:global", 60, globalFromRedis);
         }
         // Do not log the recipient address or the provider's free-form reason:
         // both can contain PII (and providers often echo the message).

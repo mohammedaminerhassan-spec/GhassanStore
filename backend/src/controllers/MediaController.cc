@@ -135,6 +135,21 @@ std::string publicObjectKey(const std::string& ext) {
     std::strftime(buf, sizeof(buf), "%Y/%m", &tmUtc);
     return std::string("media/public/") + buf + "/" + drogon::utils::getUuid() + ext;
 }
+// Non-throwing upload-file removal with failure logging (the throwing
+// std::filesystem::remove overload could escape mid-cleanup paths).
+void removeUploadFile(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    if (ec) LOG_WARN << "media: failed to remove rejected upload file: " << ec.message();
+}
+// Migration 62 §14: cap-enforcing reserve_upload_bytes raises SQLSTATE
+// 53400 ('quota_exceeded…') and reserves nothing. Drogon surfaces the
+// Postgres message in the exception text (no sqlstate accessor in-repo),
+// so match both the code and the message token.
+bool isQuotaExceededError(const std::exception& e) {
+    const std::string w = e.what();
+    return w.find("53400") != std::string::npos || w.find("quota_exceeded") != std::string::npos;
+}
 }
 void MediaController::periodicCleanup() {
     int retainDays = 7;
@@ -143,7 +158,11 @@ void MediaController::periodicCleanup() {
     if (const char* e = std::getenv("MEDIA_ORPHAN_GRACE_DAYS")) { try { orphanDays = std::stoi(e); } catch (...) {} }
     try {
         ::utils::MediaCleanup::sweepExpired(retainDays, orphanDays, 300);
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        LOG_WARN << "media periodicCleanup sweep failed: " << e.what();
+    } catch (...) {
+        LOG_WARN << "media periodicCleanup sweep failed: unknown error";
+    }
 }
 void MediaController::upload(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     ::utils::offloadCallback(::utils::WorkerPools::mediaPool(),
@@ -212,7 +231,11 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
     std::string subDir = base + (isPrivate ? "/private" : "/products");
     try {
         std::filesystem::create_directories(subDir);
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        LOG_ERROR << "media upload: could not create upload dir " << subDir << ": " << e.what();
+    } catch (...) {
+        LOG_ERROR << "media upload: could not create upload dir " << subDir;
+    }
     std::string cdnUrl;
     long long byteSize = 0;
     std::string mimeType;
@@ -258,19 +281,25 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         try {
-            auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid, std::to_string(fileLen));
+            auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint,$3::bigint) AS total", uid, std::to_string(fileLen), std::to_string(quotaMb * 1024 * 1024));
             if (qr.empty() || qr[0]["total"].isNull()) {
-                try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
+                try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) { LOG_WARN << "media: quota release failed uid=" << uid << " bytes=" << fileLen; }
                 LOG_ERROR << "Upload rejected: quota reservation returned no result";
                 auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
             const long long total = qr[0]["total"].as<long long>();
             if (total > quotaMb * 1024 * 1024) {
-                try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) {}
+                try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(fileLen)); } catch (...) { LOG_WARN << "media: quota release failed uid=" << uid << " bytes=" << fileLen; }
                 auto r = ::utils::jsonError("quota_exceeded"); r->setStatusCode(k429TooManyRequests); cb(r); return;
             }
             quotaReserved = true;
             reservedBytes = fileLen;
+        } catch (const std::exception& e) {
+            if (isQuotaExceededError(e)) {
+                auto r = ::utils::jsonError("quota_exceeded"); r->setStatusCode(k429TooManyRequests); cb(r); return;
+            }
+            LOG_ERROR << "Upload rejected: upload quota store unavailable: " << e.what();
+            auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         } catch (...) {
             LOG_ERROR << "Upload rejected: upload quota store unavailable (apply 07_media_quota.sql)";
             auto r = ::utils::jsonError("storage_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
@@ -290,7 +319,7 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             sizeOk = byteSize > 0;
         } catch (...) { sizeOk = false; }
         if (!sizeOk) {
-            releaseQuota(); std::filesystem::remove(savePath);
+            releaseQuota(); removeUploadFile(savePath);
             auto r = ::utils::jsonError("upload failed"); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
         if (byteSize != fileLen && quotaReserved) {
@@ -298,29 +327,35 @@ void MediaController::uploadBlocking(const HttpRequestPtr& req, std::function<vo
             if (delta > 0) {
                 bool overQuota = false;
                 try {
-                    auto ar = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid, std::to_string(delta));
+                    auto ar = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint,$3::bigint) AS total", uid, std::to_string(delta), std::to_string(quotaMb * 1024 * 1024));
                     const long long total = ar.empty() ? 0 : ar[0]["total"].as<long long>();
                     overQuota = total > quotaMb * 1024 * 1024;
-                    if (overQuota) { try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(delta)); } catch (...) {} }
+                    if (overQuota) { try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(delta)); } catch (...) { LOG_WARN << "media: quota release failed uid=" << uid << " bytes=" << delta; } }
                     else { reservedBytes = byteSize; }
+                } catch (const std::exception& e) {
+                    // 53400 (cap) and any store failure fail closed: the
+                    // overQuota branch below answers 429 quota_exceeded and
+                    // releases the initial reservation.
+                    if (!isQuotaExceededError(e)) LOG_WARN << "media: delta quota reserve failed uid=" << uid << ": " << e.what();
+                    overQuota = true;
                 } catch (...) { overQuota = true; }
                 if (overQuota) {
-                    releaseQuota(); std::filesystem::remove(savePath);
+                    releaseQuota(); removeUploadFile(savePath);
                     auto r = ::utils::jsonError("quota_exceeded"); r->setStatusCode(k429TooManyRequests); cb(r); return;
                 }
             } else {
-                try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(-delta)); } catch (...) {}
+                try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(-delta)); } catch (...) { LOG_WARN << "media: quota release failed uid=" << uid << " bytes=" << -delta; }
                 reservedBytes = byteSize;
             }
         }
         if (!::utils::MediaCleanup::validateFileSignature(savePath, ext, byteSize)) {
-            releaseQuota(); std::filesystem::remove(savePath);
+            releaseQuota(); removeUploadFile(savePath);
             auto r = ::utils::jsonError("invalid file content"); r->setStatusCode(k400BadRequest); cb(r); return;
         }
         mimeType = ::utils::MediaCleanup::mimeForExtension(ext);
         cdnUrl = isPrivate ? ::utils::MediaCleanup::privateUrlFor(newName) : ::utils::MediaCleanup::publicUrlFor(newName);
         if (!::utils::MediaCleanup::registerUpload(quotaDb, ::utils::StorageKind::Local, assetKind, uid, newName, "", byteSize, mimeType)) {
-            releaseQuota(); std::filesystem::remove(savePath);
+            releaseQuota(); removeUploadFile(savePath);
             auto r = ::utils::jsonError("upload failed"); r->setStatusCode(k500InternalServerError); cb(r); return;
         }
         break;
@@ -434,8 +469,8 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     // never intends to send.
     const long long quotaMb = envQuotaMb();
     try {
-        auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint) AS total", uid,
-                                       std::to_string(size));
+        auto qr = quotaDb->execSqlSync("SELECT reserve_upload_bytes($1,$2::bigint,$3::bigint) AS total", uid,
+                                       std::to_string(size), std::to_string(quotaMb * 1024 * 1024));
         if (qr.empty() || qr[0]["total"].isNull()) {
             auto r = ::utils::jsonError("storage_unavailable");
             r->setStatusCode(k503ServiceUnavailable);
@@ -446,12 +481,24 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         if (total > quotaMb * 1024 * 1024) {
             try {
                 quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size));
-            } catch (...) {}
+            } catch (...) { LOG_WARN << "media presign: quota release failed uid=" << uid << " bytes=" << size; }
             auto r = ::utils::jsonError("quota_exceeded");
             r->setStatusCode(k429TooManyRequests);
             cb(r);
             return;
         }
+    } catch (const std::exception& e) {
+        if (isQuotaExceededError(e)) {
+            auto r = ::utils::jsonError("quota_exceeded");
+            r->setStatusCode(k429TooManyRequests);
+            cb(r);
+            return;
+        }
+        LOG_ERROR << "media presign: quota store unavailable: " << e.what();
+        auto r = ::utils::jsonError("storage_unavailable");
+        r->setStatusCode(k503ServiceUnavailable);
+        cb(r);
+        return;
     } catch (...) {
         auto r = ::utils::jsonError("storage_unavailable");
         r->setStatusCode(k503ServiceUnavailable);
@@ -464,7 +511,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
     if (!presigner.presignPut(objectKey, contentType, size, upload, error)) {
         try {
             quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size));
-        } catch (...) {}
+        } catch (...) { LOG_WARN << "media presign: quota release failed uid=" << uid << " bytes=" << size; }
         auto r = ::utils::jsonError(error.empty() ? "presign_failed" : error);
         r->setStatusCode(k400BadRequest);
         cb(r);
@@ -489,7 +536,7 @@ void MediaController::presignBlocking(const HttpRequestPtr& req, std::function<v
         LOG_ERROR << "presign: could not register the asset: unknown database error";
     }
     if (!assetRegistered) {
-        try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size)); } catch (...) {}
+        try { quotaDb->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size)); } catch (...) { LOG_WARN << "media presign: quota release failed uid=" << uid << " bytes=" << size; }
         auto r = ::utils::jsonError("asset_registration_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
     }
     ::utils::JsonBuilder out;
@@ -624,11 +671,15 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
                         } else {
                             LOG_WARN << "media complete: object delete unavailable key=" << objectKey << " err=" << signError;
                         }
-                    } catch (...) {}
+                    } catch (...) {
+                        LOG_WARN << "media complete: object delete cleanup threw for key=" << objectKey;
+                    }
                 }
             } catch (const std::exception& e) {
                 LOG_WARN << "media complete: could not release failed upload reservation: " << e.what();
-            } catch (...) {}
+            } catch (...) {
+                LOG_WARN << "media complete: could not release failed upload reservation: unknown error";
+            }
         };
 
         // The completion callback is untrusted: HEAD the signed object URL
@@ -638,6 +689,7 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         std::string headUrl;
         std::string signError;
         if (!presigner.presignHead(objectKey, headUrl, signError)) {
+            LOG_WARN << "media complete: presignHead failed key=" << objectKey << " err=" << signError;
             auto r = ::utils::jsonError("storage_verification_unavailable");
             r->setStatusCode(k503ServiceUnavailable);
             cb(r);
@@ -646,6 +698,9 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         ::utils::HttpClient http;
         const auto remote = http.head(headUrl, 8);
         if (remote.code < 200 || remote.code >= 300) {
+            LOG_WARN << "media complete: signed HEAD key=" << objectKey << " HTTP=" << remote.code
+                     << " err=" << remote.error << " cl=" << remote.contentLength
+                     << " ct=" << remote.contentType;
             if (remote.code == 404) releaseUnattachedReservation();
             auto r = ::utils::jsonError(remote.code == 404 ? "upload_not_found" : "storage_verification_failed");
             r->setStatusCode(remote.code == 404 ? k409Conflict : k503ServiceUnavailable);
@@ -654,6 +709,8 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         }
         // Missing Content-Length is inconclusive, so keep the reservation for retry.
         if (remote.contentLength < 0) {
+            LOG_WARN << "media complete: signed HEAD without Content-Length key=" << objectKey
+                     << " ct=" << remote.contentType;
             auto r = ::utils::jsonError("storage_verification_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         if (remote.contentLength != size) {
@@ -679,6 +736,8 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
                 norm.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
             }
             if (norm.empty()) {
+                LOG_WARN << "media complete: signed HEAD without Content-Type key=" << objectKey
+                         << " rawCt='" << remote.contentType << "'";
                 auto r = ::utils::jsonError("storage_verification_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
             if (norm != expectedCt) {
@@ -698,6 +757,9 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
         const auto headerRange = http.getRange(getUrl, 0, headerEnd, 8);
         if (headerRange.code != 206 ||
             headerRange.body.size() != static_cast<std::size_t>(headerEnd + 1)) {
+            LOG_WARN << "media complete: signed GET header range key=" << objectKey
+                     << " HTTP=" << headerRange.code << " err=" << headerRange.error
+                     << " bytes=" << headerRange.body.size();
             auto r = ::utils::jsonError("storage_signature_check_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         const std::string ext = ::utils::MediaCleanup::extensionOf(objectKey);
@@ -707,6 +769,9 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             const auto tailRange = http.getRange(getUrl, tailStart, size - 1, 8);
             if (tailRange.code != 206 ||
                 tailRange.body.size() != static_cast<std::size_t>(size - tailStart)) {
+                LOG_WARN << "media complete: signed GET tail range key=" << objectKey
+                         << " HTTP=" << tailRange.code << " err=" << tailRange.error
+                         << " bytes=" << tailRange.body.size();
                 auto r = ::utils::jsonError("storage_signature_check_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             }
             tailBytes = tailRange.body;
@@ -728,10 +793,13 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
                 anon = probe.getRange(publicUrl, 0, 0, 3);
             }
             if (anon.code == 0) {
-                // Transport failure: do not destroy a completed upload because
-                // the probe could not reach the CDN in time.
-                LOG_WARN << "media complete: public URL probe unreachable for key=" << objectKey
-                         << " err=" << anon.error << " - keeping the upload";
+                // Transport failure fails CLOSED: an unverifiable public URL
+                // must not be acknowledged as a completed upload. The
+                // reservation is kept (no release) so completion can be
+                // retried once the CDN is reachable again.
+                LOG_WARN << "media complete: public URL probe transport failure for key=" << objectKey
+                         << " err=" << anon.error;
+                auto r = ::utils::jsonError("storage_verification_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
             } else if (anon.code < 200 || anon.code >= 300) {
                 LOG_WARN << "media complete: public URL is not anonymously readable (HTTP "
                          << anon.code << ") key=" << objectKey
@@ -749,11 +817,13 @@ void MediaController::completeBlocking(const HttpRequestPtr& req, std::function<
             assetUpdated = !updated.empty();
         } catch (const std::exception& e) {
             LOG_WARN << "media complete: could not update the asset: " << e.what();
-        } catch (...) {}
+        } catch (...) {
+            LOG_WARN << "media complete: could not update the asset: unknown error";
+        }
         if (!assetUpdated) {
             // The upload reservation belongs to this user. Releasing it is safe
             // when we cannot reattach the completed object to its registry row.
-            try { db->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size)); } catch (...) {}
+            try { db->execSqlSync("SELECT release_upload_bytes($1,$2::bigint)", uid, std::to_string(size)); } catch (...) { LOG_WARN << "media complete: quota release failed uid=" << uid << " bytes=" << size; }
             auto r = ::utils::jsonError("asset_registration_failed"); r->setStatusCode(k503ServiceUnavailable); cb(r); return;
         }
         ::utils::JsonBuilder out;
@@ -774,7 +844,7 @@ void MediaController::downloadPrivate(const HttpRequestPtr& req, std::function<v
     if (!admission.admitted()) {
         auto r = ::utils::jsonError("overloaded");
         r->setStatusCode(k503ServiceUnavailable);
-        r->addHeader("Retry-After", "2");
+        r->addHeader("Retry-After", ::utils::retryAfterFor(admission.cls()));
         cb(r);
         return;
     }

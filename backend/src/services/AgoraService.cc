@@ -61,8 +61,15 @@ std::string AgoraService::buildToken(const std::string& appId, const std::string
         LOG_WARN << "Agora buildToken: invalid channel (len=" << channel.size() << ")";
         return "";
     }
+    // Reject non-positive uids outright: uid==0 used to mint an empty-uid
+    // (wildcard) token that Agora accepts for ANY uid — a leaked token could
+    // join calls as arbitrary users. Every legitimate caller has a real
+    // positive account id.
+    if (uid <= 0) {
+        LOG_WARN << "Agora buildToken: invalid uid (must be > 0)";
+        return "";
+    }
     std::string uidStr = std::to_string(uid);
-    if (uid == 0) uidStr = "";
     uint32_t now = (uint32_t)std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     uint32_t ts = (uint32_t)expireTs;

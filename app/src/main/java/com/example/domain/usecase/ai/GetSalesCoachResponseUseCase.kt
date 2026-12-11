@@ -1,5 +1,6 @@
 package com.example.domain.usecase.ai
 import com.example.core.domain.AppError
+import com.example.core.domain.AppErrorMapper
 import com.example.core.domain.Result
 import com.example.data.ai.remote.AiApiService
 import com.example.data.ai.dto.SalesCoachRequestDto
@@ -9,6 +10,7 @@ import com.example.data.ai.dto.ReelContextDto
 import com.example.data.ai.dto.ModerationCheckRequest
 import com.example.data.ai.dto.ContentModerationResponseDto
 import com.example.data.ai.dto.PriceRangeRequestDto
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -46,10 +48,13 @@ class GetSalesCoachResponseUseCase @Inject constructor(
             if (res.isSuccessful && !res.body()?.reply.isNullOrEmpty()) {
                 Result.Success(res.body()!!.reply)
             } else {
-                Result.Error(AppError.Unknown(Exception("API Error")))
+                Result.Error(AppErrorMapper.fromHttpCode(res.code()))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
-            Result.Error(AppError.Unknown(e))
+            // F-41: typed leaves (Timeout/NoConnection/…) instead of raw Unknown.
+            Result.Error(AppErrorMapper.fromThrowable(e))
         }
     }
     suspend fun moderateContent(
@@ -70,10 +75,13 @@ class GetSalesCoachResponseUseCase @Inject constructor(
             if (res.isSuccessful && body != null) {
                 Result.Success(body)
             } else {
-                Result.Error(AppError.Unknown(Exception("API Error")))
+                Result.Error(AppErrorMapper.fromHttpCode(res.code()))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
-            Result.Error(AppError.Unknown(e))
+            // F-41: typed leaves (Timeout/NoConnection/…) instead of raw Unknown.
+            Result.Error(AppErrorMapper.fromThrowable(e))
         }
     }
     suspend fun getPriceSuggestion(
@@ -93,10 +101,13 @@ class GetSalesCoachResponseUseCase @Inject constructor(
             if (res.isSuccessful && res.body() != null) {
                 Result.Success(res.body()!!.price_range)
             } else {
-                Result.Error(AppError.Unknown(Exception("API Error")))
+                Result.Error(AppErrorMapper.fromHttpCode(res.code()))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
-            Result.Error(AppError.Unknown(e))
+            // F-41: typed leaves (Timeout/NoConnection/…) instead of raw Unknown.
+            Result.Error(AppErrorMapper.fromThrowable(e))
         }
     }
 }

@@ -81,7 +81,10 @@ fun ProductProfileThumbnail(
                 .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(7.dp))
                 .padding(horizontal = 6.dp, vertical = 3.dp)
         ) {
-            Text(formatPrice(product.price, product.currency), color = GoldLight, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = remember(product.price, product.currency) { formatPrice(product.price, product.currency) },
+                color = GoldLight, fontSize = 10.sp, fontWeight = FontWeight.Bold
+            )
         }
     }
 }

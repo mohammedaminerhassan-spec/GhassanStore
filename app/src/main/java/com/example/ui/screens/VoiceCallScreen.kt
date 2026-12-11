@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -33,6 +33,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -73,6 +78,8 @@ fun VoiceCallScreen(
     var joinInProgress by remember { mutableStateOf(false) }
     var agoraManager by remember { mutableStateOf<AgoraCallManager?>(null) }
     var remoteUid by remember { mutableStateOf<Int?>(null) }
+    var showEndConfirm by remember { mutableStateOf(false) }
+    var showPermissionRationale by remember { mutableStateOf(false) }
     val session by CallSessionManager.session.collectAsStateWithLifecycle()
     fun endCallLocally(notifyBackend: Boolean, showToast: String? = null) {
         if (finished) return
@@ -103,9 +110,10 @@ fun VoiceCallScreen(
     // channel, the foreground service or the ringing timeout - the call stayed
     // alive with no UI. Tear it down properly instead.
     BackHandler(enabled = true) {
-        // endCallLocally() already invokes onEndCall() (which pops the screen),
-        // so calling onBack() as well popped two destinations.
-        endCallLocally(true)
+        // Back used to end the call instantly (pocket/back accidents killed
+        // calls). Confirm first; a true minimise/PiP banner is beyond this
+        // screen's scope (cross-note AppNav).
+        showEndConfirm = true
     }
     fun startJoin() {
         // Read from the source-of-truth session, not a potentially older UI
@@ -129,7 +137,7 @@ fun VoiceCallScreen(
                     tokenInfo.app_id.isBlank() || tokenInfo.channel_name != s.channel ||
                     tokenInfo.expires_in <= 0 || rtcUid == null) {
                     joinInProgress = false
-                    endCallLocally(true, "ØªØ¹Ø°Ø± Ø§Ù„Ø§ØªØµØ§Ù„ Ø¨Ø®Ø§Ø¯Ù… Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø§Øª")
+                    endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
                     return@launch
                 }
                     val manager = AgoraCallManager(
@@ -157,7 +165,7 @@ fun VoiceCallScreen(
                             scope.launch {
                                 delay(6_000)
                                 if (!finished && remoteUid == null) {
-                                    endCallLocally(false, "Ø§Ù†ØªÙ‡Øª Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
+                                    endCallLocally(false, "انتهت المكالمة")
                                 }
                             }
                         }
@@ -166,7 +174,7 @@ fun VoiceCallScreen(
                             // the teardown touches UI state, Toasts and
                             // navigation, so marshal it to the main thread.
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                endCallLocally(true, "Ø®Ø·Ø£ ÙÙŠ Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø© ($code)")
+                                endCallLocally(true, "خطأ في المكالمة ($code)")
                             }
                         }
                     }
@@ -183,7 +191,7 @@ fun VoiceCallScreen(
                 throw e
             } catch (_: Exception) {
                 joinInProgress = false
-                endCallLocally(true, "ØªØ¹Ø°Ø± Ø§Ù„Ø§ØªØµØ§Ù„ Ø¨Ø®Ø§Ø¯Ù… Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø§Øª")
+                endCallLocally(true, "تعذر الاتصال بخادم المكالمات")
             }
         }
     }
@@ -195,9 +203,9 @@ fun VoiceCallScreen(
             val s = CallSessionManager.session.value
             if (s != null && (!s.isOutgoing || CallSessionManager.state.value == CallSessionManager.State.CONNECTED)) startJoin()
         } else {
-            // Tell the backend too, otherwise the callee keeps ringing until
-            // the stale-call sweeper expires it.
-            endCallLocally(true, "Ù…Ø·Ù„ÙˆØ¨ Ø¥Ø°Ù† Ø§Ù„Ù…ÙŠÙƒØ±ÙˆÙÙˆÙ† Ù„Ø¥Ø¬Ø±Ø§Ø¡ Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
+            // Rationale first (retry/settings) instead of killing the call
+            // intent on first denial; ending remains one tap away.
+            showPermissionRationale = true
         }
     }
     fun ensureAudioPermission() {
@@ -211,7 +219,7 @@ fun VoiceCallScreen(
     }
     LaunchedEffect(Unit) {
         if (userId.isBlank() && CallSessionManager.session.value == null) {
-            Toast.makeText(context, "ØªØ¹Ø°Ø± Ø¨Ø¯Ø¡ Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©: Ù…Ø¹Ø±Ù Ø§Ù„Ù…Ø³ØªØ®Ø¯Ù… ÙØ§Ø±Øº", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "تعذر بدء المكالمة: معرف المستخدم فارغ", Toast.LENGTH_SHORT).show()
             onEndCall()
             return@LaunchedEffect
         }
@@ -225,7 +233,7 @@ fun VoiceCallScreen(
         } else {
             val call = CallRepository.createCall(userId, "voice")
             if (call == null || call.channel.isBlank()) {
-                Toast.makeText(context, "ØªØ¹Ø°Ø± Ø¨Ø¯Ø¡ Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "تعذر بدء المكالمة", Toast.LENGTH_SHORT).show()
                 onEndCall()
                 return@LaunchedEffect
             }
@@ -275,24 +283,24 @@ fun VoiceCallScreen(
                 }
                 is CallSignalEvent.PeerDeclined -> {
                     if (event.callId == CallSessionManager.session.value?.callId) {
-                        endCallLocally(true, "Ø±ÙØ¶ Ø§Ù„Ø·Ø±Ù Ø§Ù„Ø¢Ø®Ø± Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
+                        endCallLocally(true, "رفض الطرف الآخر المكالمة")
                     }
                 }
                 is CallSignalEvent.PeerEnded -> {
                     if (event.callId == CallSessionManager.session.value?.callId) {
-                        endCallLocally(false, "Ø§Ù†ØªÙ‡Øª Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
+                        endCallLocally(false, "انتهت المكالمة")
                     }
                 }
                 is CallSignalEvent.CallFailed -> {
                     // Guard like every other event: a stale failure for another
                     // call must not tear down the active one.
                     if (event.callId == CallSessionManager.session.value?.callId) {
-                        endCallLocally(true, "ÙØ´Ù„Øª Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©")
+                        endCallLocally(true, "فشلت المكالمة")
                     }
                 }
                 is CallSignalEvent.PeerMissed -> {
                     if (event.callId == CallSessionManager.session.value?.callId) {
-                        endCallLocally(false, "Ù…ÙƒØ§Ù„Ù…Ø© ÙØ§Ø¦ØªØ©")
+                        endCallLocally(false, "مكالمة فائتة")
                     }
                 }
                 else -> {}
@@ -304,52 +312,118 @@ fun VoiceCallScreen(
         if (s != null && s.isOutgoing && !isCallActive) {
             delay(60_000)
             if (!finished && !isCallActive) {
-                endCallLocally(true, "Ù„Ø§ ÙŠÙˆØ¬Ø¯ Ø±Ø¯")
+                endCallLocally(true, "لا يوجد رد")
             }
         }
     }
+    var callStartedAtMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(isCallActive) {
-        while (isCallActive) {
-            delay(1000)
-            callDuration++
+        if (isCallActive) {
+            callStartedAtMs = android.os.SystemClock.elapsedRealtime()
+            while (isCallActive) {
+                // Wall-clock based: delay(1000)+increment drifts minutes
+                // over a long call.
+                callDuration = ((android.os.SystemClock.elapsedRealtime() - callStartedAtMs) / 1000).toInt()
+                delay(1000)
+            }
         }
+    }
+    if (showEndConfirm) {
+        AlertDialog(
+            onDismissRequest = { showEndConfirm = false },
+            title = { Text("إنهاء المكالمة؟") },
+            text = { Text("سيتم إنهاء المكالمة مع $callerName.") },
+            confirmButton = {
+                Button(onClick = {
+                    showEndConfirm = false
+                    endCallLocally(true)
+                }) { Text("إنهاء") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEndConfirm = false }) { Text("البقاء في المكالمة") }
+            }
+        )
+    }
+    if (showPermissionRationale) {
+        AlertDialog(
+            onDismissRequest = { showPermissionRationale = false },
+            title = { Text("إذن الميكروفون مطلوب") },
+            text = { Text("لا يمكن إجراء المكالمة دون الميكروفون. يمكنك تفعيل الإذن من إعدادات التطبيق أو المحاولة مجدداً.") },
+            confirmButton = {
+                Button(onClick = {
+                    showPermissionRationale = false
+                    val intent = android.content.Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", context.packageName, null)
+                    )
+                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }
+                }) { Text("فتح الإعدادات") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        showPermissionRationale = false
+                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }) { Text("المحاولة مجدداً") }
+                    TextButton(onClick = {
+                        showPermissionRationale = false
+                        endCallLocally(true, "مطلوب إذن الميكروفون لإجراء المكالمة")
+                    }) { Text("إلغاء المكالمة") }
+                }
+            }
+        )
     }
     val minutes = callDuration / 60
     val seconds = callDuration % 60
     val durationText = "%02d:%02d".format(minutes, seconds)
     val infiniteTransition = rememberInfiniteTransition(label = "voice_call")
-    val pulse by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "avatar_pulse"
-    )
-    val rippleScales = (0..2).map { i ->
+    // Animations only exist while the call is active; while ringing the
+    // infinite ticker previously ran (and janked/burned battery) unused.
+    val pulse: State<Float> = if (isCallActive) {
         infiniteTransition.animateFloat(
-            initialValue = 0.8f,
-            targetValue = 1.7f,
+            initialValue = 1f,
+            targetValue = 1.08f,
             animationSpec = infiniteRepeatable(
-                animation = tween(1800),
-                repeatMode = RepeatMode.Restart,
-                initialStartOffset = StartOffset(i * 600)
+                animation = tween(900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
             ),
-            label = "ripple_$i"
+            label = "avatar_pulse"
         )
+    } else {
+        remember { mutableStateOf(1f) }
     }
-    val rippleAlphas = (0..2).map { i ->
-        infiniteTransition.animateFloat(
-            initialValue = 0.4f,
-            targetValue = 0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1800),
-                repeatMode = RepeatMode.Restart,
-                initialStartOffset = StartOffset(i * 600)
-            ),
-            label = "ripple_alpha_$i"
-        )
+    val rippleScales: List<State<Float>> = if (isCallActive) {
+        (0..2).map { i ->
+            infiniteTransition.animateFloat(
+                initialValue = 0.8f,
+                targetValue = 1.7f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1800),
+                    repeatMode = RepeatMode.Restart,
+                    initialStartOffset = StartOffset(i * 600)
+                ),
+                label = "ripple_$i"
+            )
+        }
+    } else {
+        List(3) { mutableStateOf(0.8f) }
+    }
+    val rippleAlphas: List<State<Float>> = if (isCallActive) {
+        (0..2).map { i ->
+            infiniteTransition.animateFloat(
+                initialValue = 0.4f,
+                targetValue = 0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1800),
+                    repeatMode = RepeatMode.Restart,
+                    initialStartOffset = StartOffset(i * 600)
+                ),
+                label = "ripple_alpha_$i"
+            )
+        }
+    } else {
+        List(3) { mutableStateOf(0.4f) }
     }
     Box(
         modifier = Modifier
@@ -404,11 +478,15 @@ fun VoiceCallScreen(
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(Color.White.copy(alpha = 0.1f))
+                        .semantics {
+                            role = androidx.compose.ui.semantics.Role.Button
+                            contentDescription = "رجوع"
+                        }
                         .clickable(
-                        ) { endCallLocally(true) },
+                        ) { showEndConfirm = true },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -426,7 +504,7 @@ fun VoiceCallScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .scale(if (isCallActive) pulse else 1f)
+                        .scale(if (isCallActive) pulse.value else 1f)
                         .size(140.dp)
                         .clip(CircleShape)
                         .background(Brush.linearGradient(GradientBrandSoft)),
@@ -454,7 +532,7 @@ fun VoiceCallScreen(
                 label = "call_status"
             ) { active ->
                 Text(
-                    text = if (active) durationText else "Ø¬Ø§Ø±ÙŠ Ø§Ù„Ø§ØªØµØ§Ù„...",
+                    text = if (active) durationText else "جاري الاتصال...",
                     color = if (active) Success.copy(alpha = 0.9f) else BrandLight.copy(alpha = 0.8f),
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Medium
@@ -490,7 +568,7 @@ fun VoiceCallScreen(
                 ) {
                     CallControlButton(
                         icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                        label = if (isMuted) "ØªØ´ØºÙŠÙ„" else "ÙƒØªÙ…",
+                        label = if (isMuted) "تشغيل" else "كتم",
                         isActive = isMuted,
                         activeColor = Error,
                         onClick = {
@@ -500,21 +578,23 @@ fun VoiceCallScreen(
                     )
                     CallControlButton(
                         icon = Icons.Default.Videocam,
-                        label = "ÙÙŠØ¯ÙŠÙˆ",
+                        label = "فيديو",
                         isActive = false,
                         activeColor = BrandLight,
+                        enabled = onSwitchToVideo != null,
                         onClick = {
+                            // No fake "starting camera" path: without a
+                            // wired switch callback the button is disabled.
                             if (onSwitchToVideo != null) {
                                 CallSessionManager.beginHandoff()
                                 onSwitchToVideo()
-                            } else {
-                                Toast.makeText(context, "Ø¬Ø§Ø±ÙŠ ØªØ´ØºÙŠÙ„ Ø§Ù„ÙƒØ§Ù…ÙŠØ±Ø§...", Toast.LENGTH_SHORT).show()
                             }
                         }
                     )
                     CallControlButton(
                         icon = if (isSpeakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeDown,
-                        label = if (isSpeakerOn) "Ø³Ù…Ø§Ø¹Ø©" else "Ù…ÙƒØ¨Ø±",
+                        // Label describes the CURRENT output, matching icon+active state.
+                        label = if (isSpeakerOn) "مكبر الصوت" else "سماعة الأذن",
                         isActive = isSpeakerOn,
                         activeColor = BrandLight,
                         onClick = {
@@ -538,13 +618,13 @@ fun VoiceCallScreen(
                         ) {
                             Icon(
                                 Icons.Default.CallEnd,
-                                contentDescription = "Ø¥Ù†Ù‡Ø§Ø¡ Ø§Ù„Ù…ÙƒØ§Ù„Ù…Ø©",
+                                contentDescription = "إنهاء المكالمة",
                                 tint = Color.White,
                                 modifier = Modifier.size(26.dp)
                             )
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text("Ø¥Ù†Ù‡Ø§Ø¡", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
+                        Text("إنهاء", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp)
                     }
                 }
             }
@@ -558,13 +638,18 @@ private fun CallControlButton(
     label: String,
     isActive: Boolean,
     activeColor: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable(
-            onClick = onClick
-        )
+        modifier = Modifier
+            .semantics {
+                role = androidx.compose.ui.semantics.Role.Button
+                contentDescription = label
+                if (!enabled) disabled()
+            }
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
         Box(
             modifier = Modifier
@@ -588,6 +673,6 @@ private fun CallControlButton(
             )
         }
         Spacer(Modifier.height(7.dp))
-        Text(label, color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp, textAlign = TextAlign.Center, fontWeight = FontWeight.Medium)
+        Text(label, color = Color.White.copy(alpha = if (enabled) 0.85f else 0.45f), fontSize = 11.sp, textAlign = TextAlign.Center, fontWeight = FontWeight.Medium)
     }
 }

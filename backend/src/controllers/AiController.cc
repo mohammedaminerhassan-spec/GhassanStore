@@ -9,6 +9,7 @@
 #include "../utils/JsonIn.h"
 #include <drogon/drogon.h>
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -30,7 +31,7 @@ HttpResponsePtr err(HttpStatusCode code,const char* msg){ auto r=::utils::jsonEr
 bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor::Ticket& ticket) {
     if (ticket.admitted()) return true;
     auto r = err(k503ServiceUnavailable, "overloaded");
-    r->addHeader("Retry-After", "2");
+    r->addHeader("Retry-After", ::utils::retryAfterFor(ticket.cls()));
     cb(r);
     return false;
 }
@@ -70,7 +71,7 @@ constexpr int kTrackDailyCap = 600;
 constexpr int kCheapDailyCap = 2000;
 }
 void AiController::productAnalyze(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb){
-    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}
     auto j=::utils::JsonIn::parseBody(req); if(!j){cb(err(k400BadRequest,"invalid_json"));return;}
     const auto body=*j; const std::string productId=body.get("product_id","").asStringSafe();
     const std::string title=body.get("title","").asStringSafe(); const std::string desc=body.get("description","").asStringSafe();
@@ -124,7 +125,7 @@ void AiController::productAnalyze(const HttpRequestPtr& req, std::function<void(
     },std::move(cb), std::move(admission));
 }
 void AiController::productScore(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb,std::string id){
-    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} if(id.empty()||id.size()>128){cb(err(k400BadRequest,"invalid_id"));return;}
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} if(id.empty()||id.size()>128){cb(err(k400BadRequest,"invalid_id"));return;}
     const std::string cacheKey="ai:product_score:"+id;
     ::utils::offloadResponse(::utils::WorkerPools::readPool(),[id,uid,cacheKey](){
         const auto quota = aiQuotaCheck(uid, kTrackDailyCap, "track");
@@ -138,7 +139,7 @@ void AiController::productScore(const HttpRequestPtr& req,std::function<void(con
         auto auth=db->execSqlSync("SELECT COALESCE(merchant_id::text,'') AS merchant_id,COALESCE(is_visible,false) AS is_visible,COALESCE(moderation_status,'') AS moderation_status FROM products WHERE id=$1 AND is_deleted=false",id);
         if(auth.empty()) return err(k404NotFound,"not_found");
         const bool isOwner = (auth[0]["merchant_id"].as<std::string>() == uid);
-        const bool isVisible = !auth[0]["is_visible"].isNull() && auth[0]["is_visible"].as<bool>();
+        const bool isVisible = [] (const drogon::orm::Field& f) { bool k=false; bool v=::utils::parsePgBool(f,k); return k && v; }(auth[0]["is_visible"]);
         const std::string modStatus = auth[0]["moderation_status"].isNull() ? std::string{} : auth[0]["moderation_status"].as<std::string>();
         if (!isOwner && (!isVisible || modStatus != "approved")) {
             return err(k403Forbidden, "forbidden");
@@ -162,7 +163,7 @@ void AiController::productScore(const HttpRequestPtr& req,std::function<void(con
     },std::move(cb), std::move(admission));
 }
 void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){
-    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=::utils::JsonIn::parseBody(req); if(!j){cb(err(k400BadRequest,"invalid_json"));return;}
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=::utils::JsonIn::parseBody(req); if(!j){cb(err(k400BadRequest,"invalid_json"));return;}
     int page=::utils::asIntClamped((*j).get("page",0),0,0,100000), size=::utils::asIntClamped((*j).get("page_size",20),20,1,50);
     std::vector<std::string> cand;
     if (const auto ids = (*j).get("product_ids"); ids.isArray()) {
@@ -182,13 +183,18 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
         if (quota == QuotaResult::Exceeded) { done(err(k429TooManyRequests,"ai_quota_exceeded")); return; }
         auto db=dbClient(); if(!db){done(err(k503ServiceUnavailable,"database_unavailable"));return;}
         drogon::orm::Result rows{nullptr};
+        long long totalCount = 0;
         if (cand.empty()) {
+            auto cnt=db->execSqlSync("SELECT COUNT(*) AS n FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned)");
+            if(!cnt.empty()) totalCount=cnt[0]["n"].as<long long>();
             rows=db->execSqlSync(
                 "SELECT id,COALESCE(likes,0) AS likes,COALESCE(rating,0) AS rating,COALESCE(date_added,0) AS date_added FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) "
                 "ORDER BY date_added DESC,id DESC LIMIT $1 OFFSET $2",
                 static_cast<long long>(size + 1), static_cast<long long>(page) * size);
         } else {
             std::string joined; for(size_t i=0;i<cand.size();++i){ if(i) joined.push_back(','); joined+=cand[i]; }
+            auto cnt=db->execSqlSync("SELECT COUNT(*) AS n FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND id = ANY(string_to_array($1, ','))", joined);
+            if(!cnt.empty()) totalCount=cnt[0]["n"].as<long long>();
             rows=db->execSqlSync(
                 "SELECT id,COALESCE(likes,0) AS likes,COALESCE(rating,0) AS rating,COALESCE(date_added,0) AS date_added FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) "
                 "AND id = ANY(string_to_array($1, ',')) "
@@ -211,22 +217,22 @@ void AiController::rankedFeed(const HttpRequestPtr& req,std::function<void(const
                .numField("freshness_score", fresh).numField("seller_rep_score", clamp01(r["rating"].as<double>()/5.0))
                .numField("user_affinity_score", 0.5f).boolField("is_promoted", false).boolField("is_flagged", false).strField("feed_section", "ranked").endObj();
         }
-        out.endArr().intField("total", static_cast<int>(rows.size())).boolField("has_next_page", hasMore)
+        out.endArr().intField("total", totalCount).boolField("has_next_page", hasMore)
            .strField("model", "heuristic-v1").boolField("authoritative", false).endObj();
         done(::utils::jsonResponse(std::move(out)));
     }catch(...){done(err(k503ServiceUnavailable,"ranking_failed"));}},std::move(cb), std::move(admission));
 }
 void AiController::rankingSignal(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){
-    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=::utils::JsonIn::parseBody(req); if(!j){cb(err(k400BadRequest,"invalid_json"));return;} auto ev=*j;
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=::utils::JsonIn::parseBody(req); if(!j){cb(err(k400BadRequest,"invalid_json"));return;} auto ev=*j;
     if(ev.get("signal_type","").asStringSafe().size()>64||ev.get("product_id","").asStringSafe().size()>128||ev.get("session_id","").asStringSafe().size()>128||ev.get("query","").asStringSafe().size()>200){cb(err(k400BadRequest,"signal_too_large"));return;}
     ::utils::offloadResponse(::utils::WorkerPools::metricsPool(),[uid,ev](){
         const auto quota = aiQuotaCheck(uid, kTrackDailyCap, "track");
         if (quota == QuotaResult::Suspended) return ::utils::accountSuspendedResponse();
         if (quota == QuotaResult::Exceeded) return err(k429TooManyRequests,"ai_quota_exceeded");
-        auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{std::string pidEff=ev.get("product_id","").asString();if(!pidEff.empty()){auto vis=db->execSqlSync("SELECT 1 FROM products WHERE id=$1 AND is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned)",pidEff);if(vis.empty())pidEff.clear();}db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,lower($2),NULLIF($3,''),$4,$5,$6,$7,NOW())",drogon::utils::getUuid(),ev.get("signal_type","signal").asString(),pidEff,uid,ev.get("query","").asString(),::utils::asIntClamped(ev.get("results_count",0),0,0,1000000),ev.get("session_id","").asString());return ::utils::jsonResponseStr("{}");}catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb), std::move(admission));
+        auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{std::string pidEff=ev.get("product_id","").asString();if(!pidEff.empty()){auto vis=db->execSqlSync("SELECT COALESCE(merchant_id::text,'') AS merchant_id FROM products WHERE id=$1 AND is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned)",pidEff);if(vis.empty())pidEff.clear();else{std::string sigLower=ev.get("signal_type","signal").asString();for(auto&c:sigLower)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));if(sigLower=="view"&&vis[0]["merchant_id"].as<std::string>()==uid)return ::utils::jsonResponseStr("{}");const std::string dedupeKey="analytics:dedupe:"+uid+":"+pidEff+":"+sigLower;long long dc=0;const bool counted=::utils::RedisCache::instance().incrWithTtl(dedupeKey,3600,dc)||::utils::RedisCache::instance().incrLocalWithTtl(dedupeKey,3600,dc);if(counted&&dc>1)return ::utils::jsonResponseStr("{}");}}db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,lower($2),NULLIF($3,''),$4,$5,$6,$7,NOW())",drogon::utils::getUuid(),ev.get("signal_type","signal").asString(),pidEff,uid,ev.get("query","").asString(),::utils::asIntClamped(ev.get("results_count",0),0,0,1000000),ev.get("session_id","").asString());return ::utils::jsonResponseStr("{}");}catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb), std::move(admission));
 }
 void AiController::search(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){
-    ::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=::utils::JsonIn::parseBody(req);if(!j){cb(err(k400BadRequest,"invalid_json"));return;} std::string q=(*j).get("query","").asStringSafe(); if(q.size()>200){cb(err(k400BadRequest,"query_too_long"));return;} int page=::utils::asIntClamped((*j).get("page",0),0,0,10000),size=::utils::asIntClamped((*j).get("page_size",20),20,1,50);std::string cat=(*j).get("category","").asStringSafe();double minp=(*j).get("min_price",-1).isNumeric()?(*j).get("min_price",-1).asDouble():-1,maxp=(*j).get("max_price",-1).isNumeric()?(*j).get("max_price",-1).asDouble():-1;
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=::utils::JsonIn::parseBody(req);if(!j){cb(err(k400BadRequest,"invalid_json"));return;} std::string q=(*j).get("query","").asStringSafe(); if(q.size()>200){cb(err(k400BadRequest,"query_too_long"));return;} int page=::utils::asIntClamped((*j).get("page",0),0,0,10000),size=::utils::asIntClamped((*j).get("page_size",20),20,1,50);std::string cat=(*j).get("category","").asStringSafe();double minp=(*j).get("min_price",-1).isNumeric()?(*j).get("min_price",-1).asDouble():-1,maxp=(*j).get("max_price",-1).isNumeric()?(*j).get("max_price",-1).asDouble():-1;
     std::string cursor=(*j).get("cursor","").asStringSafe(); bool hasCursor=false; long long cursorDate=0; std::string cursorId;
     if(!cursor.empty()){ const std::string dec=::utils::JwtUtil::base64UrlDecode(cursor); const auto sep=dec.find(':'); if(sep==std::string::npos){cb(err(k400BadRequest,"invalid_cursor"));return;} try{cursorDate=std::stoll(dec.substr(0,sep));cursorId=dec.substr(sep+1);hasCursor=!cursorId.empty();}catch(...){cb(err(k400BadRequest,"invalid_cursor"));return;}}
     const int fetch=size+1;
@@ -235,9 +241,12 @@ void AiController::search(const HttpRequestPtr& req,std::function<void(const Htt
         if (quota == QuotaResult::Suspended) return ::utils::accountSuspendedResponse();
         if (quota == QuotaResult::Exceeded) return err(k429TooManyRequests,"ai_quota_exceeded");
         std::string sql="SELECT id,COALESCE(title,'') AS title,COALESCE(description,'') AS description,COALESCE(category,'') AS category,COALESCE(price,0) AS price,COALESCE(currency,'MAD') AS currency,COALESCE(logo_uri,'') AS logo_uri,COALESCE(merchant_name,'') AS merchant_name,COALESCE(date_added,0) AS date_added FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND ($1='' OR search_vector @@ plainto_tsquery('simple', $1)) AND ($2='' OR category=$2) AND ($3<0 OR price>=$3) AND ($4<0 OR price<=$4) AND ($5::boolean=false OR date_added < $6 OR (date_added=$6 AND id < $7)) ORDER BY date_added DESC,id DESC LIMIT $8";
+        long long totalResults = -1;
+        try { auto cnt=db->execSqlSync("SELECT COUNT(*) AS n FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND ($1='' OR search_vector @@ plainto_tsquery('simple', $1)) AND ($2='' OR category=$2) AND ($3<0 OR price>=$3) AND ($4<0 OR price<=$4)",q,cat,minp,maxp); if(!cnt.empty()) totalResults=cnt[0]["n"].as<long long>(); } catch (...) { totalResults = -1; }
         auto rows=db->execSqlSync(sql,q,cat,minp,maxp,hasCursor,cursorDate,cursorId,fetch);
         const bool hasMore=rows.size()>static_cast<size_t>(size);
         const size_t appended = std::min(rows.size(), static_cast<size_t>(size));
+        if (totalResults < 0) totalResults = static_cast<long long>(appended);
         std::string nextCursor;
         if(hasMore && appended > 0){ try{ auto last=rows[static_cast<size_t>(size)-1]; nextCursor=::utils::JwtUtil::base64UrlEncode(std::to_string(last["date_added"].as<long long>())+":"+last["id"].as<std::string>()); }catch(...){ nextCursor.clear(); } }
         ::utils::JsonBuilder ob;
@@ -246,19 +255,21 @@ void AiController::search(const HttpRequestPtr& req,std::function<void(const Htt
           .key("results").beginArr();
         for(size_t i=0;i<appended;++i){auto r=rows[i];float s=q.empty()?0.1f:(r["title"].as<std::string>().find(q)!=std::string::npos?1.f:0.5f);
           ob.beginObj().strField("product_id", r["id"].as<std::string>()).strField("title", r["title"].as<std::string>()).strField("description", r["description"].as<std::string>()).strField("category", r["category"].as<std::string>()).numField("price", r["price"].as<double>()).strField("currency", r["currency"].as<std::string>()).strField("logo_uri", r["logo_uri"].as<std::string>()).strField("merchant_name", r["merchant_name"].as<std::string>()).numField("relevance_score", s).numField("ranking_score", s).key("matched_tokens").beginArr().endArr().endObj();}
-        ob.endArr().intField("total_results", static_cast<int>(appended))
+        ob.endArr().intField("total_results", totalResults)
           .key("suggestions").beginArr().endArr().key("related_searches").beginArr().endArr().intField("search_duration_ms", 0).endObj();
         auto resp=::utils::jsonResponse(std::move(ob)); if(!nextCursor.empty()) resp->addHeader("X-Next-Cursor",nextCursor); return resp;}catch(...){return err(k503ServiceUnavailable,"search_failed");}},std::move(cb), std::move(admission));
 }
-void AiController::autocomplete(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} std::string q=req->getParameter("q"); if(q.size()>200){cb(err(k400BadRequest,"query_too_long"));return;} int limit=parseLimitParam(req,5,1,10);::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,q,limit](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{const auto quota = aiQuotaCheck(uid, kCheapDailyCap, "cheap");
+void AiController::autocomplete(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} std::string q=req->getParameter("q"); if(q.size()>200){cb(err(k400BadRequest,"query_too_long"));return;} int limit=parseLimitParam(req,5,1,10);::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,q,limit](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{const auto quota = aiQuotaCheck(uid, kCheapDailyCap, "cheap");
         if (quota == QuotaResult::Suspended) return ::utils::accountSuspendedResponse();
         if (quota == QuotaResult::Exceeded) return err(k429TooManyRequests,"ai_quota_exceeded");
-        auto r=db->execSqlSync("SELECT title,COUNT(*) AS c FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND title ILIKE $1 ESCAPE '!' GROUP BY title ORDER BY c DESC LIMIT $2","%"+escapeLike(q)+"%",static_cast<long long>(limit));::utils::JsonBuilder ab;ab.beginArr();for(auto&x:r){ab.beginObj().strField("text", x["title"].as<std::string>()).strField("type", "AUTOCOMPLETE").numField("score", 0.8f).intField("product_count", x["c"].as<int>()).endObj();}ab.endArr();return ::utils::jsonResponse(std::move(ab));}catch(...){return err(k503ServiceUnavailable,"autocomplete_failed");}},std::move(cb), std::move(admission));}
-void AiController::trending(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} int limit=parseLimitParam(req,10,1,20); const std::string cacheKey="ai:trending:"+std::to_string(limit); ::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,limit,cacheKey](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{const auto quota = aiQuotaCheck(uid, kCheapDailyCap, "cheap");
+        const std::string cacheKey="ai:autocomplete:"+q+":"+std::to_string(limit);
+        if(auto c=::utils::LruCache::instance().getShared(cacheKey)){auto hr=HttpResponse::newHttpResponse();hr->setBody(*c);::utils::markJson(hr);hr->addHeader("X-Cache","HIT");return hr;}
+        auto r=db->execSqlSync("SELECT title,COUNT(*) AS c FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND title ILIKE $1 ESCAPE '!' GROUP BY title ORDER BY c DESC LIMIT $2","%"+escapeLike(q)+"%",static_cast<long long>(limit));::utils::JsonBuilder ab;ab.beginArr();for(auto&x:r){ab.beginObj().strField("text", x["title"].as<std::string>()).strField("type", "AUTOCOMPLETE").numField("score", 0.8f).intField("product_count", x["c"].as<int>()).endObj();}ab.endArr();auto resp=::utils::jsonResponse(std::move(ab));::utils::LruCache::instance().put(cacheKey,std::string(resp->body()),60);return resp;}catch(...){return err(k503ServiceUnavailable,"autocomplete_failed");}},std::move(cb), std::move(admission));}
+void AiController::trending(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} int limit=parseLimitParam(req,10,1,20); const std::string cacheKey="ai:trending:"+std::to_string(limit); ::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,limit,cacheKey](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{const auto quota = aiQuotaCheck(uid, kCheapDailyCap, "cheap");
         if (quota == QuotaResult::Suspended) return ::utils::accountSuspendedResponse();
         if (quota == QuotaResult::Exceeded) return err(k429TooManyRequests,"ai_quota_exceeded");
-        if(auto c=::utils::LruCache::instance().getShared(cacheKey)){auto hr=HttpResponse::newHttpResponse();hr->setBody(*c);::utils::markJson(hr);hr->addHeader("X-Cache","HIT");return hr;}auto r=db->execSqlSync("SELECT category,COUNT(*) AS c FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND category<>'' GROUP BY category ORDER BY c DESC LIMIT $1",static_cast<long long>(limit));::utils::JsonBuilder ab;ab.beginArr();for(auto&x:r)ab.str(x["category"].as<std::string>());ab.endArr();auto resp=::utils::jsonResponse(std::move(ab)); ::utils::LruCache::instance().put(cacheKey,std::string(resp->body()),300); return resp;}catch(...){return err(k503ServiceUnavailable,"trending_failed");}},std::move(cb), std::move(admission));}
-void AiController::recommendations(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=::utils::JsonIn::parseBody(req);if(!j){cb(err(k400BadRequest,"invalid_json"));return;} int limit=::utils::asIntClamped((*j).get("limit_per_section",10),10,1,30);std::vector<std::string> interests;if(const auto cats=(*j).get("category_interests");cats.isArray()){for(const auto&v:cats){if(interests.size()>=10)break;std::string s=v.asStringSafe(); if(!s.empty()&&s.size()<=100&&s.find('\'')==std::string::npos&&s.find(',')==std::string::npos) interests.push_back(s);}}::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,limit,interests](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
+        if(auto c=::utils::LruCache::instance().getShared(cacheKey)){auto hr=HttpResponse::newHttpResponse();hr->setBody(*c);::utils::markJson(hr);hr->addHeader("X-Cache","HIT");return hr;}auto r=db->execSqlSync("SELECT p.category,COUNT(*) AS c FROM products p LEFT JOIN analytics_events e ON e.product_id=p.id AND e.event_at >= NOW() - interval '7 days' WHERE p.is_deleted=false AND p.is_visible=true AND p.moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=p.merchant_id AND m.is_banned) AND p.category<>'' GROUP BY p.category ORDER BY COUNT(e.id) DESC,c DESC,p.category ASC LIMIT $1",static_cast<long long>(limit));::utils::JsonBuilder ab;ab.beginArr();for(auto&x:r)ab.str(x["category"].as<std::string>());ab.endArr();auto resp=::utils::jsonResponse(std::move(ab)); ::utils::LruCache::instance().put(cacheKey,std::string(resp->body()),300); return resp;}catch(...){return err(k503ServiceUnavailable,"trending_failed");}},std::move(cb), std::move(admission));}
+void AiController::recommendations(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=::utils::JsonIn::parseBody(req);if(!j){cb(err(k400BadRequest,"invalid_json"));return;} int limit=::utils::asIntClamped((*j).get("limit_per_section",10),10,1,30);std::vector<std::string> interests;if(const auto cats=(*j).get("category_interests");cats.isArray()){for(const auto&v:cats){if(interests.size()>=10)break;std::string s=v.asStringSafe(); if(!s.empty()&&s.size()<=100&&s.find('\'')==std::string::npos&&s.find(',')==std::string::npos) interests.push_back(s);}}::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,limit,interests](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
 const auto quota = aiQuotaCheck(uid, kAiDailyCap, "ai");
         if (quota == QuotaResult::Suspended) return ::utils::accountSuspendedResponse();
         if (quota == QuotaResult::Exceeded) return err(k429TooManyRequests,"ai_quota_exceeded");
@@ -300,7 +311,7 @@ if(!trendingCached){
 out.beginObj().strField("type","TRENDING").strField("title","Ø§Ù„Ø£ÙƒØ«Ø± Ø±ÙˆØ§Ø¬Ø§Ù‹").strField("subtitle","Ø§Ø®ØªÙŠØ§Ø±Ø§Øª Ø­Ø³Ø¨ Ø§Ù„ØªÙØ§Ø¹Ù„").strField("algorithm","POPULARITY").key("items").valueless(trendingItemsJson).endObj();
 out.endArr().strField("model","heuristic-v1").boolField("authoritative",false).endObj();
 return ::utils::jsonResponse(std::move(out));}catch(...){return err(k503ServiceUnavailable,"recommendations_failed");}},std::move(cb), std::move(admission));}
-void AiController::analyticsReport(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} std::string type=req->getParameter("type");std::string window="30 days";std::string reportType="WEEKLY";if(type=="DAILY"||type=="daily"){window="1 day";reportType="DAILY";}else if(type=="WEEKLY"||type=="weekly"){window="7 days";reportType="WEEKLY";}else if(type=="MONTHLY"||type=="monthly"){window="30 days";reportType="MONTHLY";}::utils::offloadResponse(::utils::WorkerPools::analyticsPool(),[uid,reportType,window](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
+void AiController::analyticsReport(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} std::string type=req->getParameter("type");std::string window="30 days";std::string reportType="WEEKLY";if(type=="DAILY"||type=="daily"){window="1 day";reportType="DAILY";}else if(type=="WEEKLY"||type=="weekly"){window="7 days";reportType="WEEKLY";}else if(type=="MONTHLY"||type=="monthly"){window="30 days";reportType="MONTHLY";}::utils::offloadResponse(::utils::WorkerPools::analyticsPool(),[uid,reportType,window](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{
 const auto quota = aiQuotaCheck(uid, kTrackDailyCap, "track");
         if (quota == QuotaResult::Suspended) return ::utils::accountSuspendedResponse();
         if (quota == QuotaResult::Exceeded) return err(k429TooManyRequests,"ai_quota_exceeded");
@@ -333,7 +344,7 @@ o.beginObj().strField("report_type",reportType).strField("report_window",window)
  .rawField("best_categories",bestB.str()).rawField("weak_categories",weakB.str()).rawField("insights",insB.str())
  .numField("health_score",static_cast<float>(std::clamp(health,0.0,100.0))).endObj();
 return ::utils::jsonResponse(std::move(o));}catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb), std::move(admission));}
-void AiController::analyticsTrack(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=::utils::JsonIn::parseBody(req);if(!j){cb(err(k400BadRequest,"invalid_json"));return;}auto e=*j;
+void AiController::analyticsTrack(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req);if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;}auto j=::utils::JsonIn::parseBody(req);if(!j){cb(err(k400BadRequest,"invalid_json"));return;}auto e=*j;
 if(e.get("event_type","").asStringSafe().size()>64||e.get("product_id","").asStringSafe().size()>128||e.get("session_id","").asStringSafe().size()>128||e.get("query","").asStringSafe().size()>200){cb(err(k400BadRequest,"event_too_large"));return;}
 ::utils::offloadResponse(::utils::WorkerPools::metricsPool(),[uid,e](){
     const auto quota = aiQuotaCheck(uid, kTrackDailyCap, "track");
@@ -346,14 +357,26 @@ if(e.get("event_type","").asStringSafe().size()>64||e.get("product_id","").asStr
         if (evt.empty() || evt.size() > 64) return ::utils::jsonResponseStr("{}");
         if (!pid.empty()) {
             auto visible = db->execSqlSync(
-                "SELECT 1 FROM products WHERE id=$1 AND is_deleted=false "
+                "SELECT COALESCE(merchant_id::text,'') AS merchant_id FROM products WHERE id=$1 AND is_deleted=false "
                 "AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned)", pid);
             if (visible.empty()) return ::utils::jsonResponseStr("{}");
+            std::string evtLower = evt;
+            for (auto& c : evtLower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            // Self-view inflates the merchant's own funnel: never record it.
+            if (evtLower == "view" && visible[0]["merchant_id"].as<std::string>() == uid)
+                return ::utils::jsonResponseStr("{}");
+            // Dedupe (user, product, type) within a 1h window: feed refreshes
+            // and client retries re-emit the same view/click many times.
+            const std::string dedupeKey = "analytics:dedupe:" + uid + ":" + pid + ":" + evtLower;
+            long long dc = 0;
+            const bool counted = ::utils::RedisCache::instance().incrWithTtl(dedupeKey, 3600, dc)
+                              || ::utils::RedisCache::instance().incrLocalWithTtl(dedupeKey, 3600, dc);
+            if (counted && dc > 1) return ::utils::jsonResponseStr("{}");
         }
         db->execSqlSync("INSERT INTO analytics_events(id,event_type,product_id,user_id,query,results_count,session_id,event_at) VALUES($1,lower($2),NULLIF($3,''),$4,$5,$6,$7,NOW())",drogon::utils::getUuid(),evt,pid,uid,e.get("query","").asString(),::utils::asIntClamped(e.get("results_count",0),0,0,1000000),e.get("session_id","").asString());
         return ::utils::jsonResponseStr("{}");
     }catch(...){return err(k503ServiceUnavailable,"analytics_failed");}},std::move(cb), std::move(admission));}
-void AiController::priceRange(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Normal}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=::utils::JsonIn::parseBody(req);if(!j){cb(err(k400BadRequest,"invalid_json"));return;}std::string cat=(*j).get("category","").asStringSafe(); if(cat.size()>100){cb(err(k400BadRequest,"invalid_category"));return;} const std::string cacheKey="ai:price_range:"+cat; ::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,cat,cacheKey](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{const auto quota = aiQuotaCheck(uid, kTrackDailyCap, "track");
+void AiController::priceRange(const HttpRequestPtr& req,std::function<void(const HttpResponsePtr&)>&& cb){::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy}; if(!tryAdmit(cb, admission)) return; const auto uid=userId(req); if(uid.empty()){cb(err(k401Unauthorized,"unauthorized"));return;} auto j=::utils::JsonIn::parseBody(req);if(!j){cb(err(k400BadRequest,"invalid_json"));return;}std::string cat=(*j).get("category","").asStringSafe(); if(cat.size()>100){cb(err(k400BadRequest,"invalid_category"));return;} const std::string cacheKey="ai:price_range:"+cat; ::utils::offloadResponse(::utils::WorkerPools::readPool(),[uid,cat,cacheKey](){auto db=dbClient();if(!db)return err(k503ServiceUnavailable,"database_unavailable");try{const auto quota = aiQuotaCheck(uid, kTrackDailyCap, "track");
         if (quota == QuotaResult::Suspended) return ::utils::accountSuspendedResponse();
         if (quota == QuotaResult::Exceeded) return err(k429TooManyRequests,"ai_quota_exceeded");
         if(auto c=::utils::LruCache::instance().getShared(cacheKey)){auto hr=HttpResponse::newHttpResponse();hr->setBody(*c);::utils::markJson(hr);hr->addHeader("X-Cache","HIT");return hr;}auto r=db->execSqlSync("SELECT MIN(price) AS min_price,MAX(price) AS max_price,AVG(price) AS avg_price FROM products WHERE is_deleted=false AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned) AND category=$1 AND price>0",cat);double mn=0,mx=0,av=0;if(!r.empty()){if(!r[0]["min_price"].isNull())mn=r[0]["min_price"].as<double>();if(!r[0]["max_price"].isNull())mx=r[0]["max_price"].as<double>();if(!r[0]["avg_price"].isNull())av=r[0]["avg_price"].as<double>();}if(av<=0){mn=0;mx=0;av=0;}::utils::JsonBuilder ob;ob.beginObj().strField("price_range",mn>0?(std::to_string(static_cast<int>(mn))+" - "+std::to_string(static_cast<int>(mx))+" MAD"):"ØºÙŠØ± Ù…ØªÙˆÙØ±").strField("advice",av>0?("Ù…ØªÙˆØ³Ø· Ø§Ù„Ø³ÙˆÙ‚ Ø­ÙˆØ§Ù„ÙŠ "+std::to_string(static_cast<int>(av))+" MAD"):"Ø£Ø¯Ø®Ù„ Ù…Ù†ØªØ¬Ø§Øª Ù…Ø´Ø§Ø¨Ù‡Ø© Ø£ÙˆÙ„Ø§Ù‹ Ù„Ù„Ø­ØµÙˆÙ„ Ø¹Ù„Ù‰ ØªÙ‚Ø¯ÙŠØ± Ø£Ø¯Ù‚").strField("model","heuristic-v1").boolField("authoritative",false).endObj();auto resp=::utils::jsonResponse(std::move(ob)); if(av>0){::utils::LruCache::instance().put(cacheKey,std::string(resp->body()),300);} return resp;}catch(...){return err(k503ServiceUnavailable,"price_range_failed");}},std::move(cb), std::move(admission));}

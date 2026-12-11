@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.core.*
@@ -28,6 +28,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -51,8 +52,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.crossfade
 import androidx.compose.ui.res.painterResource
 import com.example.ui.components.AppRadius
 import com.example.ui.components.formatPrice
@@ -68,22 +67,23 @@ private fun formatCommentTime(timestamp: Long): String {
     if (timestamp <= 0L) return ""
     val diff = System.currentTimeMillis() - timestamp
     return when {
-        diff < 60_000 -> "Ø§Ù„Ø¢Ù†"
-        diff < 3_600_000 -> "${diff / 60_000} Ø¯Ù‚ÙŠÙ‚Ø©"
-        diff < 86_400_000 -> "${diff / 3_600_000} Ø³Ø§Ø¹Ø©"
-        diff < 604_800_000 -> "${diff / 86_400_000} ÙŠÙˆÙ…"
+        diff < 60_000 -> "الآن"
+        diff < 3_600_000 -> "${diff / 60_000} دقيقة"
+        diff < 86_400_000 -> "${diff / 3_600_000} ساعة"
+        diff < 604_800_000 -> "${diff / 86_400_000} يوم"
         else -> java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.getDefault()).format(java.util.Date(timestamp))
     }
 }
 private fun formatCount(count: Int): String = when {
-    count >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fÙ…", count / 1_000_000.0)
-    count >= 1_000 -> String.format(java.util.Locale.US, "%.1fÙƒ", count / 1_000.0)
+    count >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fم", count / 1_000_000.0)
+    count >= 1_000 -> String.format(java.util.Locale.US, "%.1fك", count / 1_000.0)
     else -> count.toString()
 }
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(
     viewModel: ShopViewModel,
+    authViewModel: com.example.ui.viewmodel.AuthViewModel,
     modifier: Modifier = Modifier,
     lang: com.example.core.localization.AppLanguage? = null,
     onNavigateToProfile: ((String) -> Unit)? = null,
@@ -92,7 +92,9 @@ fun ExploreScreen(
     val context = LocalContext.current
     val isOfflineState = com.example.ui.components.rememberIsOffline()
     val isReelsOnline = !isOfflineState.value
-    val fallbackLang by viewModel.appLanguage.collectAsStateWithLifecycle()
+    // Language single source: AuthViewModel (ShopViewModel's duplicate flow
+    // was deleted).
+    val fallbackLang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val effectiveLang = lang ?: fallbackLang
     val reels = viewModel.pagedReels.collectAsLazyPagingItems()
     val sharedReelPlayer = rememberSharedReelPlayer()
@@ -102,7 +104,7 @@ fun ExploreScreen(
     val reelsLoading by viewModel.reelsLoading.collectAsStateWithLifecycle()
     var showCommentsForReelId by remember { mutableStateOf<String?>(null) }
     var sharePayload by remember { mutableStateOf<com.example.ui.components.SharePayload?>(null) }
-    // Skeleton/empty/error are driven by the paging LoadState below â€” no
+    // Skeleton/empty/error are driven by the paging LoadState below — no
     // timer-based flipping from loading to "empty" while still loading.
     // Hoisted to the Box scope: the header shows the position in the feed,
     // which lives outside the `when` branch that owns the pager.
@@ -136,7 +138,7 @@ fun ExploreScreen(
             ) {
                 Icon(Icons.Default.WifiOff, contentDescription = null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(16.dp))
                 Text(
-                    "ØºÙŠØ± Ù…ØªØµÙ„ â€” ÙŠØ¹Ø±Ø¶ Ø§Ù„ØªØ·Ø¨ÙŠÙ‚ Ø§Ù„Ù…Ø­ØªÙˆÙ‰ Ø§Ù„Ù…Ø­ÙÙˆØ¸",
+                    "غير متصل — يعرض التطبيق المحتوى المحفوظ",
                     color = Color.White,
                     fontSize = 12.sp,
                     maxLines = 1
@@ -244,7 +246,7 @@ fun ExploreScreen(
                 modifier = Modifier.align(Alignment.CenterStart)
             )
             Text(
-                text = "Ø±ÙŠÙ„Ø²",
+                text = "ريلز",
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 22.sp,
                 color = Color.White,
@@ -252,8 +254,10 @@ fun ExploreScreen(
             )
         }
         val uploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
-        var showUploadAlert by remember { mutableStateOf(false) }
         val currentUpload = uploadState
+        // Slim inline banner replaces the modal dialog that used to cover
+        // the video; badge tap toggles it per upload id.
+        var uploadBannerDismissed by remember(currentUpload?.reelId) { mutableStateOf(false) }
         if (currentUpload != null) {
             val progress = currentUpload.progress
             val hasFailed = currentUpload.hasFailed
@@ -285,7 +289,7 @@ fun ExploreScreen(
                     .size(44.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.7f))
-                    .clickable { showUploadAlert = true },
+                    .clickable { uploadBannerDismissed = !uploadBannerDismissed },
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(
@@ -297,51 +301,56 @@ fun ExploreScreen(
                 )
                 Icon(
                     imageVector = if (hasFailed) Icons.Default.CloudOff else Icons.Default.CloudUpload,
-                    contentDescription = if (hasFailed) "ÙØ´Ù„ Ø§Ù„ØªØ­Ù…ÙŠÙ„" else "Ø¬Ø§Ø±Ù Ø§Ù„ØªØ­Ù…ÙŠÙ„",
+                    contentDescription = if (hasFailed) "فشل التحميل" else "جارٍ التحميل",
                     tint = if (hasFailed) Error else Color.White,
                     modifier = Modifier.size(20.dp)
                 )
             }
-            if (showUploadAlert) {
-                AlertDialog(
-                    onDismissRequest = { showUploadAlert = false },
-                    icon = {
+            if (!uploadBannerDismissed) {
+                // Slim banner (not a dialog over the video): status + progress
+                // + dismiss, pinned under the header.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(top = 58.dp, start = 16.dp, end = 16.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF1F2937))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(
                             imageVector = if (hasFailed) Icons.Default.CloudOff else Icons.Default.CloudUpload,
                             contentDescription = null,
                             tint = if (hasFailed) Error else Success,
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(18.dp)
                         )
-                    },
-                    title = {
                         Text(
-                            text = if (hasFailed) "ÙØ´Ù„ Ù†Ø´Ø± Ø§Ù„Ø±ÙŠÙ„Ø²" else if (isDone) "ØªÙ… Ø§Ù„Ù†Ø´Ø± Ø¨Ù†Ø¬Ø§Ø­!" else "Ø¬Ø§Ø±Ù Ø§Ù„ØªØ­Ù…ÙŠÙ„ ÙˆØ§Ù„Ù†Ø´Ø±",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            color = Color.White
-                        )
-                    },
-                    text = {
-                        Text(
-                            text = if (hasFailed) {
-                                "ØªØ¹Ø°Ø± Ø±ÙØ¹ Ù…Ù„Ù Ø§Ù„ÙÙŠØ¯ÙŠÙˆ Ø£Ùˆ Ø§Ø³ØªØ¬Ø§Ø¨Ø© Ø§Ù„Ø®Ø§Ø¯Ù… Ø¨Ø®Ø·Ø£.\nÙŠØ±Ø¬Ù‰ Ø§Ù„ØªØ£ÙƒØ¯ Ù…Ù† Ø¬ÙˆØ¯Ø© Ø§Ù„Ø§ØªØµØ§Ù„ ÙˆØªÙ†Ø³ÙŠÙ‚ Ø§Ù„ÙÙŠØ¯ÙŠÙˆ (MP4 Ø£Ù‚ØµÙ‰ Ø­Ø¯ 16MB) ÙˆØ§Ù„Ù…Ø­Ø§ÙˆÙ„Ø© Ù…Ø¬Ø¯Ø¯Ø§Ù‹."
-                            } else if (isDone) {
-                                "ØªÙ… Ø§ÙƒØªÙ…Ø§Ù„ Ù†Ø´Ø± Ø§Ù„Ø±ÙŠÙ„Ø² Ø¨Ù†Ø¬Ø§Ø­ Ø¹Ù„Ù‰ ØºØ³Ø§Ù† Ø³ØªÙˆØ±! âœ“"
-                            } else {
-                                "ÙŠØªÙ… Ø§Ù„Ø¢Ù† Ù…Ø¹Ø§Ù„Ø¬Ø© ÙˆØ¶ØºØ· Ø§Ù„Ø±ÙŠÙ„Ø² ÙˆÙ†Ø´Ø±Ù‡ Ø¹Ù„Ù‰ ØºØ³Ø§Ù† Ø³ØªÙˆØ±...\nÙŠØ±Ø¬Ù‰ Ø¹Ø¯Ù… Ø¥ØºÙ„Ø§Ù‚ Ø§Ù„ØªØ·Ø¨ÙŠÙ‚ Ù„Ø¶Ù…Ø§Ù† Ø§ÙƒØªÙ…Ø§Ù„ Ø§Ù„ØªØ­Ù…ÙŠÙ„."
+                            text = when {
+                                hasFailed -> "فشل نشر الريلز — تحقق من الاتصال وحاول مجدداً"
+                                isDone -> "تم نشر الريلز بنجاح ✓"
+                                else -> "جارٍ رفع الريلز… ${(progress * 100).toInt()}%"
                             },
-                            fontSize = 14.sp,
-                            color = Color(0xFFD1D5DB),
-                            textAlign = TextAlign.Center
+                            fontSize = 12.sp,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
                         )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { showUploadAlert = false }) {
-                            Text("Ù…ÙˆØ§ÙÙ‚", color = statusColor, fontWeight = FontWeight.Bold)
+                        IconButton(
+                            onClick = { uploadBannerDismissed = true },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = Color.White, modifier = Modifier.size(18.dp))
                         }
-                    },
-                    containerColor = Color(0xFF1F2937)
-                )
+                    }
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        color = statusColor,
+                        trackColor = Color.White.copy(alpha = 0.2f),
+                        strokeCap = StrokeCap.Round
+                    )
+                }
             }
         }
         val commentsReelId = showCommentsForReelId
@@ -382,13 +391,13 @@ private fun ReelsErrorState(onRetry: () -> Unit, onRefresh: (() -> Unit)? = null
                 tint = Color.White.copy(alpha = 0.8f)
             )
             Text(
-                text = "ØªØ¹Ø°Ø± ØªØ­Ù…ÙŠÙ„ Ø§Ù„Ø±ÙŠÙ„Ø²",
+                text = "تعذر تحميل الريلز",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White
             )
             Text(
-                text = "ØªØ­Ù‚Ù‚ Ù…Ù† Ø§Ù„Ø§ØªØµØ§Ù„ Ø«Ù… Ø­Ø§ÙˆÙ„ Ù…Ø±Ø© Ø£Ø®Ø±Ù‰.",
+                text = "تحقق من الاتصال ثم حاول مرة أخرى.",
                 fontSize = 14.sp,
                 color = Color(0xFF9CA3AF),
                 textAlign = TextAlign.Center
@@ -400,7 +409,7 @@ private fun ReelsErrorState(onRetry: () -> Unit, onRefresh: (() -> Unit)? = null
             ) {
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Ø¥Ø¹Ø§Ø¯Ø© Ø§Ù„Ù…Ø­Ø§ÙˆÙ„Ø©", color = Color.White)
+                Text("إعادة المحاولة", color = Color.White)
             }
         }
     }
@@ -450,13 +459,13 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
                 }
             }
             Text(
-                text = "Ù„Ø§ ØªÙˆØ¬Ø¯ Ø±ÙŠÙ„Ø² Ø­Ø§Ù„ÙŠØ§Ù‹",
+                text = "لا توجد ريلز حالياً",
                 fontSize = 22.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = Color.White
             )
             Text(
-                text = "Ø§ÙƒØªØ´Ù Ø£Ø­Ø¯Ø« Ø§Ù„Ø¹Ø±ÙˆØ¶ ÙˆØ§Ù„Ù…Ù†ØªØ¬Ø§Øª Ø¨Ù…Ø¬Ø±Ø¯ Ø£Ù† ÙŠÙ‚ÙˆÙ… Ø§Ù„ØªØ¬Ø§Ø± Ø¨Ù†Ø´Ø±Ù‡Ø§ Ù‡Ù†Ø§.",
+                text = "اكتشف أحدث العروض والمنتجات بمجرد أن يقوم التجار بنشرها هنا.",
                 fontSize = 14.sp,
                 color = Color(0xFF9CA3AF),
                 textAlign = TextAlign.Center,
@@ -470,7 +479,7 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("ØªØ­Ø¯ÙŠØ« Ø§Ù„Ø±ÙŠÙ„Ø²", color = Color.White)
+                    Text("تحديث الريلز", color = Color.White)
                 }
             }
         }
@@ -479,8 +488,8 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
 /**
  * The ONE reel player for a feed/detail surface (H3). Created once, rebound
  * to the settled page's media item by the active item only; released on
- * dispose. Small buffers (2.5s/10s, 8MB) â€” the previous per-page players
- * each buffered 15â€“60s / 16MB with up to 3 decoders alive.
+ * dispose. Small buffers (2.5s/10s, 8MB) — the previous per-page players
+ * each buffered 15–60s / 16MB with up to 3 decoders alive.
  */
 @Composable
 fun rememberSharedReelPlayer(): androidx.media3.exoplayer.ExoPlayer {
@@ -498,7 +507,10 @@ fun rememberSharedReelPlayer(): androidx.media3.exoplayer.ExoPlayer {
             .setMediaSourceFactory(sourceFactory)
             .setLoadControl(
                 androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(2_500, 10_000, 2_500, 5_000)
+                    // minBufferMs must be >= bufferForPlaybackAfterRebufferMs
+                    // (the previous 2_500 < 5_000 threw IllegalArgumentException
+                    // and crashed the app on entering Reels/Explore).
+                    .setBufferDurationsMs(5_000, 15_000, 2_500, 2_500)
                     .setTargetBufferBytes(8 * 1024 * 1024)
                     .build()
             )
@@ -517,13 +529,16 @@ fun rememberSharedReelPlayer(): androidx.media3.exoplayer.ExoPlayer {
 private fun ReelProgressBar(
     player: androidx.media3.exoplayer.ExoPlayer?,
     isPrepared: Boolean,
+    isPlaying: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     var position by remember(player) { mutableFloatStateOf(0f) }
     var duration by remember(player) { mutableFloatStateOf(1f) }
-    LaunchedEffect(player, isPrepared) {
+    // Key includes isPlaying: the old loop broke on pause and never restarted
+    // (effect key lacked it), freezing the bar after the first pause/resume.
+    LaunchedEffect(player, isPrepared, isPlaying) {
         val mp = player ?: return@LaunchedEffect
-        if (!isPrepared) return@LaunchedEffect
+        if (!isPrepared || !isPlaying) return@LaunchedEffect
         while (true) {
             if (!mp.isPlaying) break
             position = mp.currentPosition.toFloat()
@@ -665,7 +680,7 @@ fun ReelFullScreenItem(
             isLocalPlaying = true
         }
     }
-    // Play/pause + volume sync only â€” progress polling lives in the leaf
+    // Play/pause + volume sync only — progress polling lives in the leaf
     // ReelProgressBar so this item does not recompose 4x/s (H4).
     LaunchedEffect(isPlaying, sharedPlayer) {
         try { sharedPlayer?.playWhenReady = isPlaying } catch (_: Exception) {}
@@ -710,14 +725,12 @@ fun ReelFullScreenItem(
                     val config = androidx.compose.ui.platform.LocalConfiguration.current
                     val posterW = (config.screenWidthDp * config.densityDpi / 160).coerceIn(480, 1080)
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(posterUri)
-                            .crossfade(true)
-                            .size(posterW, (posterW * 16 / 9).coerceAtMost(1920))
-                            .build(),
+                        model = com.example.ui.components.rememberPosterRequest(
+                            posterUri, posterW, (posterW * 16 / 9).coerceAtMost(1920)
+                        ),
                         placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                        contentDescription = "Ø±ÙŠÙ„",
+                        contentDescription = "ريل",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
@@ -758,7 +771,7 @@ fun ReelFullScreenItem(
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "ØªØ´ØºÙŠÙ„",
+                        contentDescription = "تشغيل",
                         modifier = Modifier.size(44.dp),
                         tint = Color.White
                     )
@@ -777,7 +790,7 @@ fun ReelFullScreenItem(
         ) {
             Icon(
                 imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = "ÙƒØªÙ…",
+                contentDescription = "كتم",
                 tint = Color.White,
                 modifier = Modifier.size(18.dp)
             )
@@ -796,14 +809,14 @@ fun ReelFullScreenItem(
                 ) { onNavigateToProfile?.invoke(reel.merchantId) }
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(associatedProduct?.logoUri?.takeIf { it.isNotBlank() } ?: "")
-                        .crossfade(true)
-                        .size(128, 128)
-                        .build(),
+                    model = com.example.ui.components.rememberThumbRequest(
+                        com.example.core.util.MediaUtils.resolveMediaUrl(
+                            associatedProduct?.logoUri?.takeIf { it.isNotBlank() } ?: ""
+                        ), 128
+                    ),
                     placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                    contentDescription = "Ø§Ù„ØµÙˆØ±Ø© Ø§Ù„Ø´Ø®ØµÙŠØ©",
+                    contentDescription = "الصورة الشخصية",
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
@@ -830,7 +843,7 @@ fun ReelFullScreenItem(
                         .padding(horizontal = 14.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = if (isFollowingReel) "Ù…ØªØ§Ø¨ÙŽØ¹ âœ“" else "Ù…ØªØ§Ø¨Ø¹Ø©",
+                        text = if (isFollowingReel) "متابَع ✓" else "متابعة",
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -866,14 +879,14 @@ fun ReelFullScreenItem(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(associatedProduct.logoUri.takeIf { it.isNotBlank() } ?: "")
-                            .crossfade(true)
-                            .size(200, 200)
-                            .build(),
+                        model = com.example.ui.components.rememberThumbRequest(
+                            com.example.core.util.MediaUtils.resolveMediaUrl(
+                                associatedProduct.logoUri.takeIf { it.isNotBlank() } ?: ""
+                            ), 200
+                        ),
                         placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                        contentDescription = "ØµÙˆØ±Ø© Ø§Ù„Ù…Ù†ØªØ¬",
+                        contentDescription = "صورة المنتج",
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(8.dp)),
@@ -902,7 +915,7 @@ fun ReelFullScreenItem(
                         modifier = Modifier
                     ) {
                         Text(
-                            text = "ØªØ³ÙˆÙ‚ Ø§Ù„Ø¢Ù†",
+                            text = "تسوق الآن",
                             color = Color.White,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
@@ -934,7 +947,7 @@ fun ReelFullScreenItem(
                 icon = if (isLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
                 tint = if (isLiked) Color(0xFFFF3B5C) else Color.White,
                 label = formatCount(reel.likesCount),
-                actionLabel = "Ø¥Ø¹Ø¬Ø§Ø¨",
+                actionLabel = "إعجاب",
                 onClick = onLikeToggle,
                 scale = likeScale,
                 testTag = "reel_like_button"
@@ -943,7 +956,7 @@ fun ReelFullScreenItem(
                 icon = Icons.Outlined.ChatBubbleOutline,
                 tint = Color.White,
                 label = if (commentCount >= 0) formatCount(commentCount) else "",
-                actionLabel = "Ø§Ù„ØªØ¹Ù„ÙŠÙ‚Ø§Øª",
+                actionLabel = "التعليقات",
                 onClick = { onCommentsClick(reel.id) },
                 testTag = "reel_comments_button_${reel.id}"
             )
@@ -958,8 +971,8 @@ fun ReelFullScreenItem(
             ReelActionButton(
                 icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                 tint = if (isSaved) Color(0xFFFFD700) else Color.White,
-                label = if (isSaved) "Ù…Ø­ÙÙˆØ¸" else "Ø­ÙØ¸",
-                actionLabel = if (isSaved) "Ø¥Ø²Ø§Ù„Ø© Ù…Ù† Ø§Ù„Ù…Ø­ÙÙˆØ¸Ø§Øª" else "Ø­ÙØ¸",
+                label = if (isSaved) "محفوظ" else "حفظ",
+                actionLabel = if (isSaved) "إزالة من المحفوظات" else "حفظ",
                 onClick = onSaveToggle,
                 scale = saveScale,
                 testTag = "reel_save_button_${reel.id}"
@@ -967,21 +980,21 @@ fun ReelFullScreenItem(
             ReelActionButton(
                 icon = Icons.AutoMirrored.Filled.Reply,
                 tint = Color.White,
-                label = "Ù…Ø´Ø§Ø±ÙƒØ©",
-                actionLabel = "Ù…Ø´Ø§Ø±ÙƒØ©",
+                label = "مشاركة",
+                actionLabel = "مشاركة",
                 onClick = {
                     val productTitle = associatedProduct?.title ?: reel.description
                     val productPrice = associatedProduct?.price ?: 0.0
                     val productCurrency = associatedProduct?.currency ?: ""
                     val shareUrl = "https://ghassanstore.ma/reel/${reel.id}"
                     val shareText = buildString {
-                        append("Ø´Ø§Ù‡Ø¯ Ù‡Ø°Ø§ Ø§Ù„Ø±ÙŠÙ„Ø²: \"$productTitle\"")
-                        if (productPrice > 0) append(" Ø¨Ø³Ø¹Ø± $productPrice $productCurrency")
+                        append("شاهد هذا الريلز: \"$productTitle\"")
+                        if (productPrice > 0) append(" بسعر $productPrice $productCurrency")
                         if (reel.description.isNotBlank()) append("\n${reel.description}")
                         append("\n\n$shareUrl")
                     }
                     val payload = com.example.ui.components.SharePayload(
-                        title = productTitle.ifBlank { "Ø±ÙŠÙ„Ø² Ù…Ù† Ghassanstore" },
+                        title = productTitle.ifBlank { "ريلز من Ghassanstore" },
                         shareUrl = shareUrl,
                         shareText = shareText,
                         productShare = associatedProduct?.let { p ->
@@ -1002,7 +1015,7 @@ fun ReelFullScreenItem(
                             putExtra(Intent.EXTRA_SUBJECT, productTitle)
                             putExtra(Intent.EXTRA_TEXT, shareText)
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Ù…Ø´Ø§Ø±ÙƒØ© Ø§Ù„Ø±ÙŠÙ„Ø²"))
+                        context.startActivity(Intent.createChooser(shareIntent, "مشاركة الريلز"))
                     }
                 }
             )
@@ -1011,6 +1024,7 @@ fun ReelFullScreenItem(
             ReelProgressBar(
                 player = sharedPlayer,
                 isPrepared = isPrepared,
+                isPlaying = isPlaying,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.dp)
@@ -1082,8 +1096,10 @@ fun ReelCommentsSheet(
     val commentsFlow = remember(reelId) { viewModel.getCommentsForReel(reelId) }
     val comments by commentsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val sessionUser by viewModel.currentUser.collectAsStateWithLifecycle()
-    var commentText by remember { mutableStateOf("") }
-    var attachedImageUri by remember { mutableStateOf<Uri?>(null) }
+    val pendingComments by viewModel.pendingComments.collectAsStateWithLifecycle()
+    var commentText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var attachedImageUri by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Uri?>(null) }
+    var commentToDelete by remember { mutableStateOf<com.example.data.database.CommentEntity?>(null) }
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
     ) { uri -> attachedImageUri = uri }
@@ -1095,9 +1111,16 @@ fun ReelCommentsSheet(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(reelId) { viewModel.syncCommentsFromServer(reelId) }
+    // No auto-scroll yank: only follow new comments when already near the
+    // bottom (or on first load, when the list is still empty).
     LaunchedEffect(comments.size) {
         if (comments.isNotEmpty()) {
-            listState.animateScrollToItem(comments.size - 1)
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val nearBottom = info.totalItemsCount == 0 || lastVisible >= info.totalItemsCount - 2
+            if (nearBottom) {
+                listState.animateScrollToItem(comments.size - 1)
+            }
         }
     }
     ModalBottomSheet(
@@ -1126,7 +1149,7 @@ fun ReelCommentsSheet(
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
                 Text(
-                    text = "Ø§Ù„ØªØ¹Ù„ÙŠÙ‚Ø§Øª",
+                    text = "التعليقات",
                     color = LocalAppColors.current.onSurface,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
@@ -1140,7 +1163,7 @@ fun ReelCommentsSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
-                        contentDescription = "Ø¥ØºÙ„Ø§Ù‚",
+                        contentDescription = "إغلاق",
                         tint = LocalAppColors.current.onSurfaceMuted,
                         modifier = Modifier.size(24.dp)
                     )
@@ -1165,13 +1188,13 @@ fun ReelCommentsSheet(
                             modifier = Modifier.size(52.dp)
                         )
                         Text(
-                            text = "Ù„Ø§ ØªÙˆØ¬Ø¯ ØªØ¹Ù„ÙŠÙ‚Ø§Øª Ø¨Ø¹Ø¯",
+                            text = "لا توجد تعليقات بعد",
                             color = LocalAppColors.current.onSurfaceMuted,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "ÙƒÙ† Ø£ÙˆÙ„ Ù…Ù† ÙŠØ¹Ù„Ù‚!",
+                            text = "كن أول من يعلق!",
                             color = LocalAppColors.current.onSurfaceDim,
                             fontSize = 13.sp
                         )
@@ -1193,14 +1216,12 @@ fun ReelCommentsSheet(
                             verticalAlignment = Alignment.Top
                         ) {
                             AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(comment.merchantAvatar.ifEmpty { "" })
-                                    .crossfade(true)
-                                    .size(128, 128)
-                                    .build(),
+                                model = com.example.ui.components.rememberThumbRequest(
+                                    com.example.core.util.MediaUtils.resolveMediaUrl(comment.merchantAvatar), 128
+                                ),
                                 placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                                 error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                                contentDescription = "Ø§Ù„ØµÙˆØ±Ø© Ø§Ù„Ø´Ø®ØµÙŠØ©",
+                                contentDescription = "الصورة الشخصية",
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape),
@@ -1225,12 +1246,12 @@ fun ReelCommentsSheet(
                                             modifier = Modifier
                                                 .size(48.dp)
                                                 .clickable(
-                                                ) { viewModel.deleteCommentFromReel(comment.id) },
+                                                ) { commentToDelete = comment },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
-                                                contentDescription = "Ø­Ø°Ù",
+                                                contentDescription = "حذف",
                                                 tint = Error.copy(alpha = 0.7f),
                                                 modifier = Modifier.size(18.dp)
                                             )
@@ -1247,14 +1268,12 @@ fun ReelCommentsSheet(
                                 if (comment.imageUrl.isNotBlank()) {
                                     Spacer(Modifier.height(6.dp))
                                     AsyncImage(
-                                        model = ImageRequest.Builder(LocalContext.current)
-                                            .data(com.example.core.util.MediaUtils.resolveMediaUrl(comment.imageUrl))
-                                            .crossfade(true)
-                                            .size(480, 480)
-                                            .build(),
+                                        model = com.example.ui.components.rememberThumbRequest(
+                                            com.example.core.util.MediaUtils.resolveMediaUrl(comment.imageUrl), 480
+                                        ),
                                         placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                                         error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                                        contentDescription = "ØµÙˆØ±Ø© Ø§Ù„ØªØ¹Ù„ÙŠÙ‚",
+                                        contentDescription = "صورة التعليق",
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(max = 200.dp)
@@ -1264,8 +1283,8 @@ fun ReelCommentsSheet(
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 // Real relative time from the entity timestamp.
-                                // (Was a hardcoded "Ù‚Ø¨Ù„ Ù„Ø­Ø¸Ø§Øª" on every comment,
-                                // plus dead Ø¥Ø¹Ø¬Ø§Ø¨/Ø±Ø¯ affordances with no backend.)
+                                // (Was a hardcoded "قبل لحظات" on every comment,
+                                // plus dead إعجاب/رد affordances with no backend.)
                                 Text(
                                     text = formatCommentTime(comment.timestamp),
                                     fontSize = 11.sp,
@@ -1273,7 +1292,37 @@ fun ReelCommentsSheet(
                                 )
                             }
                             // Non-functional comment-like heart removed
-                            // (no backend for it â€” it was a dead affordance).
+                            // (no backend for it — it was a dead affordance).
+                        }
+                    }
+                    // Optimistic pending bubbles (ShopVM.pendingComments):
+                    // shown dimmed until the real row lands; filtered out
+                    // once a matching server comment exists.
+                    val pendingForReel = pendingComments.filter { p ->
+                        p.reelId == reelId && comments.none {
+                            it.commentText == p.commentText && it.merchantId == p.merchantId
+                        }
+                    }
+                    items(pendingForReel, key = { it.id }) { pending ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().alpha(0.55f),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pending.commentText.ifBlank { "📎 صورة" },
+                                    fontSize = 14.sp,
+                                    color = LocalAppColors.current.onSurface,
+                                    lineHeight = 20.sp
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = "جارٍ النشر…",
+                                    fontSize = 11.sp,
+                                    color = LocalAppColors.current.onSurfaceDim
+                                )
+                            }
                         }
                     }
                 }
@@ -1294,7 +1343,7 @@ fun ReelCommentsSheet(
                     Box(modifier = Modifier.align(Alignment.Center)) {
                         AsyncImage(
                             model = attachedImageUri,
-                            contentDescription = "ØµÙˆØ±Ø© Ù…Ø±ÙÙ‚Ø©",
+                            contentDescription = "صورة مرفقة",
                             modifier = Modifier
                                 .size(80.dp)
                                 .clip(RoundedCornerShape(8.dp)),
@@ -1316,7 +1365,7 @@ fun ReelCommentsSheet(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
-                                    contentDescription = "Ø¥Ø²Ø§Ù„Ø©",
+                                    contentDescription = "إزالة",
                                     tint = LocalAppColors.current.onSurface,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -1335,14 +1384,14 @@ fun ReelCommentsSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(sessionUser?.avatarUri?.takeIf { it.isNotBlank() } ?: "")
-                        .crossfade(true)
-                        .size(128, 128)
-                        .build(),
+                    model = com.example.ui.components.rememberThumbRequest(
+                        com.example.core.util.MediaUtils.resolveMediaUrl(
+                            sessionUser?.avatarUri?.takeIf { it.isNotBlank() } ?: ""
+                        ), 128
+                    ),
                     placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                    contentDescription = "Ø£Ù†Ø§",
+                    contentDescription = "أنا",
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape),
@@ -1356,7 +1405,7 @@ fun ReelCommentsSheet(
                 ) {
                     Icon(
                         imageVector = if (attachedImageUri != null) Icons.Default.Image else Icons.Outlined.Image,
-                        contentDescription = "Ø¥Ø±ÙØ§Ù‚ ØµÙˆØ±Ø©",
+                        contentDescription = "إرفاق صورة",
                         tint = if (attachedImageUri != null) Brand else LocalAppColors.current.onSurfaceMuted
                     )
                 }
@@ -1392,7 +1441,7 @@ fun ReelCommentsSheet(
                             onSend = {
                                 if (commentText.trim().isNotEmpty()) {
                                     val online = com.example.core.util.ConnectivityUtil.requireOnline(sheetContext) { _ ->
-                                        android.widget.Toast.makeText(sheetContext, "Ù„Ø§ ÙŠÙˆØ¬Ø¯ Ø§ØªØµØ§Ù„", android.widget.Toast.LENGTH_SHORT).show()
+                                        android.widget.Toast.makeText(sheetContext, "لا يوجد اتصال", android.widget.Toast.LENGTH_SHORT).show()
                                     }
                                     if (online) {
                                         val text = commentText.trim()
@@ -1414,7 +1463,7 @@ fun ReelCommentsSheet(
                             Box {
                                 if (commentText.isEmpty()) {
                                     Text(
-                                        text = "Ø£Ø¶Ù ØªØ¹Ù„ÙŠÙ‚Ø§Ù‹...",
+                                        text = "أضف تعليقاً...",
                                         color = LocalAppColors.current.onSurfaceDim,
                                         fontSize = 14.sp
                                     )
@@ -1426,12 +1475,14 @@ fun ReelCommentsSheet(
                 }
                 if (commentText.trim().isNotEmpty() || attachedImageUri != null) {
                     Text(
-                        text = "Ù†Ø´Ø±",
+                        text = "نشر",
                         color = Brand,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
-                        modifier = Modifier.clickable(
-                        ) {
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable(
+                            ) {
                             val text = commentText.trim()
                             val img = attachedImageUri
                             focusManager.clearFocus()
@@ -1444,73 +1495,90 @@ fun ReelCommentsSheet(
             }
             }
         }
+        // Delete confirmation (was: immediate delete on tap).
+        commentToDelete?.let { target ->
+            AlertDialog(
+                onDismissRequest = { commentToDelete = null },
+                title = { Text("حذف التعليق", fontWeight = FontWeight.Bold) },
+                text = { Text("هل تريد حذف هذا التعليق نهائياً؟") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        commentToDelete = null
+                        viewModel.deleteCommentFromReel(target.id)
+                    }) { Text("حذف", color = Error, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { commentToDelete = null }) { Text("إلغاء") }
+                }
+            )
+        }
     }
 }
 @Composable
 private fun ReelSkeletonLoader() {
-    val shimmerTransition = rememberInfiniteTransition(label = "shimmer")
-    val shimmerAlpha by shimmerTransition.animateFloat(
-        initialValue = 0.3f,
-        targetValue = 0.7f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "shimmer_alpha"
-    )
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0F0F13))
-    ) {
-        Column(
+    // Shared shimmer host: boxes use Modifier.shimmerEffect() (draw-phase
+    // read) instead of reading an animated alpha in composition, which
+    // recomposed the whole skeleton every frame.
+    com.example.ui.components.ShimmerEffectHost {
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(bottom = 80.dp, end = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .fillMaxSize()
+                .background(Color(0xFF0F0F13))
         ) {
-            repeat(4) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(Color.White.copy(alpha = shimmerAlpha), CircleShape)
-                )
-            }
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth(0.7f)
-                .align(Alignment.BottomStart)
-                .padding(start = 16.dp, bottom = 80.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(bottom = 80.dp, end = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                repeat(4) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .shimmerEffect()
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.7f)
+                    .align(Alignment.BottomStart)
+                    .padding(start = 16.dp, bottom = 80.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .shimmerEffect()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(width = 120.dp, height = 16.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .shimmerEffect()
+                    )
+                }
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .background(Color.White.copy(alpha = shimmerAlpha), CircleShape)
+                        .size(width = 200.dp, height = 18.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .shimmerEffect()
                 )
                 Box(
                     modifier = Modifier
-                        .size(width = 120.dp, height = 16.dp)
-                        .background(Color.White.copy(alpha = shimmerAlpha), RoundedCornerShape(8.dp))
+                        .fillMaxWidth()
+                        .height(60.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .shimmerEffect()
                 )
             }
-            Box(
-                modifier = Modifier
-                    .size(width = 200.dp, height = 18.dp)
-                    .background(Color.White.copy(alpha = shimmerAlpha), RoundedCornerShape(8.dp))
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(60.dp)
-                    .background(Color.White.copy(alpha = shimmerAlpha * 0.5f), RoundedCornerShape(14.dp))
-            )
         }
     }
 }

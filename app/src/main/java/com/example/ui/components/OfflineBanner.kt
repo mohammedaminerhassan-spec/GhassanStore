@@ -19,26 +19,57 @@ import androidx.compose.runtime.produceState
 import kotlinx.coroutines.awaitCancellation
 
 /**
+ * Process-singleton connectivity holder: ONE NetworkCallback for the whole
+ * app (the old per-screen produceState registered one callback per call
+ * site). Registration is idempotent and happens off-composition (IO) via
+ * [rememberIsOffline]; the initial value is produced on IO, never by a
+ * binder call during composition.
+ */
+object OfflineStateHolder {
+    private val _isOffline = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
+    val isOffline: kotlinx.coroutines.flow.StateFlow<Boolean?> = _isOffline.asStateFlow()
+
+    @Volatile
+    private var callback: android.net.ConnectivityManager.NetworkCallback? = null
+
+    @Synchronized
+    fun ensure(context: android.content.Context) {
+        if (callback != null) return
+        val app = context.applicationContext
+        _isOffline.value = !com.example.core.util.ConnectivityUtil.isOnline(app)
+        val cm = app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
+            as? android.net.ConnectivityManager ?: return
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                _isOffline.value = false
+            }
+            override fun onLost(network: android.net.Network) {
+                _isOffline.value = !com.example.core.util.ConnectivityUtil.isOnline(app)
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            callback = cb
+        } catch (_: Exception) {
+            // Registration refused (e.g. no permission): the eagerly-read
+            // initial value above still serves every reader.
+        }
+    }
+}
+
+/**
  * Single reactive connectivity observer (replaces 7 copy-pasted
  * produceState+NetworkCallback blocks across screens).
  */
 @Composable
 fun rememberIsOffline(): State<Boolean> {
     val context = LocalContext.current
-    return produceState(initialValue = !com.example.core.util.ConnectivityUtil.isOnline(context)) {
-        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE)
-            as android.net.ConnectivityManager
-        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: android.net.Network) { value = false }
-            override fun onLost(network: android.net.Network) {
-                value = !com.example.core.util.ConnectivityUtil.isOnline(context)
-            }
+    return produceState(initialValue = false) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            OfflineStateHolder.ensure(context)
         }
-        try {
-            cm.registerDefaultNetworkCallback(cb)
-            awaitCancellation()
-        } catch (_: Exception) { } finally {
-            try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {}
+        OfflineStateHolder.isOffline.collect { holderValue ->
+            value = holderValue ?: !com.example.core.util.ConnectivityUtil.isOnline(context)
         }
     }
 }

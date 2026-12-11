@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 @OptIn(ExperimentalCoroutinesApi::class)
 class MessagingStore(
     private val shopDao: ShopDao,
@@ -16,6 +18,9 @@ class MessagingStore(
     private val session: SessionState,
     private val chatWsClient: com.example.data.websocket.ChatWebSocketClient?
 ) {
+    // M-04: serialize outbox flushes (sync + loadOlder + UI sends can race).
+    private val flushMutex = Mutex()
+    private companion object { const val MAX_MESSAGE_ATTEMPTS = 5 }
     fun getChatHistory(): Flow<List<com.example.data.database.ChatHistoryEntity>> = shopDao.getChatHistory()
     suspend fun sendChatMessage(sender: String, message: String) {
         shopDao.insertChatMessage(com.example.data.database.ChatHistoryEntity(sender = sender, message = message))
@@ -35,6 +40,9 @@ class MessagingStore(
                 // that overwrite a good local timestamp with 0.
                 val cachedById = shopDao.getConversations(myId).first().associateBy { it.id }
                 for (c in server) {
+                    val cached = cachedById[c.id]
+                    val serverTime = c.time.toLongOrNull()?.takeIf { it > 0L } ?: 0L
+                    val mergedTime = if (serverTime > 0L) serverTime else (cached?.lastMessageAt ?: 0L)
                     shopDao.insertConversation(
                         com.example.data.database.ConversationEntity(
                             id = c.id,
@@ -42,16 +50,31 @@ class MessagingStore(
                             user2Id = c.otherUserId,
                             otherUserName = c.name.ifBlank { "محادثة" },
                             otherUserAvatar = c.otherUserAvatar,
-                            lastMessage = c.lastMessage,
-                            lastMessageAt = c.time.toLongOrNull()?.takeIf { it > 0L }
-                                ?: cachedById[c.id]?.lastMessageAt
-                                ?: 0L,
-                            unreadCount = c.unreadCount,
-                            isOnline = c.otherUserOnline
+                            // M-03: merge, don't clobber — a WS update that
+                            // landed during this fetch wins over stale server
+                            // snapshots; lastSeq/historyExhausted are local-only.
+                            lastMessage = if (cached != null && cached.lastMessageAt > mergedTime) cached.lastMessage else c.lastMessage,
+                            lastMessageAt = maxOf(mergedTime, cached?.lastMessageAt ?: 0L),
+                            unreadCount = if (cached != null && cached.lastMessageAt > mergedTime) cached.unreadCount else c.unreadCount,
+                            isOnline = c.otherUserOnline,
+                            lastSeq = cached?.lastSeq ?: 0L,
+                            historyExhausted = cached?.historyExhausted ?: false
                         )
                     )
                     mapped.add(c.toMessageConversationDto())
                 }
+                // G-32: reconcile server-side deletions (local_ placeholders
+                // with pending work survive; empty local ghosts are dropped).
+                try {
+                    if (server.isEmpty()) {
+                        shopDao.deleteAllServerConversationsForOwner(myId)
+                    } else {
+                        shopDao.deleteConversationsForOwnerNotIn(myId, server.map { it.id })
+                    }
+                    for (emptyLocalId in shopDao.getEmptyLocalConversationIds()) {
+                        shopDao.deleteConversationRow(emptyLocalId)
+                    }
+                } catch (_: Exception) {}
                 if (server.isEmpty()) {
                     val cached = shopDao.getConversations(myId).first()
                     if (cached.isNotEmpty()) {
@@ -68,11 +91,14 @@ class MessagingStore(
                 }
                 return com.example.core.domain.Result.Success(mapped)
             }
-            // M6: a definitive 401 must surface as auth failure, not as a
-            // fake-successful cached list (which masked expired sessions).
+            // M6/G-32: definitive HTTP failures surface as errors — only
+            // transport exceptions (below) fall back to the cached list.
             if (response.code() == 401) {
                 return com.example.core.domain.Result.Error(com.example.core.domain.AppError.Auth.Unauthorized)
             }
+            return com.example.core.domain.Result.Error(
+                com.example.core.domain.AppError.Network.ServerError(response.code(), null)
+            )
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -128,7 +154,15 @@ class MessagingStore(
         request: com.example.data.ai.dto.SendMessageRequestDto,
         pending: com.example.data.database.MessageEntity
     ): Boolean {
-        try { shopDao.insertMessage(pending) } catch (_: Exception) {}
+        // M-04: without the durable PENDING row there is no idempotency
+        // anchor — abort instead of sending unguarded.
+        try {
+            shopDao.insertMessage(pending)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return false
+        }
         return try {
             val response = aiApiService.sendConversationMessage(targetId, request)
             if (!response.isSuccessful) return false
@@ -137,9 +171,10 @@ class MessagingStore(
             val sentTs = body?.createdAt?.let { ServerTimestamp.parse(it, pending.timestamp) } ?: pending.timestamp
             if (serverId != null && serverId != pending.id) {
                 try { shopDao.deleteMessageById(pending.id) } catch (_: Exception) {}
-                shopDao.insertMessage(pending.copy(id = serverId, status = "SENT", timestamp = sentTs))
+                // G-11: file the SENT row under the SERVER conversation id.
+                shopDao.insertMessage(pending.copy(id = serverId, conversationId = targetId, status = "SENT", timestamp = sentTs, attemptCount = 0, nextRetryAt = 0L))
             } else {
-                shopDao.insertMessage(pending.copy(status = "SENT", timestamp = sentTs))
+                shopDao.insertMessage(pending.copy(conversationId = targetId, status = "SENT", timestamp = sentTs, attemptCount = 0, nextRetryAt = 0L))
             }
             true
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -171,6 +206,24 @@ class MessagingStore(
         productJson = productJson
     )
     suspend fun flushPendingMessages(conversationId: String): Int {
+        if (!flushMutex.tryLock()) return 0
+        try {
+            return flushPendingMessagesLocked(conversationId)
+        } finally {
+            flushMutex.unlock()
+        }
+    }
+
+    /** G-04: flush every conversation that has due PENDING rows (SyncWorker). */
+    suspend fun flushAllPendingMessages(): Int {
+        val convIds = try { shopDao.getConversationsWithPendingMessages() }
+            catch (_: Exception) { emptyList() }
+        var total = 0
+        for (id in convIds) total += flushPendingMessages(id)
+        return total
+    }
+
+    private suspend fun flushPendingMessagesLocked(conversationId: String): Int {
         val pending = try {
             shopDao.getPendingMessages(conversationId)
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -209,12 +262,33 @@ class MessagingStore(
                     } catch (_: Exception) { null }
                 } else null
             )
-            if (deliverPending(targetId, request, row)) flushed++
+            if (deliverPending(targetId, request, row)) {
+                flushed++
+            } else {
+                // G-08: stop at first failure (preserves server arrival
+                // order), count the attempt, back off, dead-letter at 5.
+                val attempts = row.attemptCount + 1
+                val terminal = attempts >= MAX_MESSAGE_ATTEMPTS
+                val backoffMs = (30_000L * (1L shl attempts.coerceIn(0, 5))).coerceAtMost(30L * 60L * 1000L)
+                try {
+                    shopDao.updateMessageRetryState(
+                        row.id, attempts,
+                        if (terminal) 0L else System.currentTimeMillis() + backoffMs,
+                        if (terminal) "FAILED" else "PENDING"
+                    )
+                } catch (_: Exception) {}
+                break
+            }
         }
         return flushed
     }
+    // M-05: only server-hosted media may enter the outbox (a local path
+    // would poison-flush forever against G-08's retry loop).
+    private fun isServerMediaUrl(u: String): Boolean =
+        u.startsWith("https://") || u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
     suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || message.isBlank()) return false
+        if (message.trim().length > 4000) return false
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         val text = message.trim()
@@ -226,6 +300,7 @@ class MessagingStore(
     }
     suspend fun sendProductMessage(conversationId: String, product: com.example.domain.repository.ProductShare, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || product.productId.isBlank()) return false
+        if (product.imageUri.isNotBlank() && !isServerMediaUrl(product.imageUri)) return false
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         val productJson = org.json.JSONObject().apply {
@@ -268,6 +343,7 @@ class MessagingStore(
     }
     suspend fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
+        if (!isServerMediaUrl(mediaUrl)) return false
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         val dur = durationSeconds.coerceIn(0, 86400)
@@ -293,6 +369,7 @@ class MessagingStore(
         idempotencyKey: String? = null
     ): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || mediaUrl.isBlank()) return false
+        if (!isServerMediaUrl(mediaUrl)) return false
         val isImage = mimeType.startsWith("image/")
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
@@ -324,7 +401,17 @@ class MessagingStore(
         val myId = session.currentUserValue()?.id ?: return
         shopDao.markMessagesAsRead(conversationId, myId)
         shopDao.resetConversationUnread(conversationId)
-        try { aiApiService.markConversationRead(conversationId) } catch (_: Exception) {}
+        // M-06: checked result — on failure the next syncMessagesFromServer /
+        // getConversations merge re-applies read state from the server rows
+        // (upsert-all), and WS mark_read is re-sent on the next open. Logged
+        // distinctly instead of swallowed into fake success.
+        val restOk = try {
+            aiApiService.markConversationRead(conversationId).isSuccessful
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+          catch (_: Exception) { false }
+        if (!restOk) {
+            android.util.Log.w("MessagingStore", "markConversationRead REST failed conv=$conversationId (will re-sync)")
+        }
         try { chatWsClient?.sendMarkRead(conversationId) } catch (_: Throwable) {}
     }
     fun getConversation(conversationId: String): kotlinx.coroutines.flow.Flow<com.example.data.ai.dto.MessageConversationDto?> {
@@ -358,6 +445,9 @@ class MessagingStore(
             if (response.isSuccessful) {
                 val body = response.body()
                 if (body != null && body.conversationId.isNotEmpty()) {
+                    // Capture any local_ placeholder BEFORE inserting the
+                    // server row (findConversationBetween prefers server rows).
+                    val preExisting = try { shopDao.findConversationBetween(myId, userId) } catch (_: Exception) { null }
                     val entity = com.example.data.database.ConversationEntity(
                         id = body.conversationId,
                         user1Id = myId,
@@ -368,6 +458,13 @@ class MessagingStore(
                         lastMessageAt = System.currentTimeMillis()
                     )
                     shopDao.insertConversation(entity)
+                    // G-11: migrate any local_ placeholder conversation (and
+                    // its messages) onto the server id transactionally.
+                    try {
+                        if (preExisting != null && preExisting.id.startsWith("local_") && preExisting.id != body.conversationId) {
+                            shopDao.remapLocalConversation(preExisting.id, body.conversationId)
+                        }
+                    } catch (_: Exception) {}
                     return@withContext body.conversationId
                 }
             }
@@ -390,7 +487,13 @@ class MessagingStore(
     /** Returns true when the message was newly inserted, false for a duplicate delivery. */
     suspend fun saveIncomingMessage(conversationId: String, message: com.example.data.websocket.ChatMessageDto): Boolean {
         val myId = session.currentUserValue()?.id
-        val messageId = message.id.ifBlank { java.util.UUID.randomUUID().toString() }
+        // G-23: an id-less WS message cannot be deduped — drop it (the next
+        // REST sync replays it with its real id) instead of minting a random
+        // row id that duplicates on every redelivery.
+        val messageId = message.id.takeIf { it.isNotBlank() } ?: run {
+            android.util.Log.w("MessagingStore", "dropped WS message without id conv=$conversationId seq=${message.conversationSeq}")
+            return false
+        }
         if (shopDao.findMessageById(messageId) != null) return false
         val serverTs = ServerTimestamp.parse(message.createdAt, System.currentTimeMillis())
         val msgEntity = com.example.data.database.MessageEntity(
@@ -407,6 +510,7 @@ class MessagingStore(
             fileSize = message.fileSize,
             mimeType = message.mimeType,
             thumbnailUrl = message.thumbnailUrl,
+            idempotencyKey = messageId,
             conversationSeq = message.conversationSeq,
             productJson = if (message.location != null) {
                 org.json.JSONObject().apply {
@@ -425,68 +529,113 @@ class MessagingStore(
                 }.toString()
             } else ""
         )
-        return shopDao.insertIncomingMessageAtomic(
+        val inserted = shopDao.insertIncomingMessageAtomic(
             entity = msgEntity,
             conversationId = conversationId,
             lastMessage = message.text.ifBlank { "📎 مرفق" },
             timestamp = msgEntity.timestamp,
             incrementUnread = message.senderId != myId
         )
+        if (inserted && message.conversationSeq > 0L) {
+            try { shopDao.updateConversationLastSeq(conversationId, message.conversationSeq) } catch (_: Exception) {}
+        }
+        return inserted
     }
+    private fun remoteToEntity(
+        message: com.example.data.ai.dto.ApiMessageDto,
+        conversationId: String,
+        myId: String?
+    ): com.example.data.database.MessageEntity {
+        val product = message.product
+        return com.example.data.database.MessageEntity(
+            id = message.id,
+            conversationId = conversationId,
+            senderId = message.senderId,
+            messageText = message.text,
+            messageType = message.messageType,
+            mediaUrl = message.mediaUrl,
+            isRead = message.isRead || message.senderId == myId,
+            timestamp = ServerTimestamp.parse(message.createdAt, System.currentTimeMillis()),
+            idempotencyKey = message.id,
+            status = "SENT",
+            conversationSeq = message.conversationSeq,
+            durationSeconds = message.durationSeconds,
+            fileName = message.fileName,
+            fileSize = message.fileSize,
+            mimeType = message.mimeType,
+            thumbnailUrl = message.thumbnailUrl,
+            productJson = message.location?.let { l ->
+                org.json.JSONObject().apply {
+                    put("lat", l.lat); put("lng", l.lng)
+                    put("address", l.address); put("name", l.name)
+                }.toString()
+            } ?: product?.let { p ->
+                org.json.JSONObject().apply {
+                    put("id", p.id); put("title", p.title); put("price", p.price)
+                    put("currency", p.currency); put("image", p.image)
+                }.toString()
+            } ?: ""
+        )
+    }
+
     suspend fun syncMessagesFromServer(conversationId: String, limit: Int = 100) = withContext(Dispatchers.IO) {
         // H7: retry any PENDING outbox rows first (same idempotency keys).
         try { flushPendingMessages(conversationId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         try {
-            val response = aiApiService.getConversationMessages(conversationId, limit = limit.coerceIn(1, 100), offset = 0)
-            if (!response.isSuccessful) return@withContext false
+            val pageSize = limit.coerceIn(1, 100)
             val myId = session.currentUserValue()?.id
-            val remote = response.body()?.messages.orEmpty()
-            if (remote.isEmpty()) return@withContext true
-            val existingIds = shopDao.findExistingMessageIds(
-                remote.map { it.id }.filter { it.isNotBlank() }).toHashSet()
-            val entities = mutableListOf<com.example.data.database.MessageEntity>()
-            for (message in remote) {
-                if (message.id.isBlank()) continue
-                if (message.id in existingIds) continue
-                val product = message.product
-                entities += com.example.data.database.MessageEntity(
-                    id = message.id,
-                    conversationId = conversationId,
-                    senderId = message.senderId,
-                    messageText = message.text,
-                    messageType = message.messageType,
-                    mediaUrl = message.mediaUrl,
-                    isRead = message.isRead || message.senderId == myId,
-                    timestamp = ServerTimestamp.parse(message.createdAt, System.currentTimeMillis()),
-                    status = "SENT",
-                    conversationSeq = message.conversationSeq,
-                    durationSeconds = message.durationSeconds,
-                    fileName = message.fileName,
-                    fileSize = message.fileSize,
-                    mimeType = message.mimeType,
-                    thumbnailUrl = message.thumbnailUrl,
-                    productJson = message.location?.let { l ->
-                        org.json.JSONObject().apply {
-                            put("lat", l.lat); put("lng", l.lng)
-                            put("address", l.address); put("name", l.name)
-                        }.toString()
-                    } ?: product?.let { p ->
-                        org.json.JSONObject().apply {
-                            put("id", p.id); put("title", p.title); put("price", p.price)
-                            put("currency", p.currency); put("image", p.image)
-                        }.toString()
-                    } ?: ""
-                )
+            // G-09: seq-based catch-up. Local max seq is the floor; walk
+            // offset pages (newest→older) until the fetched window reaches
+            // it, so a >100-message offline gap is filled contiguously.
+            val preMaxSeq = try { shopDao.maxConversationSeq(conversationId) ?: 0L } catch (_: Exception) { 0L }
+            val windowIds = mutableListOf<String>()
+            var windowMinSeq = Long.MAX_VALUE
+            var windowMaxSeq = 0L
+            var offset = 0
+            var fetchedAny = false
+            var pages = 0
+            while (pages++ < 10) {
+                val response = aiApiService.getConversationMessages(conversationId, limit = pageSize, offset = offset)
+                if (!response.isSuccessful) return@withContext false
+                val remote = response.body()?.messages.orEmpty()
+                if (remote.isEmpty()) break
+                fetchedAny = true
+                // G-33: upsert ALL fetched rows (edits/read-state propagate).
+                val entities = remote.filter { it.id.isNotBlank() }
+                    .map { remoteToEntity(it, conversationId, myId) }
+                    .sortedBy { it.conversationSeq }
+                if (entities.isNotEmpty()) {
+                    shopDao.insertMessages(entities)
+                    val newest = entities.maxByOrNull { it.timestamp }
+                    if (newest != null) {
+                        shopDao.updateConversationLastMessageIfNewer(
+                            conversationId,
+                            newest.messageText.ifBlank { "📎 مرفق" },
+                            newest.timestamp
+                        )
+                    }
+                    val pageMinSeq = entities.minOf { it.conversationSeq }
+                    val pageMaxSeq = entities.maxOf { it.conversationSeq }
+                    if (pageMinSeq in 1 until windowMinSeq) windowMinSeq = pageMinSeq
+                    if (pageMaxSeq > windowMaxSeq) windowMaxSeq = pageMaxSeq
+                    windowIds.addAll(entities.map { it.id })
+                    if (pageMaxSeq > 0L) {
+                        try { shopDao.updateConversationLastSeq(conversationId, pageMaxSeq) } catch (_: Exception) {}
+                    }
+                    // Gap closed (or nothing was missing) → stop paging.
+                    if (preMaxSeq <= 0L || pageMinSeq <= preMaxSeq + 1L || pageMinSeq <= 0L) break
+                }
+                if (remote.size < pageSize) break
+                offset += pageSize
             }
-            entities.sortBy { it.conversationSeq }
-            if (entities.isNotEmpty()) {
-                shopDao.insertMessages(entities)
-                val newest = entities.maxBy { it.timestamp }
-                shopDao.updateConversationLastMessageIfNewer(
-                    conversationId,
-                    newest.messageText.ifBlank { "📎 مرفق" },
-                    newest.timestamp
-                )
+            if (!fetchedAny) return@withContext true
+            // G-33: sweep server-deleted rows inside the fetched window and
+            // recompute unread from local truth.
+            if (windowIds.isNotEmpty() && windowMinSeq != Long.MAX_VALUE && windowMaxSeq >= windowMinSeq) {
+                try { shopDao.deleteMessagesInSeqWindow(conversationId, windowMinSeq, windowMaxSeq, windowIds.distinct()) } catch (_: Exception) {}
+            }
+            if (myId != null) {
+                try { shopDao.recomputeConversationUnread(conversationId, myId) } catch (_: Exception) {}
             }
             true
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -516,6 +665,9 @@ class MessagingStore(
     suspend fun loadOlderMessages(conversationId: String, limit: Int = 100): Int = withContext(Dispatchers.IO) {
         try { flushPendingMessages(conversationId) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         try {
+            // G-42: server-confirmed exhaustion is sticky — never refetch.
+            val exhausted = try { shopDao.isHistoryExhausted(conversationId) } catch (_: Exception) { null }
+            if (exhausted == true) return@withContext 0
             val page = limit.coerceIn(1, 100)
             val oldest = shopDao.oldestMessageRef(conversationId)
             val cursor = oldest?.takeIf { it.conversationSeq > 0L }?.let {
@@ -524,49 +676,26 @@ class MessagingStore(
             val response = aiApiService.getConversationMessages(conversationId, limit = page, cursor = cursor)
             if (!response.isSuccessful) return@withContext 0
             val remote = response.body()?.messages.orEmpty()
-            if (remote.isEmpty()) return@withContext 0
+            if (remote.isEmpty()) {
+                try { shopDao.markConversationHistoryExhausted(conversationId) } catch (_: Exception) {}
+                return@withContext 0
+            }
             val myId = session.currentUserValue()?.id
             val existingIds = shopDao.findExistingMessageIds(
                 remote.map { it.id }.filter { it.isNotBlank() }).toHashSet()
-            val entities = mutableListOf<com.example.data.database.MessageEntity>()
-            for (message in remote) {
-                if (message.id.isBlank()) continue
-                if (message.id in existingIds) continue
-                val product = message.product
-                entities += com.example.data.database.MessageEntity(
-                    id = message.id,
-                    conversationId = conversationId,
-                    senderId = message.senderId,
-                    messageText = message.text,
-                    messageType = message.messageType,
-                    mediaUrl = message.mediaUrl,
-                    isRead = message.isRead || message.senderId == myId,
-                    timestamp = ServerTimestamp.parse(message.createdAt, System.currentTimeMillis()),
-                    status = "SENT",
-                    conversationSeq = message.conversationSeq,
-                    durationSeconds = message.durationSeconds,
-                    fileName = message.fileName,
-                    fileSize = message.fileSize,
-                    mimeType = message.mimeType,
-                    thumbnailUrl = message.thumbnailUrl,
-                    productJson = message.location?.let { l ->
-                        org.json.JSONObject().apply {
-                            put("lat", l.lat); put("lng", l.lng)
-                            put("address", l.address); put("name", l.name)
-                        }.toString()
-                    } ?: product?.let { p ->
-                        org.json.JSONObject().apply {
-                            put("id", p.id); put("title", p.title); put("price", p.price)
-                            put("currency", p.currency); put("image", p.image)
-                        }.toString()
-                    } ?: ""
-                )
+            val entities = remote.filter { it.id.isNotBlank() }
+                .map { remoteToEntity(it, conversationId, myId) }
+                .sortedBy { it.conversationSeq }
+            val insertedCount = entities.count { it.id !in existingIds }
+            if (entities.isEmpty() || insertedCount == 0) {
+                // G-42: an all-duplicate page means the cursor is not
+                // advancing (or history truly ends here) — stop hammering.
+                try { shopDao.markConversationHistoryExhausted(conversationId) } catch (_: Exception) {}
+                return@withContext 0
             }
-            entities.sortBy { it.conversationSeq }
-            if (entities.isEmpty()) return@withContext 0
             shopDao.insertMessages(entities)
             widenRecentWindow()
-            entities.size
+            insertedCount
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) { 0 }

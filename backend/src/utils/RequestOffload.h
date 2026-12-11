@@ -128,6 +128,27 @@ inline drogon::HttpResponsePtr makeError(const char* code, drogon::HttpStatusCod
     response->setStatusCode(status);
     return response;
 }
+// H-7 class-aware Retry-After with jitter: heavier classes back off longer;
+// jitter (splitmix over an atomic counter + time, no syscall RNG) spreads
+// thundering-herd retries. Replaces the flat "2" everywhere offload rejects.
+inline std::string retryAfterFor(Governor::Class cls) {
+    static std::atomic<unsigned long long> seq{0};
+    long long base = 2;
+    switch (cls) {
+        case Governor::Class::Light: base = 1; break;
+        case Governor::Class::Normal: base = 2; break;
+        case Governor::Class::Heavy: base = 5; break;
+        case Governor::Class::Bulk: base = 10; break;
+        default: base = 2; break;
+    }
+    unsigned long long x = seq.fetch_add(0x9e3779b97f4a7c15ULL, std::memory_order_relaxed);
+    x ^= static_cast<unsigned long long>(
+        std::chrono::steady_clock::now().time_since_epoch().count());
+    x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL; x ^= x >> 27; x *= 0x94d049bb133111ebULL; x ^= x >> 31;
+    const long long jitter = static_cast<long long>(x % static_cast<unsigned long long>(base / 4 + 1));
+    return std::to_string(base + jitter);
+}
+
 template <typename Worker, typename Fn>
 inline void offloadResponse(Worker& worker,
                             Fn&& operation,
@@ -153,7 +174,7 @@ inline void offloadResponse(Worker& worker,
     auto ticket = std::make_shared<Governor::Ticket>(std::move(admission));
     if (!ticket->admitted()) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
-        response->addHeader("Retry-After", "2");
+        response->addHeader("Retry-After", retryAfterFor(ticket->cls()));
         once->send(responseCb, response);
         RequestStats::recordRejected();
         return;
@@ -166,6 +187,11 @@ inline void offloadResponse(Worker& worker,
             drogon::HttpResponsePtr response;
             try {
                 response = op();
+            } catch (const ::utils::JsonInTypeError& e) {
+                // M-4: type-mismatched payloads are client errors (400), not
+                // server faults — mirrors offloadCallback below.
+                LOG_WARN << "offload invalid payload: " << e.what();
+                response = makeError("invalid_payload", drogon::k400BadRequest);
             } catch (const std::exception& e) {
                 LOG_ERROR << "offload task failed: " << e.what();
                 response = makeError("internal_error", drogon::k500InternalServerError);
@@ -183,7 +209,7 @@ inline void offloadResponse(Worker& worker,
     }
     if (!accepted) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
-        response->addHeader("Retry-After", "2");
+        response->addHeader("Retry-After", retryAfterFor(ticket->cls()));
         once->send(responseCb, response);
         RequestStats::recordRejected();
     }
@@ -244,7 +270,7 @@ inline void offloadCallback(Worker& worker,
     auto ticket = std::make_shared<Governor::Ticket>(std::move(admission));
     if (!ticket->admitted()) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
-        response->addHeader("Retry-After", "2");
+        response->addHeader("Retry-After", retryAfterFor(ticket->cls()));
         once->send(responseCb, response);
         RequestStats::recordRejected();
         return;
@@ -282,7 +308,7 @@ inline void offloadCallback(Worker& worker,
     }
     if (!accepted) {
         auto response = makeError("overloaded", drogon::k503ServiceUnavailable);
-        response->addHeader("Retry-After", "2");
+        response->addHeader("Retry-After", retryAfterFor(ticket->cls()));
         once->send(responseCb, response);
         RequestStats::recordRejected();
     }

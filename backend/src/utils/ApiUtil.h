@@ -26,6 +26,23 @@ inline drogon::HttpResponsePtr errorResponse(drogon::HttpStatusCode code, const 
     r->setStatusCode(code);
     return r;
 }
+// H-2 handler-entry pattern (controller owners): acquire the Governor
+// ticket FIRST (RequestOffload tryAdmit), then requestBodyTooLarge(req)
+// Content-Length pre-check, then bearerUid(req), then JsonIn::parseBody
+// (which itself enforces the <=1MB gate). bearerUid must never precede the
+// ticket: token floods would otherwise burn HMAC on the reactor unenforced.
+inline bool requestBodyTooLarge(const drogon::HttpRequestPtr& req, std::size_t limit = 1024 * 1024) {
+    if (!req) return false;
+    const std::string& cl = req->getHeader("Content-Length");
+    if (cl.empty()) return req->body().size() > limit;
+    long long v = -1;
+    for (char c : cl) {
+        if (c < '0' || c > '9') return req->body().size() > limit;
+        v = v * 10 + (c - '0');
+        if (v > static_cast<long long>(limit)) return true;
+    }
+    return v > static_cast<long long>(limit);
+}
 inline std::string bearerUid(const drogon::HttpRequestPtr& req) {
     if (!g_jwt || !req) return {};
     const std::string auth = req->getHeader("Authorization");
@@ -37,9 +54,11 @@ inline std::string bearerUid(const drogon::HttpRequestPtr& req) {
         if (c != want && !(c >= 'A' && c <= 'Z' && static_cast<char>(c - 'A' + 'a') == want))
             return {};
     }
-    const std::string token = auth.substr(7);
+    // String-view token: avoids the auth.substr(7) copy; the view stays
+    // valid because `auth` outlives the verify call.
+    const std::string_view token(auth.data() + 7, auth.size() - 7);
     if (token.empty() || token.size() > 8192) return {};
-    return g_jwt->verifyAccessToken(token);
+    return g_jwt->verifyAccessTokenWithExp(token).userId;
 }
 inline std::string escapeLike(const std::string& s) {
     std::string o;

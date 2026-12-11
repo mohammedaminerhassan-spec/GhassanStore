@@ -9,7 +9,6 @@ import com.example.data.database.MerchantEntity
 import com.example.data.database.ProductEntity
 import com.example.data.database.ReelEntity
 import com.example.data.repository.ShopRepository
-import com.example.domain.repository.MerchantRepositoryInterface
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.Job
@@ -26,11 +25,12 @@ import com.example.ui.state.userErrorString
 @HiltViewModel
 class ProfileViewModel @Inject constructor(
     application: Application,
-    private val merchantRepository: MerchantRepositoryInterface,
+    // MerchantRepositoryInterface deleted by F: profile ops go through the
+    // concrete ShopRepository delegations (MerchantStore/AuthStore).
     private val shopRepository: ShopRepository,
     private val secureStorage: SecureStorage,
     private val aiApiService: com.example.data.ai.remote.AiApiService,
-    private val payPalRepository: com.example.domain.repository.PayPalRepository
+    private val payPalRepository: com.example.data.ai.repository.PayPalRepositoryImpl
 ) : AndroidViewModel(application) {
     private val _currentProfile = MutableStateFlow<MerchantEntity?>(null)
     val currentProfile: StateFlow<MerchantEntity?> = _currentProfile.asStateFlow()
@@ -59,20 +59,20 @@ class ProfileViewModel @Inject constructor(
     val isProfileLoading: StateFlow<Boolean> = _isProfileLoading.asStateFlow()
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
-    // Premium single source (H10): session entity + server status below —
-    // never device prefs (stale across accounts/devices).
+    // Premium single writer: ONLY the server subscription status fetched in
+    // loadCurrentProfile writes _isPremium/_subscriptionPlan. (Two writers
+    // raced before: a currentUser collector copying the session entity's
+    // hasSubscription, and checkPremiumStatus inside loadCurrentProfile.)
     private val _isPremium = MutableStateFlow(false)
     val isPremium: StateFlow<Boolean> = _isPremium.asStateFlow()
     private val _subscriptionPlan = MutableStateFlow("")
     val subscriptionPlan: StateFlow<String> = _subscriptionPlan.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            shopRepository.currentUser.collect { user ->
-                _isPremium.value = user?.hasSubscription == true
-            }
-        }
-    }
+    // Per-operation loading flags (load vs update vs conversation creation
+    // used to share _isLoading and stomp each other's spinners).
+    private val _isUpdatingProfile = MutableStateFlow(false)
+    val isUpdatingProfile: StateFlow<Boolean> = _isUpdatingProfile.asStateFlow()
+    private val _isCreatingConversation = MutableStateFlow(false)
+    val isCreatingConversation: StateFlow<Boolean> = _isCreatingConversation.asStateFlow()
     val subscriptionTier: StateFlow<com.example.domain.model.SubscriptionTier> = combine(_isPremium, _subscriptionPlan) { premium, plan ->
         com.example.domain.model.SubscriptionManager.getTier(premium, plan)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.domain.model.SubscriptionTier.FREE)
@@ -81,16 +81,15 @@ class ProfileViewModel @Inject constructor(
         _isLoading.value = true
         viewModelScope.launch {
             try {
-                when (val result = merchantRepository.getMerchantProfile(userId)) {
-                    is Result.Success -> _currentProfile.value = result.data
-                    is Result.Error -> _error.value = userErrorString(result.error)
-                    else -> {}
+                val profile = shopRepository.getMerchantProfile(userId)
+                if (profile != null) {
+                    _currentProfile.value = profile
+                } else {
+                    _error.value = userErrorString(null as com.example.core.domain.AppError?)
                 }
                 try {
-                    val active = shopRepository.checkPremiumStatus(userId)
-                    _isPremium.value = active
-                    // Plan id comes from the server status (same source as
-                    // ShopPayPalController), not from local prefs.
+                    // Sole premium writer (server status only; the old
+                    // checkPremiumStatus write raced this block).
                     val status = payPalRepository.getSubscriptionStatus()
                     if (status is Result.Success) {
                         _isPremium.value = status.data.active
@@ -134,11 +133,11 @@ class ProfileViewModel @Inject constructor(
         _visitingReels.value = emptyList()
         _isProfileLoading.value = true
         profileJob = viewModelScope.launch {
-            val profileResult = merchantRepository.getMerchantProfile(merchantId)
-            when (profileResult) {
-                is Result.Success -> _visitingProfile.value = profileResult.data
-                is Result.Error -> _error.value = userErrorString(profileResult.error)
-                else -> {}
+            val profile = shopRepository.getMerchantProfile(merchantId)
+            if (profile != null) {
+                _visitingProfile.value = profile
+            } else {
+                _error.value = userErrorString(null as com.example.core.domain.AppError?)
             }
             _isProfileLoading.value = false
         }
@@ -344,28 +343,38 @@ class ProfileViewModel @Inject constructor(
         reelMoreJob?.cancel()
     }
     fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null, onDone: ((Boolean) -> Unit)? = null) {
-        if (_isLoading.value) return // single-flight: double-taps double-saved + double-popped
-        _isLoading.value = true
+        if (_isUpdatingProfile.value) return // single-flight: double-taps double-saved + double-popped
+        _isUpdatingProfile.value = true
         viewModelScope.launch {
             var ok = false
             try {
-                when (val result = merchantRepository.updateProfile(name, phone, avatar, cover, responseTime, paymentInfo)) {
-                    is Result.Success -> { _currentProfile.value = result.data; ok = true }
-                    is Result.Error -> _error.value = userErrorString(result.error)
-                    else -> {}
-                }
+                // ShopRepository.updateProfile uploads picked images then
+                // delegates to AuthStore (Unit return; failures throw). The
+                // session currentUser flow carries the updated entity.
+                shopRepository.updateProfile(name, phone, avatar, cover, responseTime, paymentInfo)
+                _currentProfile.value = shopRepository.currentUser.value
+                ok = true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _error.value = userErrorString(e)
             }
-            _isLoading.value = false
+            _isUpdatingProfile.value = false
             onDone?.invoke(ok)
         }
     }
+    private var createConversationJob: Job? = null
+    private val pendingConversationCallbacks = mutableListOf<(String?) -> Unit>()
     fun createConversation(userId: String, otherUserName: String, otherUserAvatar: String, onComplete: (String?) -> Unit) {
-        _isLoading.value = true
-        viewModelScope.launch {
+        // Single-flight: concurrent taps share the in-flight request; every
+        // queued callback receives the same result (no orphaned spinners,
+        // no duplicate get-or-create round-trips).
+        synchronized(pendingConversationCallbacks) {
+            pendingConversationCallbacks.add(onComplete)
+            if (createConversationJob?.isActive == true) return
+        }
+        _isCreatingConversation.value = true
+        createConversationJob = viewModelScope.launch {
             var convId: String? = null
             try {
                 convId = shopRepository.getOrCreateConversation(userId, otherUserName, otherUserAvatar)
@@ -376,9 +385,14 @@ class ProfileViewModel @Inject constructor(
             } finally {
                 // Always reset the spinner and answer, or the caller's button
                 // stays disabled forever after one failure.
-                _isLoading.value = false
+                _isCreatingConversation.value = false
             }
-            onComplete(convId)
+            val callbacks: List<(String?) -> Unit>
+            synchronized(pendingConversationCallbacks) {
+                callbacks = pendingConversationCallbacks.toList()
+                pendingConversationCallbacks.clear()
+            }
+            callbacks.forEach { it(convId) }
         }
     }
     fun clearError() { _error.value = null }

@@ -1,78 +1,33 @@
 package com.example.ui.viewmodel
 import android.app.Application
-import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.domain.Result as AppResult
-import com.example.domain.repository.ai.IAiProductAnalysisRepository
-import com.example.data.database.ProductEntity
-import com.example.domain.model.ai.ContentModerationResult
-import com.example.domain.model.ai.ProductAnalysisResult
-import com.example.domain.model.ai.ReportType
-import com.example.domain.model.ai.SemanticSearchRequest
-import com.example.domain.model.ai.FeedSection
-import com.example.domain.usecase.ai.AnalyzeProductUseCase
-import com.example.domain.usecase.ai.GetRecommendationsUseCase
-import com.example.domain.usecase.ai.SemanticSearchUseCase
-import com.example.domain.usecase.ai.RankProductFeedUseCase
-import com.example.domain.usecase.ai.GetMarketplaceAnalyticsUseCase
-import com.example.domain.usecase.ai.GenerateSmartNotificationUseCase
-import com.example.domain.usecase.ai.AnalyzeImageUseCase
-import com.example.domain.usecase.ai.ModerateContentUseCase
-import com.example.domain.usecase.ai.AnalyzeReelVideoUseCase
-import com.example.domain.usecase.ai.AnalyzeProductImagesUseCase
 import com.example.domain.usecase.ai.GetSalesCoachResponseUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import com.example.ui.state.userErrorString
+/**
+ * Sales-coach chat only. The 9 dead use-case injections (analyzeProduct,
+ * recommendations, semantic search, ranking, marketplace analytics, smart
+ * notifications, vision, moderation, reel analysis, product images) and
+ * their flows were deleted: grep showed zero callers — this VM exposed only
+ * coach + price suggestion, and getPriceSuggestion itself had no UI caller.
+ * (Domain implementations are deleted separately by the data/domain shard.)
+ */
 @HiltViewModel
 class AIViewModel @Inject constructor(
     application: Application,
-    private val analyzeProductUseCase: AnalyzeProductUseCase,
-    private val getRecommendationsUseCase: GetRecommendationsUseCase,
-    private val semanticSearchUseCase: SemanticSearchUseCase,
-    private val rankProductFeedUseCase: RankProductFeedUseCase,
-    private val getMarketplaceAnalyticsUseCase: GetMarketplaceAnalyticsUseCase,
-    private val generateSmartNotificationUseCase: GenerateSmartNotificationUseCase,
-    private val analyzeImageUseCase: AnalyzeImageUseCase,
-    private val moderateContentUseCase: ModerateContentUseCase,
-    private val analyzeReelVideoUseCase: AnalyzeReelVideoUseCase,
-    private val analyzeProductImagesUseCase: AnalyzeProductImagesUseCase,
-    private val getSalesCoachResponseUseCase: GetSalesCoachResponseUseCase,
-    private val aiProductAnalysisRepository: IAiProductAnalysisRepository,
-    private val shopRepository: com.example.data.repository.ShopRepository
+    private val getSalesCoachResponseUseCase: GetSalesCoachResponseUseCase
 ) : AndroidViewModel(application) {
-    private val _analysisResult = MutableStateFlow<ProductAnalysisResult?>(null)
-    val analysisResult: StateFlow<ProductAnalysisResult?> = _analysisResult.asStateFlow()
-    private val _isAnalyzing = MutableStateFlow(false)
-    val isAnalyzing: StateFlow<Boolean> = _isAnalyzing.asStateFlow()
-    private val _moderationResult = MutableStateFlow<ContentModerationResult?>(null)
-    val moderationResult: StateFlow<ContentModerationResult?> = _moderationResult.asStateFlow()
-    private val _isModerating = MutableStateFlow(false)
-    val isModerating: StateFlow<Boolean> = _isModerating.asStateFlow()
-    private val _recommendations = MutableStateFlow<List<ProductEntity>>(emptyList())
-    val recommendations: StateFlow<List<ProductEntity>> = _recommendations.asStateFlow()
-    private val _searchResults = MutableStateFlow<List<ProductEntity>>(emptyList())
-    val searchResults: StateFlow<List<ProductEntity>> = _searchResults.asStateFlow()
-    private val _isSearching = MutableStateFlow(false)
-    val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
-    private val _analyticsReport = MutableStateFlow<String?>(null)
-    val analyticsReport: StateFlow<String?> = _analyticsReport.asStateFlow()
-    private val _isLoadingAnalytics = MutableStateFlow(false)
-    val isLoadingAnalytics: StateFlow<Boolean> = _isLoadingAnalytics.asStateFlow()
     private val _coachMessages = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val coachMessages: StateFlow<List<Pair<String, String>>> = _coachMessages.asStateFlow()
     private val _isCoachLoading = MutableStateFlow(false)
     val isCoachLoading: StateFlow<Boolean> = _isCoachLoading.asStateFlow()
-    private val _priceSuggestion = MutableStateFlow<String?>(null)
-    val priceSuggestion: StateFlow<String?> = _priceSuggestion.asStateFlow()
-    private val _isGettingPrice = MutableStateFlow(false)
-    val isGettingPrice: StateFlow<Boolean> = _isGettingPrice.asStateFlow()
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
     fun sendCoachMessage(
@@ -88,6 +43,7 @@ class AIViewModel @Inject constructor(
         totalLikes: Int = 0
     ) {
         if (_isCoachLoading.value) return // single-flight: suggestion chips stay tappable while loading
+        _error.value = null
         if (!com.example.core.util.ConnectivityUtil.isOnline(getApplication())) {
             _error.value = "لا يوجد اتصال بالإنترنت. حاول مرة أخرى."
             return
@@ -114,7 +70,6 @@ class AIViewModel @Inject constructor(
                 val responseText = when (response) {
                     is AppResult.Success -> response.data
                     is AppResult.Error -> "عذراً، حدث خطأ. ${userErrorString(response.error)}"
-                    is AppResult.Loading -> ""
                 }
                 val updatedHistory = _coachMessages.value.toMutableList()
                 updatedHistory.add("assistant" to responseText)
@@ -127,29 +82,6 @@ class AIViewModel @Inject constructor(
     }
     fun clearCoachChat() {
         _coachMessages.value = emptyList()
-    }
-    fun getPriceSuggestion(title: String, description: String, category: String, language: String) {
-        _isGettingPrice.value = true
-        viewModelScope.launch {
-            try {
-                val suggestion = getSalesCoachResponseUseCase.getPriceSuggestion(
-                    title = title,
-                    description = description,
-                    category = category,
-                    targetLanguageName = language
-                )
-                _priceSuggestion.value = when (suggestion) {
-                    is AppResult.Success -> suggestion.data
-                    is AppResult.Error -> userErrorString(suggestion.error)
-                    is AppResult.Loading -> null
-                }
-            } finally {
-                _isGettingPrice.value = false
-            }
-        }
-    }
-    fun clearPriceSuggestion() {
-        _priceSuggestion.value = null
     }
     fun clearError() { _error.value = null }
 }

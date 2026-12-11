@@ -232,9 +232,10 @@ std::string JwtUtil::generateRefreshToken(const std::string& userId) {
     if (sig.empty()) return {};
     return signing + "." + sig;
 }
-std::string JwtUtil::verifyAccessToken(const std::string& token) const {
-    if (token.empty() || token.size() > 8192) return "";
-    
+JwtUtil::AccessVerification JwtUtil::verifyAccessTokenWithExp(std::string_view token) const {
+    AccessVerification fail;
+    if (token.empty() || token.size() > 8192) return fail;
+
     // Hash the token for the cache key: never store raw tokens, and use a
     // cryptographic digest so a collision cannot return another user's uid.
     unsigned char digest[SHA256_DIGEST_LENGTH];
@@ -247,9 +248,14 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
         cacheKey.push_back(kHex[b & 0x0F]);
     }
     OPENSSL_cleanse(digest, sizeof(digest));
-    
+
     const size_t shIdx = shardFor(cacheKey);
     auto& shard = shards_[shIdx];
+    const auto negInsert = [&]() {
+        std::lock_guard<std::mutex> lk(shard.mtx);
+        if (shard.neg.size() >= kNegCacheMax) shard.neg.erase(shard.neg.begin());
+        shard.neg[cacheKey] = std::chrono::steady_clock::now();
+    };
     {
         const long nowSec = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
@@ -259,50 +265,62 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
             const auto age = std::chrono::steady_clock::now() - it->second.cachedAt;
             if (age < std::chrono::seconds(kVerifyCacheTtlSec) && it->second.expSec > nowSec) {
                 shard.lru.splice(shard.lru.begin(), shard.lru, it->second.lruIt);
-                return it->second.uid;
+                return AccessVerification{true, it->second.uid, it->second.expSec};
             }
             shard.lru.erase(it->second.lruIt);
             shard.map.erase(it);
         }
+        // M-2 negative cache: skip repeat HMAC+parse for forged tokens.
+        auto nit = shard.neg.find(cacheKey);
+        if (nit != shard.neg.end()) {
+            if (std::chrono::steady_clock::now() - nit->second < std::chrono::seconds(kNegCacheTtlSec))
+                return fail;
+            shard.neg.erase(nit);
+        }
     }
-    size_t p1 = token.find('.');
-    size_t p2 = std::string::npos;
-    if (p1 != std::string::npos) p2 = token.find('.', p1+1);
-    if (p1==std::string::npos || p2==std::string::npos) return "";
-    std::string encH = token.substr(0,p1);
-    std::string encP = token.substr(p1+1, p2-p1-1);
-    std::string sig = token.substr(p2+1);
+    const auto failNeg = [&]() { negInsert(); return fail; };
+    const size_t p1 = token.find('.');
+    size_t p2 = std::string_view::npos;
+    if (p1 != std::string_view::npos) p2 = token.find('.', p1+1);
+    if (p1==std::string_view::npos || p2==std::string_view::npos) return failNeg();
+    const std::string_view encHv = token.substr(0,p1);
+    const std::string_view encPv = token.substr(p1+1, p2-p1-1);
+    const std::string_view sigv = token.substr(p2+1);
+    const std::string encH(encHv.data(), encHv.size());
+    const std::string encP(encPv.data(), encPv.size());
+    const std::string sig(sigv.data(), sigv.size());
     std::string headerJson = base64UrlDecode(encH);
-    if (headerJson.empty()) return "";
+    if (headerJson.empty()) return failNeg();
     if (headerJson != "{\"alg\":\"HS256\",\"typ\":\"JWT\"}") {
         const auto h = JsonIn::parse(headerJson);
-        if (!h) return "";
-        if (h->get("alg", "").asString() != "HS256") return "";
-        if (h->get("typ", "").asString() != "JWT") return "";
+        if (!h) return failNeg();
+        if (h->get("alg", "").asString() != "HS256") return failNeg();
+        if (h->get("typ", "").asString() != "JWT") return failNeg();
     }
     std::string signing = encH + "." + encP;
     std::string expected = base64UrlEncode(hmacSha256(secret_, signing));
-    if (expected.empty() || sig.empty()) return "";
-    if (expected.size() != sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return "";
+    if (expected.empty() || sig.empty()) return failNeg();
+    if (expected.size() != sig.size() || CRYPTO_memcmp(expected.data(), sig.data(), expected.size()) != 0) return failNeg();
     std::string payloadJson = base64UrlDecode(encP);
-    if (payloadJson.empty()) return "";
+    if (payloadJson.empty()) return failNeg();
     const auto payload = JsonIn::parse(payloadJson);
-    if (!payload) return "";
+    if (!payload) return failNeg();
     long exp = payload->get("exp", 0).asInt64();
     long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    if (exp <= now) return "";
+    if (exp <= now) return failNeg();
     long iat = payload->get("iat", 0).asInt64();
-    if (iat > now + 60) return "";
-    if (payload->get("type","").asString() != "access") return "";
+    if (iat > now + 60) return failNeg();
+    if (payload->get("type","").asString() != "access") return failNeg();
     // iss and aud are mandatory - reject tokens missing them (security hardening)
     const std::string iss = payload->get("iss","").asString();
     const std::string aud = payload->get("aud","").asString();
-    if (iss.empty() || iss != issuer_) return "";
-    if (aud.empty() || aud != audience_) return "";
+    if (iss.empty() || iss != issuer_) return failNeg();
+    if (aud.empty() || aud != audience_) return failNeg();
     std::string sub = payload->get("sub","").asString();
-    if (sub.empty()) return "";
+    if (sub.empty()) return failNeg();
     {
         std::lock_guard<std::mutex> lk(shard.mtx);
+        shard.neg.erase(cacheKey);
         // Concurrent verifies of the same token must not push a second LRU
         // node: map.emplace() would keep the old iterator while the new node
         // leaked into the list, diverging lru/map and growing unbounded.
@@ -329,6 +347,9 @@ std::string JwtUtil::verifyAccessToken(const std::string& token) const {
             shard.map.emplace(cacheKey, std::move(entry));
         }
     }
-    return sub;
+    return AccessVerification{true, sub, exp};
+}
+std::string JwtUtil::verifyAccessToken(const std::string& token) const {
+    return verifyAccessTokenWithExp(std::string_view(token)).userId;
 }
 }

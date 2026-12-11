@@ -49,12 +49,8 @@ data class SharePayload(
     val productShare: ProductShareDto? = null
 )
 
-private data class ShareRecipient(
-    val userId: String,
-    val conversationId: String?,
-    val name: String,
-    val avatar: String
-)
+// Recipient model lives in ChatViewModel (ShareRecipientUiModel): the
+// derivation moved VM-side (see ChatViewModel.shareRecipients).
 
 private fun android.content.Context.findComponentActivity(): androidx.activity.ComponentActivity? {
     var ctx: android.content.Context = this
@@ -70,26 +66,34 @@ fun ShareSheetModal(
     payload: SharePayload,
     onDismiss: () -> Unit,
     chatViewModel: ChatViewModel? = null,
-    shopViewModel: ShopViewModel = hiltViewModel()
+    // Required (was a hiltViewModel() default creating a SECOND ShopViewModel
+    // inside destinations). Both call sites pass the hoisted instance.
+    shopViewModel: ShopViewModel
 ) {
     val context = LocalContext.current
     // Inside a NavHost destination the default hiltViewModel() would create a
     // SECOND ChatViewModel (its own WebSocket collectors, and on dispose it
-    // clears the shared active conversation). Resolve the activity-scoped one.
+    // clears the shared active conversation). Always resolve the
+    // activity-scoped one (unconditional — a non-activity host is a bug).
     val chatVm: ChatViewModel = chatViewModel ?: run {
         val activity = context.findComponentActivity()
-        if (activity != null) hiltViewModel(activity) else hiltViewModel()
+            ?: error("ShareSheetModal must be hosted by a ComponentActivity")
+        hiltViewModel(activity)
     }
     val colors = LocalAppColors.current
     val scope = rememberCoroutineScope()
 
-    val conversations by chatVm.conversations.collectAsStateWithLifecycle()
-    val merchants by shopViewModel.allMerchants.collectAsStateWithLifecycle()
-    val currentUser by shopViewModel.currentUser.collectAsStateWithLifecycle()
+    // Recipients are derived in ChatViewModel (conversations + merchants +
+    // current-user exclusion); the modal only applies the name filter.
+    val allRecipients by chatVm.shareRecipients.collectAsStateWithLifecycle()
 
-    var showChatPicker by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    val selectedIds = remember { mutableStateListOf<String>() }
+    var showChatPicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var selectedIds by androidx.compose.runtime.saveable.rememberSaveable(
+        stateSaver = androidx.compose.runtime.saveable.listSaver<List<String>, String>(
+            save = { it }, restore = { it }
+        )
+    ) { mutableStateOf<List<String>>(emptyList()) }
     var isSending by remember { mutableStateOf(false) }
     // Targets already served during this sheet session: a retry after a
     // partial failure must not re-send to everyone (see stable keys below).
@@ -101,32 +105,6 @@ fun ShareSheetModal(
         }
     }
 
-    // Unfiltered list: recipient selection must survive a search query change.
-    val allRecipients = remember(conversations, merchants, currentUser?.id) {
-        val map = LinkedHashMap<String, ShareRecipient>()
-        conversations.forEach { conv ->
-            val uid = conv.otherUserId
-            if (uid.isNotBlank() && uid != currentUser?.id) {
-                map[uid] = ShareRecipient(
-                    userId = uid,
-                    conversationId = conv.id,
-                    name = conv.name.ifBlank { "مستخدم" },
-                    avatar = MediaUtils.resolveMediaUrl(conv.otherUserAvatar)
-                )
-            }
-        }
-        merchants.forEach { m ->
-            if (m.id.isNotBlank() && m.id != currentUser?.id && !map.containsKey(m.id)) {
-                map[m.id] = ShareRecipient(
-                    userId = m.id,
-                    conversationId = null,
-                    name = m.name.ifBlank { "تاجر" },
-                    avatar = MediaUtils.resolveMediaUrl(m.avatarUri)
-                )
-            }
-        }
-        map.values.toList()
-    }
     val recipients = remember(allRecipients, searchQuery) {
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) allRecipients
@@ -275,8 +253,11 @@ fun ShareSheetModal(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(if (isSelected) Brand.copy(alpha = 0.10f) else Color.Transparent)
                                     .clickable {
-                                        if (isSelected) selectedIds.remove(person.userId)
-                                        else selectedIds.add(person.userId)
+                                        selectedIds = if (isSelected) {
+                                            selectedIds - person.userId
+                                        } else {
+                                            selectedIds + person.userId
+                                        }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,

@@ -16,6 +16,7 @@
 #include "../services/PasswordService.h"
 #include <openssl/rand.h>
 #include <openssl/crypto.h>
+#include <openssl/sha.h>
 #include <unordered_map>
 #include <mutex>
 #include <chrono>
@@ -106,7 +107,7 @@ public:
     AuthRateLimiter(const char* ns, int maxAttempts, int windowSec)
         : ns_(ns), maxAttempts_(maxAttempts), window_(std::chrono::seconds(windowSec)) {}
     bool allow(const std::string& key) {
-        if (key.empty() || key.size() > 256) return false;
+        if (key.empty()) return false;
         // Sanitise rather than trust the input shape: a key containing whitespace
         // used to silently skip the shared Redis bucket and fall through to the
         // per-process map, which let a caller ("victim @gmail.com") bypass the
@@ -118,6 +119,23 @@ public:
             clean.push_back(static_cast<char>(ch));
         }
         if (clean.empty()) clean = "_";
+        // Keys over 256 bytes (e.g. "target:" + a max-length email) used to
+        // be rejected outright, permanently rate-limiting those accounts.
+        // Hash long keys to a bounded, collision-resistant bucket name
+        // instead — the limit still applies, keyed by the full identity.
+        if (clean.size() > 256) {
+            unsigned char digest[SHA256_DIGEST_LENGTH];
+            SHA256(reinterpret_cast<const unsigned char*>(clean.data()), clean.size(), digest);
+            static const char* hexd = "0123456789abcdef";
+            std::string hashed = "h:";
+            hashed.reserve(2 + SHA256_DIGEST_LENGTH * 2);
+            for (unsigned char byte : digest) {
+                hashed.push_back(hexd[byte >> 4]);
+                hashed.push_back(hexd[byte & 15]);
+            }
+            OPENSSL_cleanse(digest, sizeof(digest));
+            clean = std::move(hashed);
+        }
         const std::string& k = clean;
         std::string nsKey(ns_);
         nsKey += ":";
@@ -128,11 +146,14 @@ public:
         }
         return allowLocal(k);
     }
+    // Entries expire at the actual window TTL (not ttl*3): counts reset
+    // lazily on access in allowLocal (mirrors Cache incrLocalWithTtl), and
+    // this sweep only reclaims the map slots themselves.
     void cleanup() {
         const auto now = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lk(mtx_);
         for (auto it = buckets_.begin(); it != buckets_.end();) {
-            if (now - it->second.first > std::chrono::seconds(window_.count() * 3)) it = buckets_.erase(it);
+            if (now - it->second.first > window_) it = buckets_.erase(it);
             else ++it;
         }
     }
@@ -144,7 +165,7 @@ private:
         // on every login/reset request, and reject new keys at a hard cap.
         if (buckets_.size() > 20000 && (++sweepTicks_ % 64U == 0U)) {
             for (auto it = buckets_.begin(); it != buckets_.end();) {
-                if (now - it->second.first > std::chrono::seconds(window_.count() * 3)) {
+                if (now - it->second.first > window_) {
                     it = buckets_.erase(it);
                 } else {
                     ++it;
@@ -203,7 +224,7 @@ inline std::string requestIp(const HttpRequestPtr& req) {
 HttpResponsePtr tooManyRequests() {
     auto r = ::utils::jsonError("too_many_attempts");
     r->setStatusCode(k429TooManyRequests);
-    r->addHeader("Retry-After", "60");
+    r->addHeader("Retry-After", ::utils::retryAfterFor(::utils::Governor::Class::Normal));
     return r;
 }
 // Pre-admission: acquire the Governor ticket at handler entry, BEFORE any
@@ -214,7 +235,7 @@ bool tryAdmit(std::function<void(const HttpResponsePtr&)>& cb, ::utils::Governor
     if (ticket.admitted()) return true;
     auto r = ::utils::jsonError("overloaded");
     r->setStatusCode(k503ServiceUnavailable);
-    r->addHeader("Retry-After", "2");
+    r->addHeader("Retry-After", ::utils::retryAfterFor(ticket.cls()));
     cb(r);
     return false;
 }
@@ -339,13 +360,18 @@ void AuthController::login(const HttpRequestPtr& req, std::function<void(const H
         if (identifier.empty()) identifier = (*json).get("phone", "").asStringSafe();
     }
     std::string password = json ? (*json)["password"].asStringSafe() : "";
-    if (password.size() > 256) {
-        OPENSSL_cleanse(password.data(), password.size());
-        auto r = ::utils::jsonError("invalid_credentials"); r->setStatusCode(k401Unauthorized); cb(r); return;
-    }
-    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, identifier, password = std::move(password)]() mutable {
+    // Oversize passwords are rejected INSIDE the worker, after the rate
+    // limiters have charged this attempt: rejecting on the I/O thread
+    // first let an attacker flood oversize login bodies forever without
+    // ever consuming login/identifier budget.
+    const bool passwordOversize = password.size() > 256;
+    ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, identifier, passwordOversize, password = std::move(password)]() mutable {
         if (rateLimitedIp(ip, loginLimiter)) { OPENSSL_cleanse(password.data(), password.size()); return tooManyRequests(); }
         if (!identifier.empty() && rateLimitedIdentifier(identifier)) { OPENSSL_cleanse(password.data(), password.size()); return tooManyRequests(); }
+        if (passwordOversize) {
+            OPENSSL_cleanse(password.data(), password.size());
+            auto r = ::utils::jsonError("invalid_credentials"); r->setStatusCode(k401Unauthorized); return r;
+        }
         if (!g_authService) { OPENSSL_cleanse(password.data(), password.size()); return serviceUnavailable(); }
         auto res = g_authService->loginNormal(identifier, password);
         OPENSSL_cleanse(password.data(), password.size());
@@ -377,7 +403,17 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
     auto json = ::utils::JsonIn::parseBody(req);
     const std::string email = json ? (*json)["email"].asStringSafe() : "";
     const std::string name = json ? (*json)["name"].asStringSafe() : "";
-    const std::string phone = json ? (*json)["phone"].asStringSafe() : "";
+    const std::string rawPhone = json ? (*json)["phone"].asStringSafe() : "";
+    // Phone is normalize-or-reject: a non-empty phone that cannot be
+    // canonicalized is rejected here instead of being stored raw (which
+    // fragmented identity across format variants and defeated lookups).
+    std::string phone;
+    if (!rawPhone.empty()) {
+        phone = normalizePhone(rawPhone);
+        if (phone.empty()) {
+            auto r = ::utils::jsonError("invalid_phone"); r->setStatusCode(k400BadRequest); cb(r); return;
+        }
+    }
     std::string password = json ? (*json)["password"].asStringSafe() : "";
     ::utils::offloadResponse(::utils::WorkerPools::cpuPool(), [ip, email, name, phone, password = std::move(password)]() mutable {
         if (rateLimitedIp(ip, registerLimiter)) { OPENSSL_cleanse(password.data(), password.size()); return tooManyRequests(); }
@@ -392,9 +428,25 @@ void AuthController::registerUser(const HttpRequestPtr& req, std::function<void(
             }
             return response;
         }
-        const std::string regError = res.error.empty() ? "registration_failed" : res.error;
-        LOG_WARN << "register failed: " << regError;
-        auto response = ::utils::jsonError(regError);
+        // Allowlist-map service errors to stable client tokens: raw service
+        // strings ("Invalid credentials", exception-flavoured messages)
+        // must never reach the wire, and outages must not look like 400s.
+        LOG_WARN << "register failed: " << res.error;
+        if (res.error == "email_already_exists") {
+            auto response = ::utils::jsonError("email_in_use");
+            response->setStatusCode(k409Conflict);
+            return response;
+        }
+        if (res.error == "phone_in_use") {
+            auto response = ::utils::jsonError("phone_in_use");
+            response->setStatusCode(k409Conflict);
+            return response;
+        }
+        if (res.error == "internal_error" || res.error == "session_persistence_failed" ||
+            res.error == "Database error" || res.error == "service_unavailable") {
+            return serviceUnavailable();
+        }
+        auto response = ::utils::jsonError("registration_failed");
         response->setStatusCode(k400BadRequest);
         return response;
     }, std::move(cb), std::move(admission));
@@ -483,12 +535,20 @@ void AuthController::logout(const HttpRequestPtr& req, std::function<void(const 
     // registration and silently stop their notifications (including calls).
     std::string callerId = ::utils::bearerUid(req);
     ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [refresh, pushToken, callerId]() {
-        if (!refresh.empty() && g_authService) g_authService->revokeRefreshToken(refresh);
+        if (!refresh.empty() && g_authService) {
+            if (!g_authService->revokeRefreshToken(refresh))
+                LOG_WARN << "logout: refresh token revocation failed (token may remain valid until expiry) user=" << callerId;
+        }
         if (!pushToken.empty() && !callerId.empty()) {
             try {
                 auto db = ::utils::resolveDb();
                 if (db) db->execSqlSync("DELETE FROM push_tokens WHERE token=$1 AND user_id=$2", pushToken, callerId);
-            } catch (...) {}
+                else LOG_WARN << "logout: push token cleanup skipped (database unavailable) user=" << callerId;
+            } catch (const std::exception& e) {
+                LOG_WARN << "logout: push token cleanup failed user=" << callerId << ": " << e.what();
+            } catch (...) {
+                LOG_WARN << "logout: push token cleanup failed (unknown error) user=" << callerId;
+            }
         }
         ::utils::JsonBuilder outB;
         outB.beginObj().strField("message", "logged out").endObj();
@@ -596,10 +656,12 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
         auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return;
     }
     std::string providedPassword;
+    std::string providedRefresh;
     if (auto j = ::utils::JsonIn::parseBody(req)) {
         providedPassword = (*j).get("password", "").asStringSafe();
+        providedRefresh = (*j).get("refresh_token", (*j).get("refreshToken", "")).asStringSafe();
     }
-    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId, ip, providedPassword]() mutable {
+    ::utils::offloadResponse(::utils::WorkerPools::criticalPool(), [userId, ip, providedPassword, providedRefresh]() mutable {
         // Blocking Redis round-trip - must stay off the Drogon I/O thread.
         if (rateLimitedIp(ip, accountLimiter)) { OPENSSL_cleanse(providedPassword.data(), providedPassword.size()); return tooManyRequests(); }
         if (rateLimitedIp("user:" + userId, accountLimiter)) { OPENSSL_cleanse(providedPassword.data(), providedPassword.size()); return tooManyRequests(); }
@@ -607,9 +669,11 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
         if (!db) {
             auto r = ::utils::jsonError("database_unavailable"); r->setStatusCode(k503ServiceUnavailable); return r;
         }
-        // Step-up authentication for password accounts: a leaked 15-minute
-        // bearer token alone must not irreversibly delete the account.
-        // Social-only accounts have no password_hash and skip this check.
+        // Step-up authentication: a leaked 15-minute bearer token alone
+        // must not irreversibly delete the account. Password accounts prove
+        // the password; social-only accounts (no password_hash) must prove
+        // possession of a live refresh token issued to this user instead —
+        // previously they skipped step-up entirely.
         try {
             auto pw = db->execSqlSync("SELECT COALESCE(password_hash,'') AS password_hash FROM merchants WHERE id=$1", userId);
             if (pw.empty()) {
@@ -624,6 +688,31 @@ void AuthController::deleteAccount(const HttpRequestPtr& req, std::function<void
                 OPENSSL_cleanse(providedPassword.data(), providedPassword.size());
                 if (!pwOk) {
                     auto r = ::utils::jsonError("invalid_password"); r->setStatusCode(k401Unauthorized); return r;
+                }
+            } else {
+                // Social-only step-up: require a refresh token that (a)
+                // verifies to this user and (b) is still stored (unexpired)
+                // for this user. Signature-only would also accept a rotated
+                // or revoked token; the row check binds it to a live family.
+                if (providedRefresh.empty() || !g_jwt ||
+                    g_jwt->verifyRefreshToken(providedRefresh) != userId) {
+                    auto r = ::utils::jsonError("refresh_token_required"); r->setStatusCode(k403Forbidden); return r;
+                }
+                unsigned char digest[SHA256_DIGEST_LENGTH];
+                SHA256(reinterpret_cast<const unsigned char*>(providedRefresh.data()), providedRefresh.size(), digest);
+                static const char* hexd = "0123456789abcdef";
+                std::string tokenHash;
+                tokenHash.reserve(SHA256_DIGEST_LENGTH * 2);
+                for (unsigned char byte : digest) {
+                    tokenHash.push_back(hexd[byte >> 4]);
+                    tokenHash.push_back(hexd[byte & 15]);
+                }
+                OPENSSL_cleanse(digest, sizeof(digest));
+                auto live = db->execSqlSync(
+                    "SELECT 1 FROM refresh_tokens WHERE token_hash=$1 AND user_id=$2 AND expires_at > NOW() LIMIT 1",
+                    tokenHash, userId);
+                if (live.empty()) {
+                    auto r = ::utils::jsonError("refresh_token_required"); r->setStatusCode(k403Forbidden); return r;
                 }
             }
         } catch (const std::exception&) {
@@ -712,7 +801,11 @@ void AuthController::verifyEmail(const HttpRequestPtr& req, std::function<void(c
                 auto users = db->execSqlSync("SELECT id FROM merchants WHERE lower(email)=$1 LIMIT 1", email);
                 if (users.empty()) return;
                 queueVerificationEmail(users[0]["id"].as<std::string>(), email);
-            } catch (...) {}
+            } catch (const std::exception& e) {
+                LOG_WARN << "Verification resend lookup failed: " << e.what();
+            } catch (...) {
+                LOG_WARN << "Verification resend lookup failed: unknown error";
+            }
         });
         if (!accepted) LOG_WARN << "Verification resend dropped (notificationPool saturated)";
         ::utils::JsonBuilder outB;
@@ -1014,10 +1107,20 @@ void AuthController::pushRegister(const HttpRequestPtr& req, std::function<void(
             return rr;
         }
         try {
-            db->execSqlSync(
+            // Never steal another account's token: the UPDATE only applies
+            // when the existing row already belongs to THIS user. A token
+            // registered to someone else conflicts (0 rows) → 409 instead
+            // of silently reassigning their push endpoint.
+            auto inserted = db->execSqlSync(
                 "INSERT INTO push_tokens (user_id,token,platform,last_seen_at) VALUES ($1,$2,$3,NOW()) "
-                "ON CONFLICT (token) DO UPDATE SET user_id=EXCLUDED.user_id, platform=EXCLUDED.platform, last_seen_at=NOW()",
+                "ON CONFLICT (token) DO UPDATE SET platform=EXCLUDED.platform, last_seen_at=NOW() "
+                "WHERE push_tokens.user_id=EXCLUDED.user_id RETURNING token",
                 userId, token, platform);
+            if (inserted.empty()) {
+                auto rr = ::utils::jsonError("token_in_use");
+                rr->setStatusCode(k409Conflict);
+                return rr;
+            }
             ::utils::JsonBuilder outB;
             outB.beginObj().strField("message", "registered").endObj();
             return ::utils::jsonResponse(std::move(outB));
@@ -1065,7 +1168,10 @@ void AuthController::agoraToken(const HttpRequestPtr& req, std::function<void(co
         long long agoraHits = 0;
         const bool agoraCounted = ::utils::RedisCache::instance().incrWithTtl("agora:tok:" + uidStr, 60, agoraHits) ||
                                   ::utils::RedisCache::instance().incrLocalWithTtl("agora:tok:" + uidStr, 60, agoraHits);
-        if (agoraCounted && agoraHits > 10) {
+        // Fail closed: when neither counter could be incremented (Redis AND
+        // local store unavailable/saturated) the old `agoraCounted && …`
+        // check silently allowed unlimited token minting.
+        if (!agoraCounted || agoraHits > 10) {
             auto r = ::utils::jsonError("too_many_agora_tokens"); r->setStatusCode(k429TooManyRequests); return r;
         }
         try {
@@ -1231,7 +1337,16 @@ void AuthController::updateProfile(const HttpRequestPtr& req, std::function<void
         return std::string{};
     };
     const std::string name = getStr("name", nullptr);
-    const std::string phone = getStr("phone", nullptr);
+    // Normalize-or-reject (register parity): a non-empty phone that cannot
+    // be canonicalized is refused instead of stored raw.
+    std::string phone = getStr("phone", nullptr);
+    if (hasPhone && !phone.empty()) {
+        std::string normalizedPhone = normalizePhone(phone);
+        if (normalizedPhone.empty()) {
+            auto r = ::utils::jsonError("invalid_phone"); r->setStatusCode(k400BadRequest); cb(r); return;
+        }
+        phone = std::move(normalizedPhone);
+    }
     const std::string avatarUri = getStr("avatar_uri", "avatarUri");
     const std::string coverUri = getStr("cover_uri", "coverUri");
     const std::string responseTime = getStr("store_response_time", "storeResponseTime");

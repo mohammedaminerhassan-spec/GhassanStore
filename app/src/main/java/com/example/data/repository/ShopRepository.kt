@@ -39,7 +39,7 @@ class ShopRepository @Inject constructor(
     private val media = MediaStore(context, aiApiService, session, storageClient)
     private val auth = AuthStore(context, shopDao, secureStorage, appScope, authApiService, session, refreshClient)
     private val products = ProductStore(shopDao, context, secureStorage, appScope, aiApiService, session, media, ordersRepository)
-    private val merchants = MerchantStore(shopDao, context, aiApiService)
+    private val merchants = MerchantStore(shopDao, context, aiApiService, secureStorage)
     private val reels = ReelStore(shopDao, context, secureStorage, aiApiService, session, media)
     private val social = SocialStore(shopDao, aiApiService, appScope, session, media, engagementRepository)
     private val messaging = MessagingStore(shopDao, aiApiService, session, chatWsClient)
@@ -66,7 +66,7 @@ class ShopRepository @Inject constructor(
     suspend fun fetchMe(): com.example.data.ai.remote.UserDto? = auth.fetchMe()
     suspend fun deleteAccount(password: String? = null): Boolean = auth.deleteAccount(password)
     fun logout() = auth.logout()
-    suspend fun tryRefreshTokenSilently(): Boolean = auth.tryRefreshTokenSilently()
+    suspend fun tryRefreshTokenSilently(failedToken: String? = null): Boolean = auth.tryRefreshTokenSilently(failedToken)
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null) {
         // Upload picked local images first (mirrors activateProfessionalMode)
         // so the server sync in AuthStore receives durable URLs.
@@ -180,7 +180,7 @@ class ShopRepository @Inject constructor(
         shopDao.getRecentReelsByMerchant(merchantId, limit.coerceIn(1, 100))
     fun getRecentOwnerReelsByMerchant(merchantId: String, limit: Int = 100): Flow<List<ReelEntity>> =
         shopDao.getRecentOwnerReelsByMerchant(merchantId, limit.coerceIn(1, 100))
-    suspend fun addReelDirectly(productId: String, videoUri: String, description: String) =
+    suspend fun addReelDirectly(productId: String, videoUri: String, description: String): Boolean =
         reels.addReelDirectly(productId, videoUri, description)
     suspend fun softDeleteReel(reelId: String) = reels.softDeleteReel(reelId)
     suspend fun updateReelDescription(reelId: String, newDescription: String) = reels.updateReelDescription(reelId, newDescription)
@@ -200,7 +200,7 @@ class ShopRepository @Inject constructor(
     suspend fun syncCommentsFromServer(reelId: String) = social.syncCommentsFromServer(reelId)
     suspend fun addComment(reelId: String, commentText: String, imageUri: android.net.Uri? = null): com.example.data.database.CommentEntity =
         social.addComment(reelId, commentText, imageUri)
-    suspend fun deleteComment(commentId: String) = social.deleteComment(commentId)
+    suspend fun deleteComment(commentId: String): Boolean = social.deleteComment(commentId)
     suspend fun toggleReelLike(reelId: String, productId: String?, isLikedNow: Boolean? = null) =
         social.toggleReelLike(reelId, productId, isLikedNow)
     fun isReelLiked(reelId: String): Boolean = social.isReelLiked(reelId)
@@ -259,8 +259,15 @@ class ShopRepository @Inject constructor(
         privateMedia: Boolean = false,
         onProgress: ((Float) -> Unit)? = null
     ): String? = media.uploadMedia(fileUri, mimeType, privateMedia, onProgress)
-    suspend fun uploadToCdn(localUri: String, kind: String = "product", onProgress: ((Float) -> Unit)? = null): String =
-        media.uploadToCdn(localUri, kind, onProgress)
+    suspend fun uploadToCdn(
+        localUri: String,
+        kind: String = "product",
+        onProgress: ((Float) -> Unit)? = null,
+        existingPresignKey: String = "",
+        existingPresignSize: Long = 0L,
+        onPresigned: ((objectKey: String, sizeBytes: Long) -> Unit)? = null
+    ): String =
+        media.uploadToCdn(localUri, kind, onProgress, existingPresignKey, existingPresignSize, onPresigned)
     suspend fun createReelOnServer(
         reelId: String,
         productId: String,
@@ -288,4 +295,14 @@ class ShopRepository @Inject constructor(
     fun cancelScheduledReelUpload(reelId: String) =
         com.example.data.sync.SyncManager(context).cancelReelUpload(reelId)
     suspend fun flushOfflineQueue(): Boolean = sync.flushOfflineQueue()
+    // G-04/G-17: background flush entry points used by SyncWorker.
+    suspend fun flushPendingOrders(): Int = ordersRepository.flushPendingSync()
+    suspend fun flushAllPendingMessages(): Int = messaging.flushAllPendingMessages()
+    suspend fun flushPendingComments(): Int {
+        val owner = session.currentUserValue()?.id ?: return 0
+        social.flushAllPendingComments(owner)
+        social.flushPendingDeletes(owner)
+        return 1
+    }
+    fun currentOwnerId(): String? = session.cachedOwnerIdValue() ?: session.currentUserValue()?.id
 }

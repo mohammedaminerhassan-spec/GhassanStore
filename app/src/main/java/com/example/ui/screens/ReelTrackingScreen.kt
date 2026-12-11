@@ -17,8 +17,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -41,7 +46,8 @@ fun ReelTrackingScreen(
     viewModel: ShopViewModel,
     reelViewModel: ReelViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     onDone: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenReel: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
@@ -57,43 +63,58 @@ var editTitle by rememberSaveable { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
     var savedOnce by rememberSaveable { mutableStateOf(false) }
     var initializedFor by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(reelId, reel?.id) {
-        if (reel == null || initializedFor == reelId) return@LaunchedEffect
+    var titleEdited by rememberSaveable(reelId) { mutableStateOf(false) }
+    var descEdited by rememberSaveable(reelId) { mutableStateOf(false) }
+    var hashtagsEdited by rememberSaveable(reelId) { mutableStateOf(false) }
+    var dirtySinceSave by rememberSaveable(reelId) { mutableStateOf(false) }
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    LaunchedEffect(reelId, reel?.id, reel?.description) {
+        val current = reel ?: return@LaunchedEffect
         // The stored description is "<title>\n<description>\n<hashtags>".
-        // The previous code copied the title into the description field and
-        // then wrote "title\ntitle\nhashtags" back, so every round trip
-        // through this screen duplicated the title inside the description.
-        val parts = reel.description.split("\n")
+        val parts = current.description.split("\n")
         val hasHashtags = parts.size >= 2 && parts.last().trimStart().startsWith("#")
         val body = if (hasHashtags) parts.dropLast(1) else parts
-        editHashtags = if (hasHashtags) parts.last().trim() else ""
+        val parsedHashtags = if (hasHashtags) parts.last().trim() else ""
         val firstLine = body.firstOrNull()?.trim().orEmpty()
         val remainder = body.drop(1).joinToString("\n").trim()
+        if (initializedFor == reelId) {
+            // Re-init only fields the user hasn't touched, so a fresher
+            // server copy arriving after first load refreshes untouched
+            // fields instead of being silently overwritten on next save.
+            if (!titleEdited) editTitle = firstLine
+            if (!descEdited) editDesc = remainder
+            if (!hashtagsEdited) editHashtags = parsedHashtags
+            return@LaunchedEffect
+        }
         editTitle = firstLine
         editDesc = remainder
+        editHashtags = parsedHashtags
         initializedFor = reelId
     }
     val hasRemoteVideo = remember(reel) {
         reel?.videoUri?.startsWith("http://") == true || reel?.videoUri?.startsWith("https://") == true
     }
+    // Upload state is a single global flow: ignore states belonging to a
+    // different reel (previously reel B could show reel A's failure).
+    val scopedUploadState = reelUploadState?.takeIf { it.reelId == reelId }
     // The upload state is cleared once the worker finishes, which used to make
     // the progress card flip back to 0% two seconds after a successful upload.
     var uploadCompleted by rememberSaveable(reelId) { mutableStateOf(false) }
-    LaunchedEffect(reelUploadState?.isDone) {
-        if (reelUploadState?.isDone == true) uploadCompleted = true
+    LaunchedEffect(scopedUploadState?.isDone) {
+        if (scopedUploadState?.isDone == true) uploadCompleted = true
     }
-    val uploaded = remember(reel, reelUploadState, uploadCompleted) {
+    val uploaded = remember(reel, scopedUploadState, uploadCompleted) {
         when {
-            reelUploadState?.hasFailed == true -> false
-            reelUploadState?.isDone == true -> true
+            scopedUploadState?.hasFailed == true -> false
+            scopedUploadState?.isDone == true -> true
             uploadCompleted -> true
-            reelUploadState == null && reel != null -> reel.isVisible || hasRemoteVideo
+            scopedUploadState == null && reel != null -> reel.isVisible || hasRemoteVideo
             else -> false
         }
     }
-    val progress = if (uploaded) 1f else (reelUploadState?.progress?.coerceIn(0f, 1f) ?: 0f)
+    val progress = if (uploaded) 1f else (scopedUploadState?.progress?.coerceIn(0f, 1f) ?: 0f)
     val isDone = uploaded
-    val hasFailed = reelUploadState?.hasFailed == true
+    val hasFailed = scopedUploadState?.hasFailed == true
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(80); visible = true }
     Scaffold(
@@ -128,6 +149,7 @@ var editTitle by rememberSaveable { mutableStateOf("") }
                     reelViewModel.updateReelDescription(r.id, newDesc) { ok ->
                         isSaving = false
                         savedOnce = ok
+                        if (ok) dirtySinceSave = false
                         Toast.makeText(
                             context,
                             if (ok) "تم حفظ التعديلات ✓" else "تعذر حفظ التعديلات، حاول مرة أخرى",
@@ -135,7 +157,9 @@ var editTitle by rememberSaveable { mutableStateOf("") }
                         ).show()
                     }
                 },
-                onDone = onDone
+                onDone = {
+                    if (dirtySinceSave) showDiscardConfirm = true else onDone()
+                }
             )
         }
     ) { padding ->
@@ -159,19 +183,53 @@ var editTitle by rememberSaveable { mutableStateOf("") }
                     hasFailed = hasFailed,
                     onRetry = { reelViewModel.retryReelUpload(reelId) }
                 )
-                reel?.let { r -> ReelPreviewInfoCard(reel = r) }
+                reel?.let { r ->
+                    ReelPreviewInfoCard(
+                        reel = r,
+                        onClick = onOpenReel?.let { open -> { open(r.id) } }
+                    )
+                }
                 TrackingEditorCard(
                     editTitle = editTitle,
-                    onTitleChange = { editTitle = it },
+                    onTitleChange = {
+                        editTitle = it
+                        titleEdited = true
+                        dirtySinceSave = true
+                    },
                     editDesc = editDesc,
-                    onDescChange = { editDesc = it },
+                    onDescChange = {
+                        editDesc = it
+                        descEdited = true
+                        dirtySinceSave = true
+                    },
                     editHashtags = editHashtags,
-                    onHashtagsChange = { editHashtags = it },
-                    savedOnce = savedOnce
+                    onHashtagsChange = {
+                        editHashtags = it
+                        hashtagsEdited = true
+                        dirtySinceSave = true
+                    },
+                    savedOnce = savedOnce,
+                    enabled = reel != null
                 )
                 Spacer(Modifier.height(100.dp))
             }
         }
+    }
+    if (showDiscardConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            title = { Text("تجاهل التعديلات؟") },
+            text = { Text("لديك تعديلات غير محفوظة على العنوان أو الوصف. الخروج الآن سيتجاهلها.") },
+            confirmButton = {
+                Button(onClick = {
+                    showDiscardConfirm = false
+                    onDone()
+                }) { Text("تجاهل والخروج") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardConfirm = false }) { Text("البقاء") }
+            }
+        )
     }
 }
 @Composable
@@ -189,18 +247,26 @@ private fun ReelTrackingTopBar(onBack: () -> Unit, isDone: Boolean, hasFailed: B
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color(0xFF0D0A1F), Color(0xFF0D0A1F).copy(alpha = 0.6f), Color.Transparent)))
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        LocalAppColors.current.background,
+                        LocalAppColors.current.background.copy(alpha = 0.6f),
+                        Color.Transparent
+                    )
+                )
+            )
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.size(42.dp).background(Color.White.copy(alpha = 0.07f), CircleShape).border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
-            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = Color.White) }
+                modifier = Modifier.size(48.dp).background(LocalAppColors.current.surfaceVariant, CircleShape).border(1.dp, LocalAppColors.current.border, CircleShape)
+            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "رجوع", tint = LocalAppColors.current.onBackground) }
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("متابعة الريلز", fontWeight = FontWeight.Black, fontSize = 20.sp, color = Color.White)
+                    Text("متابعة الريلز", fontWeight = FontWeight.Black, fontSize = 20.sp, color = LocalAppColors.current.onBackground)
                     if (!isDone && !hasFailed) {
                         UploadingDot()
                     }
@@ -208,7 +274,11 @@ private fun ReelTrackingTopBar(onBack: () -> Unit, isDone: Boolean, hasFailed: B
                 Text(
                     text = when { hasFailed -> "فشل الرفع — تحقق من الاتصال"; isDone -> "تم الرفع — عدّل التفاصيل وانتهِ"; else -> "جاري الرفع — يمكنك التعديل الآن" },
                     fontSize = 12.sp,
-                    color = when { hasFailed -> Color(0xFFEF4444); isDone -> Color(0xFF22C55E); else -> Color(0xFF9CA3AF) },
+                    color = when {
+                        hasFailed -> Color(0xFFEF4444)
+                        isDone -> Color(0xFF22C55E)
+                        else -> LocalAppColors.current.onSurfaceMuted
+                    },
                     maxLines = 1
                 )
             }
@@ -297,10 +367,20 @@ private fun UploadProgressCard(
     }
 }
 @Composable
-private fun ReelPreviewInfoCard(reel: com.example.data.database.ReelEntity) {
+private fun ReelPreviewInfoCard(reel: com.example.data.database.ReelEntity, onClick: (() -> Unit)? = null) {
     Row(
         modifier = Modifier.fillMaxWidth().shadow(4.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
-            .background(LocalAppColors.current.surface).border(1.dp, LocalAppColors.current.border.copy(alpha = 0.5f), RoundedCornerShape(18.dp)).padding(14.dp),
+            .background(LocalAppColors.current.surface).border(1.dp, LocalAppColors.current.border.copy(alpha = 0.5f), RoundedCornerShape(18.dp))
+            .then(
+                if (onClick != null) Modifier
+                    .semantics {
+                        role = androidx.compose.ui.semantics.Role.Button
+                        contentDescription = "فتح الريلز"
+                    }
+                    .clickable { onClick() }
+                else Modifier
+            )
+            .padding(14.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically
     ) {
         Box(modifier = Modifier.size(72.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF1A1A2E)), contentAlignment = Alignment.Center) {
@@ -314,8 +394,12 @@ private fun ReelPreviewInfoCard(reel: com.example.data.database.ReelEntity) {
             }
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("معرّف الريلز", fontSize = 10.sp, color = LocalAppColors.current.onSurfaceMuted)
-            Text(reel.id.takeLast(16), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BrandLight)
+            Text("العنوان", fontSize = 10.sp, color = LocalAppColors.current.onSurfaceMuted)
+            Text(
+                reel.description.lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: "ريلز بدون عنوان",
+                fontSize = 12.sp, fontWeight = FontWeight.Bold, color = BrandLight,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Icon(Icons.Default.Visibility, null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(12.dp))
@@ -340,11 +424,14 @@ private fun TrackingEditorCard(
     editTitle: String, onTitleChange: (String) -> Unit,
     editDesc: String, onDescChange: (String) -> Unit,
     editHashtags: String, onHashtagsChange: (String) -> Unit,
-    savedOnce: Boolean
+    savedOnce: Boolean,
+    enabled: Boolean = true
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().shadow(4.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
-            .background(LocalAppColors.current.surface).border(1.dp, LocalAppColors.current.border.copy(alpha = 0.5f), RoundedCornerShape(20.dp)).padding(18.dp),
+            .background(LocalAppColors.current.surface).border(1.dp, LocalAppColors.current.border.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+            .alpha(if (enabled) 1f else 0.55f)
+            .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -363,11 +450,11 @@ private fun TrackingEditorCard(
             }
         }
         HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.4f), thickness = 0.5.dp)
-        GsTextField(value = editTitle, onValueChange = onTitleChange, label = "عنوان الريلز", placeholder = "مثال: أجمل قفطان لموسم 2026", leadingIcon = Icons.Default.Title)
+        GsTextField(value = editTitle, onValueChange = if (enabled) onTitleChange else ({ _ -> }), label = "عنوان الريلز", placeholder = "مثال: أجمل قفطان لموسم 2026", leadingIcon = Icons.Default.Title)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("الوصف", fontSize = 12.sp, color = LocalAppColors.current.onSurfaceMuted, fontWeight = FontWeight.Medium)
             OutlinedTextField(
-                value = editDesc, onValueChange = onDescChange,
+                value = editDesc, onValueChange = onDescChange, enabled = enabled,
                 placeholder = { Text("اكتب وصفاً جذاباً...", color = LocalAppColors.current.onSurfaceMuted) },
                 modifier = Modifier.fillMaxWidth().height(110.dp),
                 shape = RoundedCornerShape(AppRadius.md),
@@ -375,7 +462,7 @@ private fun TrackingEditorCard(
                 maxLines = 5
             )
         }
-        GsTextField(value = editHashtags, onValueChange = onHashtagsChange, label = "الهاشتاقات", placeholder = "#GhassanStore #المغرب", leadingIcon = Icons.Default.Tag)
+        GsTextField(value = editHashtags, onValueChange = if (enabled) onHashtagsChange else ({ _ -> }), label = "الهاشتاقات", placeholder = "#GhassanStore #المغرب", leadingIcon = Icons.Default.Tag)
     }
 }
 @Composable

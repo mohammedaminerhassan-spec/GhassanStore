@@ -24,15 +24,12 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.Route
-import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.sync.Mutex
 import javax.inject.Named
 import javax.inject.Singleton
 internal object TokenRefreshLock {
-    val lock = Mutex()
     // Shared monitor single-flight for the BLOCKING refresh path, used by
     // both the OkHttp Authenticator and AuthStore.tryRefreshTokenSilently
     // (via NetworkModule.refreshBlocking) so the two can never rotate the
@@ -73,13 +70,25 @@ object CertPinning {
     fun build(): CertificatePinner? {
         if (configuredPins.isEmpty()) return null
         val host = runCatching { java.net.URI(BuildConfig.BASE_URL).host?.lowercase() }.getOrNull()
-        if (host.isNullOrBlank()) return null
+        // F-24: pins present but unusable must fail closed in release — a
+        // silently disabled pinner is worse than no pinning story at all
+        // because it looks configured. Empty pins (dev/tunnel builds) keep
+        // the warn-only path enforced by the build-time guard.
+        if (host.isNullOrBlank()) {
+            if (!BuildConfig.DEBUG) {
+                throw IllegalStateException("CERT_PINS set but BASE_URL host is unparseable; refusing to run unpinned")
+            }
+            return null
+        }
         return try {
             CertificatePinner.Builder().apply {
                 configuredPins.forEach { add(host, it) }
             }.build()
         } catch (e: Exception) {
-            android.util.Log.e("CertPinning", "invalid CERT_PINS configuration, pinning disabled", e)
+            if (!BuildConfig.DEBUG) {
+                throw IllegalStateException("Invalid CERT_PINS configuration; refusing to run unpinned", e)
+            }
+            android.util.Log.e("CertPinning", "invalid CERT_PINS configuration, pinning disabled (debug only)", e)
             null
         }
     }
@@ -128,7 +137,6 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideMoshi(): Moshi = Moshi.Builder()
-        .add(FlexibleStringAdapter())
         // All DTOs carry @JsonClass(generateAdapter = true) so Moshi uses the
         // generated adapter directly. KotlinJsonAdapterFactory (reflection) is
         // intentionally omitted: it would prevent R8 from stripping reflection
@@ -139,8 +147,10 @@ object NetworkModule {
     @Named("refresh_client")
     fun provideRefreshClient(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        // 15s read timeout aborted refreshes while Neon woke from suspend
+        // (observed 7-15s upstream); 30s matches the server-side budget.
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .apply { CertPinning.build()?.let { certificatePinner(it) } }
         .build()
     @Provides
@@ -183,7 +193,7 @@ object NetworkModule {
     fun refreshBlocking(refreshClient: OkHttpClient, secureStorage: SecureStorage, sentToken: String?): String? =
         synchronized(TokenRefreshLock.syncLock) {
             val attempt: () -> String? = attempt@{
-                val current = com.example.data.ai.remote.TokenStore.getToken()
+                val current = com.example.core.security.TokenStore.getToken()
                     ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 if (!current.isNullOrBlank() && current != sentToken) {
                     return@attempt current
@@ -193,34 +203,25 @@ object NetworkModule {
                 if (RefreshFailFast.isBlocked(refreshToken)) return@attempt null
                 val (newToken, nextRefresh) = performRefresh(refreshClient, refreshToken)
                     ?: return@attempt null
+                // F-17: memory FIRST, unconditionally. The server has already
+                // rotated the refresh token; discarding newToken because a
+                // disk put failed would strand the stored credential dead.
+                com.example.core.security.TokenStore.cacheToken(newToken)
                 val latest = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 if (!latest.isNullOrBlank() && latest != sentToken && latest != newToken) {
+                    // Another writer (login) stored a newer access token.
+                    // Still persist the rotated refresh token so the stored
+                    // credential survives the server-side rotation.
+                    if (!nextRefresh.isNullOrBlank()) {
+                        com.example.core.security.TokenStore.persistRefreshToken(nextRefresh)
+                    }
                     return@attempt latest
                 }
-                // Per-key persistence: one flaky Keystore put must not
-                // discard a successful rotation. If the access-token put
-                // fails but the (rotated) refresh token was stored, the
-                // next 401 refreshes again from that new refresh token;
-                // returning newToken lets this request proceed meanwhile.
-                val accessStored = runCatching {
-                    secureStorage.putString(SecureStorage.KEY_AUTH_TOKEN, newToken)
-                }.isSuccess
-                val refreshStored = if (!nextRefresh.isNullOrBlank()) {
-                    runCatching {
-                        secureStorage.putString(SecureStorage.KEY_REFRESH_TOKEN, nextRefresh)
-                    }.isSuccess
-                } else false
-                if (!accessStored && !refreshStored && !nextRefresh.isNullOrBlank()) {
-                    return@attempt null
-                }
-                if (!accessStored && nextRefresh.isNullOrBlank()) {
-                    // Nothing new persisted and no rotated refresh token:
-                    // the interceptor would keep sending the stale token.
-                    return@attempt null
-                }
-                // Populate the in-memory cache regardless of disk-put
-                // outcome so subsequent requests use the fresh token.
-                com.example.data.ai.remote.TokenStore.setToken(newToken)
+                // F-18: single-writer persistence via TokenStore (serialized
+                // on this same syncLock). Even if both puts fail, newToken
+                // stays in the memory cache and is returned for this request;
+                // persistence is retried on the next rotation/login write.
+                com.example.core.security.TokenStore.setTokenPair(newToken, nextRefresh)
                 RefreshFailFast.reset()
                 newToken
             }
@@ -247,33 +248,34 @@ object NetworkModule {
         return try {
             client.newCall(request).execute().use { refreshResp ->
                 if (!refreshResp.isSuccessful) {
-                    RefreshFailFast.mark(refreshToken)
+                    // F-33: fail-fast only for a definitively rejected refresh
+                    // token (401/403). 5xx/transient failures must not block
+                    // retries for 30s — the next 401 may succeed.
+                    if (refreshResp.code() == 401 || refreshResp.code() == 403) {
+                        RefreshFailFast.mark(refreshToken)
+                    }
                     return null
                 }
                 val raw = refreshResp.body?.string()
                 if (raw.isNullOrBlank()) {
-                    RefreshFailFast.mark(refreshToken)
                     return null
                 }
                 val json = try { JSONObject(raw) } catch (_: Exception) { null }
                 if (json == null) {
-                    RefreshFailFast.mark(refreshToken)
                     return@use null
                 }
                 val access = json.optString("token", "").ifBlank {
                     json.optString("access_token", "")
                 }
                 if (access.isBlank()) {
-                    RefreshFailFast.mark(refreshToken)
                     return null
                 }
                 val nextRefresh = json.optString("refresh_token", "")
                 access to nextRefresh.ifBlank { null }
             }
         } catch (_: Exception) {
-            // A network failure must also back off: without this every 401
-            // retried the refresh immediately.
-            RefreshFailFast.mark(refreshToken)
+            // F-33: network failures do not mark fail-fast; the authenticator's
+            // response-count limit (provideAuthenticator) bounds retry loops.
             null
         }
     }
@@ -303,7 +305,9 @@ object NetworkModule {
         "/api/v1/health/ready"
     )
     private fun isPublicPath(path: String): Boolean {
-        val normalized = path.trim().lowercase().trimEnd('/')
+        // F-35: case-sensitive — paths are case-sensitive server-side, and
+        // lowercasing could misclassify a lookalike path as public.
+        val normalized = path.trim().trimEnd('/')
         if (normalized in PUBLIC_PATHS) return true
         if (normalized.startsWith("/api/v1/health/")) return true
         return false
@@ -338,9 +342,16 @@ object NetworkModule {
         if (!method.equals("GET", ignoreCase = true)) return false
         val path = url.encodedPath.trimEnd('/')
         if (path != "/api/v1/products" && path != "/api/v1/reels") return false
+        // Backend-verified scoping params (ProductController.cc:152-153,
+        // ReelController.cc:128-130): merchant_id/merchantId (+ user_id on
+        // reels). owner_id/scope are not accepted by the backend today but
+        // are kept as scoping signals so a future backend param can never
+        // silently downgrade an owner-scoped request to the public variant.
         if (url.queryParameter("merchant_id") != null) return false
         if (url.queryParameter("merchantId") != null) return false
         if (url.queryParameter("user_id") != null) return false
+        if (url.queryParameter("owner_id") != null) return false
+        if (url.queryParameter("scope") != null) return false
         return true
     }
     @Provides
@@ -350,10 +361,6 @@ object NetworkModule {
         secureStorage: SecureStorage,
         authenticator: Authenticator
     ): OkHttpClient {
-        val loggingInterceptor = HttpLoggingInterceptor().apply {
-            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.HEADERS else HttpLoggingInterceptor.Level.NONE
-            redactHeader("Authorization")
-        }
         val httpCache = okhttp3.Cache(
             java.io.File(context.cacheDir, "http_cache"),
             20L * 1024L * 1024L
@@ -370,7 +377,10 @@ object NetworkModule {
                 maxRequestsPerHost = 24
             })
             .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
-            .addInterceptor(loggingInterceptor)
+            // Split-source-set logging factory: debug adds HEADERS logging
+            // (Authorization redacted), release adds nothing. Main source
+            // set never references HttpLoggingInterceptor directly.
+            .apply { LoggingInterceptors.create()?.let { addInterceptor(it) } }
             .addInterceptor { chain ->
                 val original = chain.request()
                 val host = original.url.host.lowercase()
@@ -381,7 +391,7 @@ object NetworkModule {
                 val token = if (firstParty && !isPublic && !isViewerIndependentFeed(method, original.url)) {
                     // Memory cache first (H6): survives a flaky Keystore put
                     // during rotation instead of re-sending the stale token.
-                    com.example.data.ai.remote.TokenStore.getToken()
+                    com.example.core.security.TokenStore.getToken()
                         ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 } else null
                 val builder = original.newBuilder()
@@ -393,8 +403,11 @@ object NetworkModule {
                 if (!token.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer $token")
                 }
+                // F-34: exact segment match — contains("/reels") also matched
+                // POST like/comment sub-paths, giving them 180s timeouts.
                 val isUpload = firstParty && method == "POST" &&
-                    (path.contains("/media/upload") || path.contains("/reels"))
+                    (path == "/api/v1/products" || path == "/api/v1/reels" ||
+                        path.endsWith("/media/upload"))
                 val activeChain = if (isUpload) {
                     chain.withConnectTimeout(60, TimeUnit.SECONDS)
                         .withReadTimeout(180, TimeUnit.SECONDS)
@@ -424,7 +437,9 @@ object NetworkModule {
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(300, TimeUnit.SECONDS)
             .writeTimeout(300, TimeUnit.SECONDS)
-            .callTimeout(0, TimeUnit.MILLISECONDS)
+            // F-27: bounded overall call time — a hung upload must not hold
+            // a dispatcher slot (maxRequestsPerHost=6) forever.
+            .callTimeout(10, TimeUnit.MINUTES)
             .retryOnConnectionFailure(true)
             .dispatcher(Dispatcher().apply {
                 maxRequests = 12
@@ -433,10 +448,14 @@ object NetworkModule {
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .build()
     }
+    // F-26: exact configured-host match only in release. The previous
+    // "*.ghassanstore.ma" wildcard sent the bearer to every subdomain.
+    // Parsed once (lazy) instead of per-request.
+    private val configuredBaseHost: String? by lazy {
+        runCatching { java.net.URI(BuildConfig.BASE_URL).host?.lowercase() }.getOrNull()
+    }
     private fun isFirstPartyHost(host: String): Boolean {
-        if (host == "api.ghassanstore.ma" || host.endsWith(".ghassanstore.ma")) return true
-        val configured = runCatching { java.net.URI(BuildConfig.BASE_URL).host }.getOrNull()
-        if (configured != null && host == configured.lowercase()) return true
+        if (configuredBaseHost != null && host == configuredBaseHost) return true
         if (BuildConfig.DEBUG) {
             if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
             // Match real private IPv4 literals only: the old prefix checks
@@ -461,6 +480,11 @@ object NetworkModule {
     @Named("ws_client")
     fun provideWsOkHttpClient(): OkHttpClient {
         return OkHttpClient.Builder()
+            // WebSocket upgrade requires HTTP/1.1: with HTTP/2 preferred the
+            // handshake went out as extended CONNECT, which the ngrok edge
+            // never upgraded (chat stayed in "reconnecting" forever and no
+            // attempt ever reached nginx). Verified live: HTTP/1.1 -> 101.
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

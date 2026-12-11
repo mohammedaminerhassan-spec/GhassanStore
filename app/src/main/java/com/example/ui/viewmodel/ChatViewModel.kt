@@ -10,16 +10,24 @@ import com.example.data.websocket.ChatMessageDto
 import com.example.data.websocket.ChatWebSocketClient
 import com.example.data.websocket.ChatWsEvent
 import com.example.data.websocket.ProductShareDto
-import com.example.domain.repository.MessageRepositoryInterface
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 import javax.inject.Inject
+data class ShareRecipientUiModel(
+    val userId: String,
+    val conversationId: String?,
+    val name: String,
+    val avatar: String
+)
 data class ConversationUiModel(
     val id: String,
     val name: String,
@@ -32,13 +40,49 @@ data class ConversationUiModel(
 )
 @HiltViewModel
 class ChatViewModel @Inject constructor(
-    private val messageRepository: MessageRepositoryInterface,
+    // MessageRepositoryInterface deleted by F: all messaging ops go through
+    // the concrete ShopRepository delegations (MessagingStore), whose send
+    // methods return Boolean and uploadMedia returns String?.
     private val secureStorage: SecureStorage,
     private val wsClient: ChatWebSocketClient,
     private val shopRepository: com.example.data.repository.ShopRepository
 ) : ViewModel() {
     private val _conversations = MutableStateFlow<List<ConversationUiModel>>(emptyList())
     val conversations: StateFlow<List<ConversationUiModel>> = _conversations.asStateFlow()
+    /**
+     * Share-sheet recipients derived here (conversations first, then known
+     * merchants not already present) instead of in composition. The modal
+     * only applies the name filter on top of this list.
+     */
+    val shareRecipients: StateFlow<List<ShareRecipientUiModel>> = combine(
+        _conversations,
+        shopRepository.getAllMerchants(),
+        shopRepository.currentUser
+    ) { convs, merchants, me ->
+        val map = LinkedHashMap<String, ShareRecipientUiModel>()
+        convs.forEach { conv ->
+            val uid = conv.otherUserId
+            if (uid.isNotBlank() && uid != me?.id) {
+                map[uid] = ShareRecipientUiModel(
+                    userId = uid,
+                    conversationId = conv.id,
+                    name = conv.name.ifBlank { "مستخدم" },
+                    avatar = com.example.core.util.MediaUtils.resolveMediaUrl(conv.otherUserAvatar)
+                )
+            }
+        }
+        merchants.forEach { m ->
+            if (m.id.isNotBlank() && m.id != me?.id && !map.containsKey(m.id)) {
+                map[m.id] = ShareRecipientUiModel(
+                    userId = m.id,
+                    conversationId = null,
+                    name = m.name.ifBlank { "تاجر" },
+                    avatar = com.example.core.util.MediaUtils.resolveMediaUrl(m.avatarUri)
+                )
+            }
+        }
+        map.values.toList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     private val _messages = MutableStateFlow<List<ChatMessageDto>>(emptyList())
     val messages: StateFlow<List<ChatMessageDto>> = _messages.asStateFlow()
     private val _isLoading = MutableStateFlow(false)
@@ -53,9 +97,23 @@ class ChatViewModel @Inject constructor(
     val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
     private var messagesJob: Job? = null
     private var typingClearJob: Job? = null
-    private val myId: String
-        get() = try { secureStorage.getStringSafe(SecureStorage.KEY_USER_ID).orEmpty() } catch (_: Exception) { "" }
+    // myId snapshotted ONCE per session change (was: a SecureStorage read on
+    // every access — per message row in mapping paths). Seeded from storage
+    // at construction, then kept fresh by collecting the session currentUser
+    // flow in init (SessionState is the single source of truth).
+    @Volatile private var cachedMyId: String = try {
+        secureStorage.getStringSafe(SecureStorage.KEY_USER_ID).orEmpty()
+    } catch (_: Exception) { "" }
+    private val myId: String get() = cachedMyId
     val currentUserId: String get() = myId
+    // clientKey (idempotency key) -> optimistic tempId, so Room echoes can be
+    // matched to their pending bubble by KEY, not by text equality.
+    private val pendingKeyToTempId = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private fun registerPendingKey(tempId: String, conversationId: String) {
+        pendingKeyToTempId[idempotencyKeyFor(conversationId, tempId)] = tempId
+    }
+    private fun tempKey(tempId: String): String? =
+        pendingKeyToTempId.entries.firstOrNull { it.value == tempId }?.key
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
     private fun formatTime(millis: Long): String =
         synchronized(timeFmt) { timeFmt.format(millis) }
@@ -68,6 +126,47 @@ class ChatViewModel @Inject constructor(
     }
     private fun otherName(senderId: String): String =
         if (senderId == myId) "أنا" else "—"
+    private suspend fun handleNewMessage(event: ChatWsEvent.NewMessage) {
+        var inserted = false
+        try {
+            inserted = shopRepository.saveIncomingMessage(event.conversationId, event.message)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.e(
+                "ChatVM",
+                "saveIncomingMessage threw for ${event.conversationId}",
+                e
+            )
+            _error.value = "تعذر حفظ الرسالة الواردة"
+        }
+        // Duplicate WS delivery (already stored atomically by
+        // ChatInboxPersister): Room state is correct, so skip
+        // the in-memory prepend/unread bump entirely.
+        if (!inserted) return
+        val nowTime = formatTime(System.currentTimeMillis())
+        val previewText = event.message.text.ifBlank { "📎 مرفق" }
+        val currentActiveId = _activeConversationId.value
+        _conversations.value = _conversations.value.map { conv ->
+            if (conv.id == event.conversationId) {
+                conv.copy(
+                    lastMessage = previewText,
+                    time = nowTime,
+                    unreadCount = if (event.conversationId == currentActiveId) conv.unreadCount else conv.unreadCount + 1
+                )
+            } else conv
+        }
+        if (event.conversationId == currentActiveId) {
+            val current = _messages.value.toMutableList()
+            current.removeAll {
+                it.id.startsWith("temp_") &&
+                    it.text == event.message.text &&
+                    it.senderId == event.message.senderId
+            }
+            current.add(0, event.message)
+            _messages.value = current
+        }
+    }
     // wsClient.onReconnected is a single mutable callback. Dispatch through one
     // stable lambda so more than one subscriber can react to a reconnect, and
     // clear it only if it is still ours (the client could be shared/reassigned).
@@ -88,6 +187,11 @@ class ChatViewModel @Inject constructor(
         wsClient.onReconnected = reconnectedDispatcher
     }
     init {
+        viewModelScope.launch {
+            shopRepository.currentUser.collect { user ->
+                cachedMyId = user?.id.orEmpty()
+            }
+        }
         addReconnectedSubscriber {
             val active = _activeConversationId.value
             // Stored as "" by leaveConversation/onCleared: an empty id is not
@@ -95,7 +199,7 @@ class ChatViewModel @Inject constructor(
             if (!active.isNullOrBlank()) {
                 viewModelScope.launch {
                     try {
-                        messageRepository.syncMessagesFromServer(active, 50)
+                        shopRepository.syncMessagesFromServer(active, 50)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -103,69 +207,35 @@ class ChatViewModel @Inject constructor(
                 }
             }
         }
+        // G-19 split flows: NewMessage arrives ONLY on messageEvents (the
+        // `events` flow no longer carries it). Collect both flows here.
+        viewModelScope.launch {
+            wsClient.messageEvents.collect { event -> handleNewMessage(event) }
+        }
         viewModelScope.launch {
             wsClient.events.collect { event ->
                 when (event) {
-                    is ChatWsEvent.NewMessage -> {
-                        var inserted = false
-                        try {
-                            messageRepository.saveIncomingMessage(event.conversationId, event.message)
-                                .onSuccess { inserted = it }
-                                .onError { err ->
-                                    android.util.Log.e(
-                                        "ChatVM",
-                                        "saveIncomingMessage failed conversation=${event.conversationId}: ${err.message}"
-                                    )
-                                    _error.value = "تعذر حفظ الرسالة الواردة"
-                                }
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            android.util.Log.e(
-                                "ChatVM",
-                                "saveIncomingMessage threw for ${event.conversationId}",
-                                e
-                            )
-                            _error.value = "تعذر حفظ الرسالة الواردة"
-                        }
-                        // Duplicate WS delivery (already stored atomically by
-                        // ChatInboxPersister): Room state is correct, so skip
-                        // the in-memory prepend/unread bump entirely.
-                        if (!inserted) return@collect
-                        val nowTime = formatTime(System.currentTimeMillis())
-                        val previewText = event.message.text.ifBlank { "📎 مرفق" }
-                        val currentActiveId = _activeConversationId.value
-                        _conversations.value = _conversations.value.map { conv ->
-                            if (conv.id == event.conversationId) {
-                                conv.copy(
-                                    lastMessage = previewText,
-                                    time = nowTime,
-                                    unreadCount = if (event.conversationId == currentActiveId) conv.unreadCount else conv.unreadCount + 1
-                                )
-                            } else conv
-                        }
-                        if (event.conversationId == currentActiveId) {
-                            val current = _messages.value.toMutableList()
-                            current.removeAll {
-                                it.id.startsWith("temp_") &&
-                                    it.text == event.message.text &&
-                                    it.senderId == event.message.senderId
-                            }
-                            current.add(0, event.message)
-                            _messages.value = current
-                        }
-                    }
                     is ChatWsEvent.Typing -> {
-                        if (event.isTyping) {
+                        // Only the active conversation + the other user may
+                        // drive the header indicator (was: any conversation).
+                        val isRelevant = event.conversationId == _activeConversationId.value &&
+                            event.userId.isNotBlank() && event.userId != myId
+                        if (!isRelevant) {
+                            // Stale typing from another conversation must not
+                            // keep the indicator alive in this one.
+                        } else if (event.isTyping) {
                             _typingUserId.value = event.userId
                             typingClearJob?.cancel()
+                            val typingUser = event.userId
                             typingClearJob = viewModelScope.launch {
                                 kotlinx.coroutines.delay(6000)
-                                _typingUserId.value = null
+                                if (_typingUserId.value == typingUser) _typingUserId.value = null
                             }
                         } else {
-                            typingClearJob?.cancel()
-                            _typingUserId.value = null
+                            if (_typingUserId.value == event.userId) {
+                                typingClearJob?.cancel()
+                                _typingUserId.value = null
+                            }
                         }
                     }
                     is ChatWsEvent.ReadReceipt -> {
@@ -175,31 +245,25 @@ class ChatViewModel @Inject constructor(
                             }
                         }
                     }
-                    is ChatWsEvent.UserOnline -> { }
-                    is ChatWsEvent.UserOffline -> { }
+                    is ChatWsEvent.UserOnline -> {
+                        _conversations.value = _conversations.value.map { conv ->
+                            if (conv.otherUserId == event.userId) conv.copy(otherUserOnline = true) else conv
+                        }
+                    }
+                    is ChatWsEvent.UserOffline -> {
+                        _conversations.value = _conversations.value.map { conv ->
+                            if (conv.otherUserId == event.userId) conv.copy(otherUserOnline = false) else conv
+                        }
+                    }
                     is ChatWsEvent.Connected -> _connectionState.value = true
                     is ChatWsEvent.Disconnected -> _connectionState.value = false
                     is ChatWsEvent.Error -> _error.value = event.message
                     is ChatWsEvent.Signal -> { }
-                    is ChatWsEvent.AuthExpired -> {
-                        // FIX #8: the WS client has no OkHttp Authenticator, so a 401
-                        // previously caused an immediate "Session expired" message even
-                        // though a valid refresh_token (good for 30 days) was stored.
-                        // Now: attempt a silent refresh first; reconnect on success;
-                        // only surface the error if the refresh itself fails.
-                        viewModelScope.launch {
-                            val refreshed = try {
-                                shopRepository.tryRefreshTokenSilently()
-                            } catch (_: Exception) { false }
-                            if (refreshed) {
-                                // New token is in SecureStorage — reconnect silently.
-                                connectWebSocket()
-                            } else {
-                                _error.value = "Session expired, please login again"
-                                _connectionState.value = false
-                            }
-                        }
-                    }
+                    // AuthExpired intentionally unhandled here: token refresh
+                    // on WS auth failure is owned SOLELY by
+                    // ChatInboxPersister (it refreshes with the failed token
+                    // and no-ops when already rotated). The VM must not
+                    // refresh — a second refresher raced rotation.
                 }
             }
         }
@@ -232,7 +296,7 @@ class ChatViewModel @Inject constructor(
         _isLoading.value = true
         viewModelScope.launch {
             try {
-                val result = messageRepository.getConversations()
+                val result = shopRepository.getConversations()
                 if (result is Result.Success) {
                     _conversations.value = result.data.map { dto ->
                         ConversationUiModel(
@@ -269,13 +333,13 @@ class ChatViewModel @Inject constructor(
         secureStorage.putString("active_conversation_id", conversationId)
         messagesJob = viewModelScope.launch {
             try {
-                messageRepository.markAsRead(conversationId)
+                shopRepository.markConversationAsRead(conversationId)
                 _conversations.value = _conversations.value.map {
                     if (it.id == conversationId) it.copy(unreadCount = 0) else it
                 }
-                messageRepository.syncMessagesFromServer(conversationId, 100)
+                shopRepository.syncMessagesFromServer(conversationId, 100)
                 _isLoading.value = false
-                messageRepository.getMessages(conversationId).collect { msgs ->
+                shopRepository.getMessages(conversationId).collect { msgs ->
                     // Snapshot myId once (SecureStorage read) instead of per
                     // row, and sort/map/JSON-parse OFF the main thread:
                     // Room re-emits the whole list on every insert.
@@ -335,9 +399,25 @@ class ChatViewModel @Inject constructor(
                         )
                         }
                     }
+                    // Dedupe pending bubbles by idempotency KEY (entities carry
+                    // it; text equality both over-drops identical texts sent
+                    // twice and under-drops edited echoes). Text match remains
+                    // only as a fallback for temps with no registered key.
+                    val freshKeys = msgs.mapNotNull { it.idempotencyKey.takeIf { k -> k.isNotBlank() } }.toSet()
                     val pending = _messages.value.filter { tmp ->
-                        tmp.id.startsWith("temp_") && fresh.none { f ->
-                            f.text == tmp.text && f.senderId == tmp.senderId && f.messageType == tmp.messageType && f.mediaUrl == tmp.mediaUrl
+                        if (!tmp.id.startsWith("temp_")) {
+                            false
+                        } else {
+                            val key = tempKey(tmp.id)
+                            if (key != null) {
+                                val matched = key in freshKeys
+                                if (matched) pendingKeyToTempId.remove(key)
+                                !matched
+                            } else {
+                                fresh.none { f ->
+                                    f.text == tmp.text && f.senderId == tmp.senderId && f.messageType == tmp.messageType && f.mediaUrl == tmp.mediaUrl
+                                }
+                            }
                         }
                     }
                     _messages.value = pending + fresh
@@ -395,20 +475,21 @@ class ChatViewModel @Inject constructor(
             product = null
         )
         _messages.value = listOf(optimistic) + _messages.value
+        registerPendingKey(tempId, conversationId)
         _conversations.value = _conversations.value.map { conv ->
             if (conv.id == conversationId) conv.copy(lastMessage = clean, time = nowTime) else conv
         }
         viewModelScope.launch {
             val idem = idempotencyKeyFor(conversationId, tempId)
-            val result = messageRepository.sendMessage(conversationId, clean, idem)
-            if (result !is Result.Success) {
+            val sentOk = shopRepository.sendMessage(conversationId, clean, idem)
+            if (!sentOk) {
                 _messages.value = _messages.value.filterNot { it.id == tempId }
                 // Keep the key: a retry of this same send must still de-dupe.
                 _error.value = "تعذر إرسال الرسالة حالياً"
                 return@launch
             }
             clearIdempotencyKey(conversationId, tempId)
-            try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+            try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
     /**
@@ -420,14 +501,14 @@ class ChatViewModel @Inject constructor(
         val clean = text.trim()
         if (clean.isEmpty()) return false
         val idem = idempotencyKey
-        val result = messageRepository.sendMessage(conversationId, clean, idem)
-        if (result is Result.Success) {
-            try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+        val sentOk = shopRepository.sendMessage(conversationId, clean, idem)
+        if (sentOk) {
+            try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
-        return result is Result.Success
+        return sentOk
     }
     suspend fun sendProductMessageAwait(conversationId: String, product: ProductShareDto, idempotencyKey: String = java.util.UUID.randomUUID().toString()): Boolean {
-        val result = messageRepository.sendProductMessage(
+        val sentOk = shopRepository.sendProductMessage(
             conversationId,
             com.example.domain.repository.ProductShare(
                 productId = product.id,
@@ -439,10 +520,10 @@ class ChatViewModel @Inject constructor(
             ),
             idempotencyKey
         )
-        if (result is Result.Success) {
-            try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+        if (sentOk) {
+            try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
-        return result is Result.Success
+        return sentOk
     }
     fun sendVoiceMessage(conversationId: String, mediaUrl: String, durationSeconds: Int) {
         val nowTime = formatTime(System.currentTimeMillis())
@@ -465,21 +546,22 @@ class ChatViewModel @Inject constructor(
             product = null
         )
         _messages.value = listOf(optimisticMsg) + _messages.value
+        registerPendingKey(optimisticMsg.id, conversationId)
         viewModelScope.launch {
             val uploaded = if (isRemoteUrl(mediaUrl)) mediaUrl
-                else (messageRepository.uploadMedia(mediaUrl, "audio/mp4", privateMedia = true) as? Result.Success)?.data
+                else shopRepository.uploadMedia(mediaUrl, "audio/mp4", privateMedia = true)
             if (uploaded.isNullOrBlank()) {
                 _messages.value = _messages.value.filterNot { it.id == optimisticMsg.id }
                 _error.value = "فشل رفع الرسالة الصوتية"
                 return@launch
             }
-            val sent = messageRepository.sendVoiceMessage(conversationId, uploaded, durationSeconds, idempotencyKeyFor(conversationId, optimisticMsg.id))
-            if (sent !is Result.Success) {
+            val sent = shopRepository.sendVoiceMessage(conversationId, uploaded, durationSeconds, idempotencyKeyFor(conversationId, optimisticMsg.id))
+            if (!sent) {
                 _messages.value = _messages.value.filterNot { it.id == optimisticMsg.id }
                 _error.value = "تعذر إرسال الرسالة حالياً"
                 return@launch
             }
-            try { messageRepository.syncMessagesFromServer(conversationId, 50) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
+            try { shopRepository.syncMessagesFromServer(conversationId, 50) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         }
     }
     fun sendFileMessage(conversationId: String, mediaUrl: String, fileName: String, fileSize: Long, mimeType: String) {
@@ -503,30 +585,26 @@ class ChatViewModel @Inject constructor(
             product = null
         )
         _messages.value = listOf(optimisticMsg) + _messages.value
+        registerPendingKey(optimisticMsg.id, conversationId)
         viewModelScope.launch {
             val uploaded = if (isRemoteUrl(mediaUrl)) mediaUrl
-                else (messageRepository.uploadMedia(mediaUrl, mimeType, privateMedia = true) as? Result.Success)?.data
+                else shopRepository.uploadMedia(mediaUrl, mimeType, privateMedia = true)
             if (uploaded.isNullOrBlank()) {
                 _messages.value = _messages.value.filterNot { it.id == optimisticMsg.id }
                 _error.value = "فشل رفع الملف"
                 return@launch
             }
-            val sent = messageRepository.sendFileMessage(conversationId, uploaded, fileName, fileSize, mimeType, idempotencyKeyFor(conversationId, optimisticMsg.id))
-            if (sent !is Result.Success) {
+            val sent = shopRepository.sendFileMessage(conversationId, uploaded, fileName, fileSize, mimeType, idempotencyKeyFor(conversationId, optimisticMsg.id))
+            if (!sent) {
                 _messages.value = _messages.value.filterNot { it.id == optimisticMsg.id }
                 _error.value = "تعذر إرسال الملف حالياً"
                 return@launch
             }
-            try { messageRepository.syncMessagesFromServer(conversationId, 50) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
+            try { shopRepository.syncMessagesFromServer(conversationId, 50) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         } }
     fun uploadMedia(fileUri: String, mimeType: String, privateMedia: Boolean = false, onUploaded: (String?) -> Unit) {
         viewModelScope.launch {
-            val result = messageRepository.uploadMedia(fileUri, mimeType, privateMedia = privateMedia)
-            if (result is Result.Success) {
-                onUploaded(result.data)
-            } else {
-                onUploaded(null)
-            }
+            onUploaded(shopRepository.uploadMedia(fileUri, mimeType, privateMedia = privateMedia))
         }
     }
     fun sendProductMessage(conversationId: String, product: ProductShareDto) {
@@ -553,11 +631,12 @@ class ChatViewModel @Inject constructor(
             product = product
         )
         _messages.value = listOf(optimistic) + _messages.value
+        registerPendingKey(tempId, conversationId)
         _conversations.value = _conversations.value.map { conv ->
             if (conv.id == conversationId) conv.copy(lastMessage = previewText, time = nowTime) else conv
         }
         viewModelScope.launch {
-            val result = messageRepository.sendProductMessage(
+            val sentOk = shopRepository.sendProductMessage(
                 conversationId,
                 com.example.domain.repository.ProductShare(
                     productId = product.id,
@@ -569,12 +648,12 @@ class ChatViewModel @Inject constructor(
                 ),
                 idempotencyKeyFor(conversationId, tempId)
             )
-            if (result !is Result.Success) {
+            if (!sentOk) {
                 _messages.value = _messages.value.filterNot { it.id == tempId }
                 _error.value = "تعذر إرسال المنتج حالياً"
                 return@launch
             }
-            try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+            try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
     fun sendLocationMessage(conversationId: String, lat: Double, lng: Double, address: String, name: String) {
@@ -601,17 +680,18 @@ class ChatViewModel @Inject constructor(
             location = com.example.data.websocket.LocationShareDto(lat, lng, address, name)
         )
         _messages.value = listOf(optimistic) + _messages.value
+        registerPendingKey(tempId, conversationId)
         _conversations.value = _conversations.value.map { conv ->
             if (conv.id == conversationId) conv.copy(lastMessage = previewText, time = nowTime) else conv
         }
         viewModelScope.launch {
-            val result = messageRepository.sendLocationMessage(conversationId, lat, lng, address, name, idempotencyKeyFor(conversationId, tempId))
-            if (result !is Result.Success) {
+            val sentOk = shopRepository.sendLocationMessage(conversationId, lat, lng, address, name, idempotencyKeyFor(conversationId, tempId))
+            if (!sentOk) {
                 _messages.value = _messages.value.filterNot { it.id == tempId }
                 _error.value = "تعذر إرسال الموقع حالياً"
                 return@launch
             }
-            try { messageRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+            try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
         }
     }
     private val typingGate = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -637,9 +717,9 @@ class ChatViewModel @Inject constructor(
         loadingOlder = true
         viewModelScope.launch {
             try {
-                val added = messageRepository.loadOlderMessages(conversationId, 100)
+                val added = shopRepository.loadOlderMessages(conversationId, 100)
                 if (added == 0) {
-                    messageRepository.widenRecentWindow()
+                    shopRepository.widenRecentWindow()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e

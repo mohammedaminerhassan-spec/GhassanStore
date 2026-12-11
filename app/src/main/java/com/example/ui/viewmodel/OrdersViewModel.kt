@@ -11,8 +11,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 @HiltViewModel
 class OrdersViewModel @Inject constructor(
-    val repository: OrdersRepository
+    private val repository: OrdersRepository
 ) : ViewModel() {
+    /** Exposed for ProductDetails (was: direct repository access from UI). */
+    suspend fun submitOrder(
+        product: com.example.data.database.ProductEntity,
+        quantity: Int = 1,
+        requireServer: Boolean = false
+    ): Result<String> = repository.submitOrder(product, quantity, requireServer)
     val orders: StateFlow<List<Order>> = repository.orders
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()

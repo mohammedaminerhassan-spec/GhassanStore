@@ -26,6 +26,9 @@
 -- (audit F-09). Note: no other migration creates an "order_items" table —
 -- an earlier version of this file dropped one; that line was wrong and is
 -- removed.
+--   62 orders FKs/CHECKs                   (62_db_integrity_corrective.sql)
+
+BEGIN;
 
 DO $$
 BEGIN
@@ -44,9 +47,12 @@ BEGIN
     DELETE FROM migration_ledger WHERE filename IN (
       '05_orders.sql','08_money_type.sql','11_analytics_dashboard.sql',
       '17_chat_order_payment_hardening.sql','21_performance_and_correctness.sql',
-      '34_drop_duplicate_indexes.sql','36_constraints_hardening.sql');
+      '34_drop_duplicate_indexes.sql','36_constraints_hardening.sql',
+      '62_db_integrity_corrective.sql');
   END IF;
   IF to_regclass('public.schema_migrations') IS NOT NULL THEN
-    DELETE FROM schema_migrations WHERE version IN (5, 8, 11, 17, 21, 34, 36);
+    DELETE FROM schema_migrations WHERE version IN (5, 8, 11, 17, 21, 34, 36, 62);
   END IF;
 END $$;
+
+COMMIT;

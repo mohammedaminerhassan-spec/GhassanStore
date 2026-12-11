@@ -18,7 +18,10 @@ public:
     bool enqueue(std::function<void()> task);
     std::size_t queueSize() const;
     std::size_t capacity() const;
-    bool running() const { return state_ && state_->running.load(std::memory_order_acquire); }
+    // running() deleted (dead symbol, zero callers). Dropped-task metric:
+    // tasks discarded at shutdown deadlines (never enqueued rejects are
+    // logged sampled in enqueue(), not counted here).
+    unsigned long long droppedTasks() const { return dropped_.load(std::memory_order_relaxed); }
     AsyncWorker() = default;
     ~AsyncWorker() { stop(); }
 private:
@@ -31,7 +34,9 @@ private:
         std::queue<std::function<void()>> q;
         std::atomic<bool> running{false};
         std::atomic<std::size_t> active{0};
+        std::atomic<unsigned long long> taskFailures{0};
     };
+    std::atomic<unsigned long long> dropped_{0};
     std::shared_ptr<State> state_;
     std::vector<std::thread> workers_;
     std::atomic<std::size_t> capacity_{2048};

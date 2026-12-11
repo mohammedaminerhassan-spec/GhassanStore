@@ -1,4 +1,6 @@
 #include "Cache.h"
+#include "Config.h"  // strictEnvInt for LRU_CACHE_MB / REDIS_POOL_SIZE clamps
+#include <openssl/sha.h>  // SHA1 for Lua script cache (M-12)
 #include <exception>
 #include <algorithm>
 #include <chrono>
@@ -107,6 +109,7 @@ std::atomic<int> LruCache::productVersion_{1};
 std::atomic<int> LruCache::reelVersion_{1};
 std::atomic<unsigned long long> LruCache::hits_{0};
 std::atomic<unsigned long long> LruCache::misses_{0};
+std::atomic<unsigned long long> LruCache::oversizedRejects_{0};
 std::atomic<unsigned long long> RedisCache::hits_{0};
 std::atomic<unsigned long long> RedisCache::misses_{0};
 LruCache& LruCache::instance() { static LruCache c; return c; }
@@ -132,13 +135,8 @@ void LruCache::Shard::evictIfNeeded() {
         // the hot working set (the byte limit binds before the entry-count
         // limit for the ~20-50 KB product-feed JSON entries) and started
         // evicting entries that were still going to be hits.
-        size_t totalMb = 40;
-        if (const char* env = std::getenv("LRU_CACHE_MB")) {
-            try {
-                int v = std::stoi(env);
-                if (v >= 5 && v <= 512) totalMb = static_cast<size_t>(v);
-            } catch (...) {}
-        }
+        // Clamp+log via the strict parser (junk/negative -> 40MB fallback).
+        const size_t totalMb = static_cast<size_t>(strictEnvInt("LRU_CACHE_MB", 40, 5, 512));
         return (totalMb * 1024 * 1024) / kShards;
     }();
     while ((map.size() > perShardMax || bytes > PER_SHARD_BYTES) && !lru.empty()) {
@@ -187,6 +185,7 @@ LruCache::Stats LruCache::stats() {
     Stats st;
     st.hits = hits_.load(std::memory_order_relaxed);
     st.misses = misses_.load(std::memory_order_relaxed);
+    st.oversizedRejects = oversizedRejects_.load(std::memory_order_relaxed);
     for (auto &s : shards_) {
         std::lock_guard<std::mutex> lk(s.mtx);
         st.bytes += s.bytes;
@@ -206,6 +205,7 @@ void LruCache::put(const std::string& key, const std::string& value, int ttlSec)
 void LruCache::put(const std::string& key, std::string&& value, int ttlSec) {
     constexpr size_t MAX_ENTRY_BYTES = 256*1024;
     if (value.size() > MAX_ENTRY_BYTES) {
+        oversizedRejects_.fetch_add(1, std::memory_order_relaxed);  // M-6 metric
         static std::atomic<long long> lastWarnSec{0};
         const long long now = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -250,7 +250,7 @@ void LruCache::del(const std::string& key) {
 namespace {
 #ifdef HAVE_HIREDIS
 constexpr size_t kRedisPoolSize = 16;
-constexpr long kRedisProbeIntervalSec = 30;
+constexpr long kRedisProbeIntervalSec = 3;  // H-3: was 30s — recovery lag hid Redis return for half a minute
 std::string resolveRedisUsername() {
     if (const char* url = std::getenv("REDIS_URL")) {
         const std::string u = url;
@@ -294,10 +294,12 @@ struct RedisCache::Pool {
     std::shared_ptr<sw::redis::ConnectionPool> conns;
     std::string host_;
     int port_;
+    std::atomic<unsigned long long>* timeoutCtr{nullptr};
 
     Pool(const std::string& host, int port, const std::string& user,
-         const std::string& pass, size_t size)
-        : host_(host), port_(port) {
+         const std::string& pass, size_t size,
+         std::atomic<unsigned long long>* timeoutCtrIn = nullptr)
+        : host_(host), port_(port), timeoutCtr(timeoutCtrIn) {
         sw::redis::ConnectionPoolOptions poolOpts;
         poolOpts.size = size;
         poolOpts.wait_timeout = std::chrono::milliseconds(500);
@@ -324,14 +326,28 @@ struct RedisCache::Pool {
     // paid the timeout.
     class Lease {
     public:
-        explicit Lease(std::shared_ptr<sw::redis::ConnectionPool> pool)
-            : pool_(std::move(pool)), conn_(pool_->fetch()) {}
+        explicit Lease(std::shared_ptr<sw::redis::ConnectionPool> pool,
+                       std::atomic<unsigned long long>* timeoutCtr = nullptr)
+            : pool_(std::move(pool)), conn_(fetchCounted(pool_, timeoutCtr)) {}
         ~Lease() {
-            // If a command threw, the hiredis context may hold a partial
-            // reply: destroying conn_ closes the socket instead of returning
-            // a desynchronized connection to the pool.
+            // M-5: no redis++ discard API is evidenced anywhere in this
+            // codebase (grep: zero discard hits), so on exception the
+            // connection is destroyed (socket close) instead of released —
+            // a desynchronized connection must never re-enter the pool.
             if (std::uncaught_exceptions() > 0) return;
             try { pool_->release(std::move(conn_)); } catch (...) {}
+        }
+        static sw::redis::Connection fetchCounted(const std::shared_ptr<sw::redis::ConnectionPool>& pool,
+                                                  std::atomic<unsigned long long>* ctr) {
+            try {
+                return pool->fetch();
+            } catch (...) {
+                // H-3: pool-wait timeouts are contention, not Redis failure.
+                // Count separately; callers must not recordFailure() for a
+                // borrow that never happened (borrowed stays false there).
+                if (ctr) ctr->fetch_add(1, std::memory_order_relaxed);
+                throw;
+            }
         }
         Lease(const Lease&) = delete;
         Lease& operator=(const Lease&) = delete;
@@ -375,23 +391,63 @@ struct RedisCache::Pool {
             }
             if (tls.ctx->err) { redisFree(tls.ctx); tls.ctx = nullptr; }
         }
-        // Fallback to pool-based check
+        // Fallback to pool-based check. A borrow timeout here means the pool
+        // is busy, not that Redis is dead: report alive so probe() does not
+        // reset a healthy pool under load (H-3).
+        const unsigned long long before = timeoutCtr ? timeoutCtr->load(std::memory_order_relaxed) : 0;
         try {
-            Lease lease(conns);
+            Lease lease(conns, timeoutCtr);
             sw::redis::cmd::ping(lease.conn());
             auto reply = lease.conn().recv();
             return reply && reply->type == REDIS_REPLY_STATUS;
         } catch (...) {
+            if (timeoutCtr && timeoutCtr->load(std::memory_order_relaxed) != before) return true;
             return false;
         }
     }
 };
+
+// M-12: EVALSHA with NOSCRIPT reload. Script SHA-1s are cached by body text;
+// on NOSCRIPT (cold server / SCRIPT FLUSH) the script is SCRIPT LOADed once
+// and the EVALSHA retried. Falls back to the caller's EVAL path on any other
+// error reply (reply is returned to the caller untouched in that case).
+static auto evalScript(sw::redis::Connection& conn, const std::string& script,
+                       const std::vector<std::string>& keys, const std::vector<std::string>& args) {
+    static std::mutex shaMtx;
+    static std::unordered_map<std::string, std::string> shaCache;
+    std::string sha;
+    {
+        std::lock_guard<std::mutex> lk(shaMtx);
+        auto it = shaCache.find(script);
+        if (it != shaCache.end()) {
+            sha = it->second;
+        } else {
+            unsigned char md[SHA_DIGEST_LENGTH];
+            SHA1(reinterpret_cast<const unsigned char*>(script.data()), script.size(), md);
+            static const char* hexd = "0123456789abcdef";
+            sha.reserve(SHA_DIGEST_LENGTH * 2);
+            for (unsigned char b : md) { sha.push_back(hexd[b >> 4]); sha.push_back(hexd[b & 0xF]); }
+            shaCache.emplace(script, sha);
+        }
+    }
+    sw::redis::cmd::evalsha(conn, sha, keys.begin(), keys.end(), args.begin(), args.end());
+    auto reply = conn.recv();
+    const bool noScript = reply && reply->type == REDIS_REPLY_ERROR && reply->str &&
+        std::string(reply->str, reply->len).find("NOSCRIPT") != std::string::npos;
+    if (noScript) {
+        conn.send("SCRIPT LOAD %b", script.data(), script.size());
+        auto loadReply = conn.recv();
+        (void)loadReply;
+        sw::redis::cmd::evalsha(conn, sha, keys.begin(), keys.end(), args.begin(), args.end());
+        reply = conn.recv();
+    }
+    return reply;
+}
 #endif
 RedisCache& RedisCache::instance(){ static RedisCache c; return c; }
 #ifdef HAVE_HIREDIS
 std::shared_ptr<RedisCache::Pool> RedisCache::snapshotPool(){
-    std::lock_guard<std::mutex> lk(initMtx_);
-    return pool_;
+    return pool_.load(std::memory_order_acquire);
 }
 #endif
 RedisCache::RedisCache(){
@@ -428,53 +484,42 @@ RedisCache::RedisCache(){
 #ifdef HAVE_HIREDIS
     username_ = resolveRedisUsername();
     password_ = resolveRedisPassword();
-    if (const char* e = std::getenv("REDIS_POOL_SIZE")) {
-        try {
-            int v = std::stoi(e);
-            if (v >= 4 && v <= 32) poolSize_ = static_cast<size_t>(v);
-        } catch (...) {}
-    }
-    if (poolSize_ < 4) poolSize_ = kRedisPoolSize;
+    // Clamp+log via strict parser (junk/negative -> default 16).
+    poolSize_ = static_cast<size_t>(strictEnvInt("REDIS_POOL_SIZE", kRedisPoolSize, 4, 32));
+    LOG_INFO << "[RedisCache] effective pool size=" << poolSize_.load();
 #endif
     initPool();
 }
 RedisCache::~RedisCache(){
 #ifdef HAVE_HIREDIS
-    {
-        std::lock_guard<std::mutex> lk(initMtx_);
-        pool_.reset();
-    }
+    pool_.store(nullptr, std::memory_order_release);
 #endif
     available_.store(false);
 }
 bool RedisCache::initPool(){
 #ifdef HAVE_HIREDIS
-    {
-        std::lock_guard<std::mutex> lk(initMtx_);
-        if (pool_) return true;
-    }
+    if (pool_.load(std::memory_order_acquire)) return true;
     auto candidate = std::shared_ptr<Pool>();
     try {
-        candidate = std::make_shared<Pool>(host_, port_, username_, password_, poolSize_.load());
+        candidate = std::make_shared<Pool>(host_, port_, username_, password_, poolSize_.load(), &poolTimeouts_);
     } catch (...) {
         available_.store(false);
         return false;
     }
-    const bool healthy = candidate->alive();
-    {
-        std::lock_guard<std::mutex> lk(initMtx_);
-        if (!pool_) pool_ = candidate;
+    if (!candidate->alive()) {
+        available_.store(false, std::memory_order_release);
+        return false;
+    }
+    // CAS-install: first healthy candidate wins; losers discard theirs.
+    std::shared_ptr<Pool> expected = nullptr;
+    if (!pool_.compare_exchange_strong(expected, candidate, std::memory_order_acq_rel)) {
+        // Another thread installed a pool meanwhile; healthy either way.
+        if (!expected) return false;
     }
     consecFails_.store(0);
-    if (healthy) {
-        if (!available_.exchange(true, std::memory_order_acq_rel))
-            healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
-    } else {
-        available_.store(false, std::memory_order_release);
-        std::lock_guard<std::mutex> lk(initMtx_);
-        pool_.reset();
-    }
-    return healthy;
+    if (!available_.exchange(true, std::memory_order_acq_rel))
+        healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
+    return true;
 #else
     available_.store(false);
     return false;
@@ -512,8 +557,9 @@ bool RedisCache::probe(){
     if (available_.exchange(false, std::memory_order_acq_rel))
         healthEpoch_.fetch_add(1, std::memory_order_acq_rel);
     {
-        std::lock_guard<std::mutex> lk(initMtx_);
-        if (pool_ == livePool) pool_.reset();
+        // Clear only if still the same (now-dead) pool we probed.
+        std::shared_ptr<Pool> expected = livePool;
+        pool_.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
     }
     return false;
 #else
@@ -529,7 +575,7 @@ bool RedisCache::get(const std::string& key, std::string& out){
     if (!livePool) return false;
     bool borrowed = false;
     try {
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
         borrowed = true;
         sw::redis::cmd::get(conn, key);
@@ -570,7 +616,7 @@ bool RedisCache::set(const std::string& key, const std::string& val, int ttlSec)
     if (!livePool) return false;
     bool borrowed = false;
     try {
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
         borrowed = true;
         if (ttlSec > 0) {
@@ -598,7 +644,7 @@ bool RedisCache::del(const std::string& key){
     if (!livePool) return false;
     bool borrowed = false;
     try {
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
         borrowed = true;
         sw::redis::cmd::del(conn, key);
@@ -630,11 +676,10 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
         keys.push_back(key);
         std::vector<std::string> args;
         args.push_back(std::to_string(ttlSec));
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
         borrowed = true;
-        sw::redis::cmd::eval(conn, kIncrExpireLua, keys.begin(), keys.end(), args.begin(), args.end());
-        auto reply = conn.recv();
+        auto reply = evalScript(conn, kIncrExpireLua, keys, args);
         if (!reply || reply->type != REDIS_REPLY_INTEGER) {
             recordFailure();
             return false;
@@ -651,42 +696,84 @@ bool RedisCache::incrWithTtl(const std::string& key, int ttlSec, long long& out)
 #endif
 }
 
+bool RedisCache::incrByCapped(const std::string& key, long long delta, long long cap, int ttlSec, long long& out) {
+#ifdef HAVE_HIREDIS
+    if (key.empty() || key.size() > 512 || ttlSec <= 0 || delta < 1 || cap < 0) return false;
+    if (!available_.load() && !probe()) return false;
+    auto livePool = snapshotPool();
+    if (!livePool) return false;
+    bool borrowed = false;
+    try {
+        // M-13: one atomic check-and-charge. Over-cap charges roll back
+        // inside the same script, so no partial/double charge is possible
+        // and a lost reply never falls through to a local counter.
+        static const std::string kChargeLua =
+            "local n = redis.call('INCRBY', KEYS[1], ARGV[1]) "
+            "if n > tonumber(ARGV[2]) then redis.call('DECRBY', KEYS[1], ARGV[1]); return -1 end "
+            "if n == tonumber(ARGV[1]) then redis.call('EXPIRE', KEYS[1], ARGV[3]) end "
+            "return n";
+        std::vector<std::string> keys{key};
+        std::vector<std::string> args{std::to_string(delta), std::to_string(cap), std::to_string(ttlSec)};
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
+        auto& conn = lease.conn();
+        borrowed = true;
+        auto reply = evalScript(conn, kChargeLua, keys, args);
+        if (!reply || reply->type != REDIS_REPLY_INTEGER) {
+            recordFailure();
+            return false;
+        }
+        out = reply->integer;  // -1 = would exceed cap (not charged)
+        recordSuccess();
+        return true;
+    } catch (...) {
+        if (borrowed) recordFailure();
+        return false;
+    }
+#else
+    (void)key; (void)delta; (void)cap; (void)ttlSec; (void)out;
+    return false;
+#endif
+}
+
 bool RedisCache::incrLocalWithTtl(const std::string& key, int ttlSec, long long& out) {
     if (key.empty() || key.size() > 512 || ttlSec <= 0) return false;
-    static std::mutex mtx;
-    // Per-entry window TTL: buckets are created by callers with different
-    // TTLs (60s limiters, 3600s quotas), so expiry/sweep must use each
-    // entry's own TTL, not the current caller's.
+    // H-4: 16 shards (one mutex+map each) instead of a single global lock;
+    // sweeps are time/entry budgeted and expire entries at their OWN ttl
+    // (previously ttl*3 kept dead windows resident 3x too long).
     struct LocalWindow {
         std::chrono::steady_clock::time_point start;
         long long count = 0;
         int ttlSec = 0;
     };
-    static std::unordered_map<std::string, LocalWindow> buckets;
-    static unsigned long long sweepTicks = 0;
+    struct LocalShard {
+        std::mutex mtx;
+        std::unordered_map<std::string, LocalWindow> buckets;
+        unsigned long long sweepTicks{0};
+    };
+    static LocalShard shards[16];
+    constexpr std::size_t kPerShardCap = 20000 / 16;
+    LocalShard& sh = shards[std::hash<std::string>{}(key) % 16];
     const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lk(mtx);
+    std::lock_guard<std::mutex> lk(sh.mtx);
     const auto sweepExpired = [&]() {
-        for (auto it = buckets.begin(); it != buckets.end();) {
-            if (now - it->second.start > std::chrono::seconds(it->second.ttlSec) * 3) it = buckets.erase(it);
+        // Budgeted sweep: at most ~512 entries per call so a huge stale
+        // shard cannot stall a request holding the shard lock.
+        std::size_t budget = 512;
+        for (auto it = sh.buckets.begin(); it != sh.buckets.end() && budget-- > 0;) {
+            if (now - it->second.start > std::chrono::seconds(it->second.ttlSec)) it = sh.buckets.erase(it);
             else ++it;
         }
     };
-    // Bounded map: periodic sweep of expired windows; a full map refuses new
-    // keys (returns false) so callers fail closed instead of growing forever.
-    // (The old guard `size() > 20000` could never fire: inserts stop at
-    // 20000, so expired keys accumulated and new keys failed closed forever
-    // after any Redis outage filled the map.)
-    if (buckets.size() >= 20000 && (++sweepTicks % 64U == 0U)) sweepExpired();
-    auto it = buckets.find(key);
-    if (it == buckets.end()) {
-        if (buckets.size() >= 20000) {
+    if (sh.buckets.size() >= kPerShardCap && (++sh.sweepTicks % 16U == 0U)) sweepExpired();
+    auto it = sh.buckets.find(key);
+    if (it == sh.buckets.end()) {
+        if (sh.buckets.size() >= kPerShardCap) {
             // Refusal is the moment a sweep matters most: reclaim expired
             // windows before failing closed on this new key.
             sweepExpired();
-            if (buckets.size() >= 20000) return false;
+            if (sh.buckets.size() >= kPerShardCap) return false;
         }
-        buckets.emplace(key, LocalWindow{now, 1LL, ttlSec});
+        sh.buckets.emplace(key, LocalWindow{now, 1LL, ttlSec});
         out = 1;
         return true;
     }
@@ -736,11 +823,10 @@ ReelViewRecordResult RedisCache::recordReelViewIfNew(
         std::vector<std::string> args{
             std::to_string(ttlSec), reelId, std::to_string(kMaxQueuedReelIds)
         };
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
         commandAttempted = true;
-        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
-        auto reply = conn.recv();
+        auto reply = evalScript(conn, script, keys, args);
         if (reply && reply->type == REDIS_REPLY_INTEGER) {
             recordSuccess();
             if (reply->integer == 1) return ReelViewRecordResult::Recorded;
@@ -821,10 +907,9 @@ bool RedisCache::claimPendingReelViews(
         std::vector<std::string> args{
             std::to_string(maxItems), pendingPrefix, inflightPrefix
         };
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
-        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
-        auto reply = conn.recv();
+        auto reply = evalScript(conn, script, keys, args);
         if (!reply || reply->type != REDIS_REPLY_ARRAY) {
             recordFailure();
             return false;
@@ -888,10 +973,9 @@ bool RedisCache::ensureReelViewSequenceAtLeast(long long minimumSequence) {
             "end; return current";
         std::vector<std::string> keys{"reel:views:batch:sequence"};
         std::vector<std::string> args{std::to_string(minimumSequence)};
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
-        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
-        auto reply = conn.recv();
+        auto reply = evalScript(conn, script, keys, args);
         const bool ok = reply && reply->type == REDIS_REPLY_INTEGER &&
                         reply->integer >= minimumSequence;
         if (ok) recordSuccess(); else recordFailure();
@@ -948,10 +1032,9 @@ bool RedisCache::acknowledgePendingReelViews(
             args.push_back(std::to_string(item.batchSequence));
             args.push_back(std::to_string(item.delta));
         }
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
-        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
-        auto reply = conn.recv();
+        auto reply = evalScript(conn, script, keys, args);
         const bool ok = reply && reply->type == REDIS_REPLY_INTEGER &&
                         reply->integer == static_cast<long long>(batch.size());
         if (ok) recordSuccess(); else recordFailure();
@@ -978,10 +1061,9 @@ long long RedisCache::pendingReelViewCount() {
             "reel:views:pending:index", "reel:views:inflight:index"
         };
         std::vector<std::string> args;
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
-        sw::redis::cmd::eval(conn, script, keys.begin(), keys.end(), args.begin(), args.end());
-        auto reply = conn.recv();
+        auto reply = evalScript(conn, script, keys, args);
         const bool ok = reply && reply->type == REDIS_REPLY_INTEGER && reply->integer >= 0;
         if (ok) {
             recordSuccess();
@@ -1006,7 +1088,7 @@ bool RedisCache::publish(const std::string& channel, const std::string& msg){
     if (!livePool) return false;
     bool borrowed = false;
     try {
-        Pool::Lease lease(livePool->conns);
+        Pool::Lease lease(livePool->conns, &poolTimeouts_);
         auto& conn = lease.conn();
         borrowed = true;
         sw::redis::cmd::publish(conn, channel, msg);

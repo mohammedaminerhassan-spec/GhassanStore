@@ -12,10 +12,6 @@
         <domain includeSubdomains="true">ghassanstore.ma</domain>
         <domain includeSubdomains="true">api-m.sandbox.paypal.com</domain>
         <domain includeSubdomains="true">api-m.paypal.com</domain>
-        <domain includeSubdomains="true">tile.openstreetmap.org</domain>
-        <domain includeSubdomains="true">a.tile.openstreetmap.org</domain>
-        <domain includeSubdomains="true">b.tile.openstreetmap.org</domain>
-        <domain includeSubdomains="true">c.tile.openstreetmap.org</domain>
         <trust-anchors>
             <certificates src="system" />
             <certificates src="user" />

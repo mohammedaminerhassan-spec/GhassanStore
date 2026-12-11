@@ -19,22 +19,22 @@ fun AudioWaveformVisualizer(
     barWidth: Dp = 4.dp,
     barGap: Dp = 4.dp
 ) {
-    val phase = if (isActive) {
-        val infiniteTransition = rememberInfiniteTransition(label = "waveform")
-        val animatedPhase by infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2 * Math.PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(2000, easing = LinearEasing), // Reduced from 1200ms to 2000ms for lower CPU
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "wave_phase"
-        )
-        animatedPhase
-    } else {
-        0f
-    }
+    // Unconditional transition (was conditionally created only when active —
+    // a composition-structure change on every toggle) and the phase is read
+    // INSIDE the Canvas draw block (draw-phase read), so animation frames
+    // invalidate only the canvas, never recompose the caller.
+    val infiniteTransition = rememberInfiniteTransition(label = "waveform")
+    val animatedPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(2000, easing = LinearEasing), // Reduced from 1200ms to 2000ms for lower CPU
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave_phase"
+    )
     Canvas(modifier = modifier) {
+        val phase = if (isActive) animatedPhase else 0f
         val totalBarWidth = barWidth.toPx()
         val totalGap = barGap.toPx()
         val maxHeight = size.height

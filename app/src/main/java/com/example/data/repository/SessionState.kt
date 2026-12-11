@@ -35,6 +35,21 @@ class SessionState(
     // The duplicate in-memory copies that used to live here diverged from it
     // and were lost on process death.
     @Volatile private var pendingLocalClear: Job? = null
+    // G-01: clears are chained onto this job (never overwritten), and every
+    // clear bumps the generation so applySession can tell its awaited clear
+    // apart from a newer one instead of racing key removals.
+    private val clearGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val ownerLock = Any()
+    private fun enqueueClear(block: suspend () -> Unit): Job {
+        val previous = pendingLocalClear
+        val job = scope.launch(Dispatchers.IO) {
+            try { previous?.join() } catch (_: Exception) {}
+            try { block() } catch (_: Exception) {}
+        }
+        pendingLocalClear = job
+        return job
+    }
+    fun currentClearGeneration(): Long = clearGeneration.get()
     // M4: cached owner id for cursor keys. Populated by restoreSession /
     // setCurrentUser, cleared on logout; cursorKey() falls back to a secure
     // read only while this is uninitialized (cold start before restore).
@@ -45,14 +60,16 @@ class SessionState(
     private fun jwtExpired(token: String): Boolean {
         return try {
             val parts = token.split(".")
-            if (parts.size != 3) return false
+            // M-01: malformed tokens and missing/zero exp count as expired
+            // for the restore decision (a refresh token can still renew).
+            if (parts.size != 3) return true
             val payload = android.util.Base64.decode(
                 parts[1],
                 android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
             )
             val exp = org.json.JSONObject(String(payload, Charsets.UTF_8)).optLong("exp", 0L)
-            exp in 1 until (System.currentTimeMillis() / 1000L)
-        } catch (_: Exception) { false }
+            exp <= 0L || exp < (System.currentTimeMillis() / 1000L)
+        } catch (_: Exception) { true }
     }
     // Blocking secure-storage reads: callers must invoke off the main thread
     // (ShopRepository launches this on Dispatchers.IO).
@@ -81,7 +98,16 @@ class SessionState(
             val displayName = loggedInName?.takeIf { it.isNotBlank() }
                 ?: loggedInEmail?.takeIf { it.isNotBlank() }
                 ?: canonicalId
-            cachedOwnerId = canonicalId
+            // G-14: owner cache and currentUser move together under one lock;
+            // a racing login for another account must not leave a stale owner.
+            synchronized(ownerLock) {
+                if (_currentUser.value == null || _currentUser.value?.id == canonicalId) {
+                    cachedOwnerId = canonicalId
+                }
+            }
+            if (cachedOwnerId == canonicalId) {
+                try { ordersRepository.bindOwner(canonicalId) } catch (_: Exception) {}
+            }
             // Never overwrite a user a racing login already restored.
             if (_currentUser.value == null) _currentUser.value = MerchantEntity(
                 id = canonicalId,
@@ -112,7 +138,12 @@ class SessionState(
             // before clearing anything: if it no longer matches the snapshot,
             // a fresh login owns the session now — leave it untouched.
             val nowToken = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null)
-            if (nowToken != token) return
+            if (nowToken != token) {
+                // M-01: a writer owns the session now; if it already published
+                // a user, resolving here just avoids a stuck start gate.
+                if (_currentUser.value != null) _sessionResolved.value = true
+                return
+            }
             _currentUser.value = null
             if (accessExpired && !hasRefresh) {
                 secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
@@ -122,7 +153,7 @@ class SessionState(
                 secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
                 secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
             }
-            if (token.isNullOrBlank() || canonicalId.isNullOrBlank()) {
+            if (token.isNullOrBlank() || canonicalId.isNullOrBlank() || (accessExpired && !hasRefresh)) {
                 secureStorage.remove(StorageKeys.LOGGED_IN_EMAIL)
                 secureStorage.remove(StorageKeys.LOGGED_IN_NAME)
                 secureStorage.remove(StorageKeys.LOGGED_IN_PHONE)
@@ -137,9 +168,15 @@ class SessionState(
     fun setCurrentUser(merchant: MerchantEntity?) {
         _currentUser.value = merchant
         _sessionResolved.value = true
-        cachedOwnerId = merchant?.id?.takeIf { it.isNotBlank() }
-        try { ordersRepository.switchAccount(merchant?.id) } catch (_: Exception) {}
+        synchronized(ownerLock) {
+            cachedOwnerId = merchant?.id?.takeIf { it.isNotBlank() }
+        }
+        // Orders owner comes from this volatile cache (no secure read on the
+        // caller's thread); the heavy load happens on IO inside OrdersRepository.
+        try { ordersRepository.bindOwner(merchant?.id) } catch (_: Exception) {}
     }
+    /** Volatile owner for repositories that must not read secure storage inline. */
+    fun cachedOwnerIdValue(): String? = cachedOwnerId?.takeIf { it.isNotBlank() }
     suspend fun awaitPendingLocalClear() {
         pendingLocalClear?.join()
     }
@@ -181,53 +218,54 @@ class SessionState(
             }.apply()
         } catch (_: Exception) {}
     }
-    fun clearSessionLocal() {
+    /**
+     * @param capturedOwner outgoing account id captured by the caller on IO
+     * (AuthStore.logout) — this function must stay free of secure-storage
+     * reads because logout is invoked from the main thread (M-02).
+     */
+    fun clearSessionLocal(capturedOwner: String? = null) {
+        clearGeneration.incrementAndGet()
         // Immediate in-memory teardown (credentials must stop being usable
         // the moment logout returns); every blocking store below moves to
-        // the IO job, which applySession awaits before writing a new
+        // the chained IO job, which applySession awaits before writing a new
         // session (awaitPendingLocalClear), preserving key ordering.
-        // H4: capture the outgoing owner BEFORE nulling, so the IO wipe can
-        // preserve this account's unsynced local_ products + reel outbox
-        // (they flush on its next login via SyncStore) instead of destroying
-        // them. Fallback: persisted user id if memory was already cleared.
         val outgoingOwner = _currentUser.value?.id?.takeIf { it.isNotBlank() }
-            ?: try { secureStorage.getString(SecureStorage.KEY_USER_ID, null) } catch (_: Exception) { null }
+            ?: capturedOwner?.takeIf { it.isNotBlank() }
         com.example.core.di.RefreshFailFast.reset()
-        com.example.data.ai.remote.TokenStore.clearToken()
-        cachedOwnerId = null
+        com.example.core.security.TokenStore.clearToken()
+        synchronized(ownerLock) { cachedOwnerId = null }
         _currentUser.value = null
         // Orders are stored under the current account's ownerKey. Do not erase
-        // that durable offline queue on logout: switchAccount(null) clears
-        // the in-memory view, and the next account loads only its own key. This
-        // preserves pending offline orders without exposing them to another user.
-        try { ordersRepository.switchAccount(null) } catch (_: Exception) {}
+        // that durable offline queue on logout: bindOwner(null) clears the
+        // in-memory view, and the next account loads only its own key.
+        try { ordersRepository.bindOwner(null) } catch (_: Exception) {}
         try { com.example.data.calls.CallSignaling.stop() } catch (_: Exception) {}
         try { com.example.data.sync.SyncBroadcastReceiver.unregisterNetworkCallback(context) } catch (_: Exception) {}
         try { chatWsClient?.disconnect() } catch (_: Exception) {}
-        pendingLocalClear = scope.launch(Dispatchers.IO) {
-            // H4: owner-scoped wipe. Deletes other accounts' rows; preserves
-            // the outgoing owner's local_ products, reel_outbox (+reels),
-            // own comments/conversations and merchant row so its unsynced
-            // work flushes on next login. Ownerless session caches
-            // (chat_history, local_notifications, ai_cache) have no owner
-            // column and are fully cleared. Unknown owner -> old full wipe.
+        try { chatWsClient?.clearSubscriptions() } catch (_: Exception) {}
+        enqueueClear {
+            // G-13: preserve EVERY account's unsynced work (owner-tagged
+            // pending rows flush on that owner's next login); delete only
+            // synced caches. Ownerless session caches (chat_history,
+            // local_notifications) have no owner column and are
+            // fully cleared. Unknown owner -> old full wipe.
             try {
                 val owner = outgoingOwner?.takeIf { it.isNotBlank() }
                 if (owner == null) {
                     shopDao.clearAllData()
                 } else {
-                    shopDao.deleteMessagesNotOfOwner(owner)
-                    shopDao.deleteConversationsNotOfOwner(owner)
-                    shopDao.deleteProductsExceptOwnerPending(owner)
-                    shopDao.deleteReelsExceptOwnerPending(owner)
-                    shopDao.deleteReelOutboxNotOfOwner(owner)
-                    shopDao.deleteMerchantsNotOfOwner(owner)
+                    shopDao.deleteConversationsKeepPending(owner)
+                    shopDao.deleteOrphanSentMessages()
+                    shopDao.deleteSyncedProductsKeepAllPending()
+                    shopDao.deleteSyncedReelsKeepAllPending()
+                    shopDao.deleteFinishedReelOutbox()
+                    shopDao.deleteMerchantsKeepPendingOwners(owner)
                     shopDao.deleteCredentialsNotOfOwner(owner)
-                    shopDao.deleteCommentsNotOfOwner(owner)
+                    shopDao.deleteOldComments(System.currentTimeMillis() - 24L * 60L * 60L * 1000L)
                     shopDao.deleteFollowersNotOfOwner(owner)
+                    shopDao.deletePendingDeletesNotOfOwner(owner)
                     shopDao.clearChatHistory()
                     shopDao.clearNotifications()
-                    shopDao.clearAiCache()
                 }
             } catch (_: Exception) {}
             try { draftRepository.clear() } catch (_: Exception) {}
@@ -238,29 +276,20 @@ class SessionState(
                 wm.cancelAllWorkByTag("manual_sync")
                 wm.cancelAllWorkByTag("sync_on_boot")
                 wm.cancelAllWorkByTag("sync_on_connectivity")
+                wm.cancelUniqueWork(com.example.data.sync.SyncManager.UNIQUE_SYNC_FLUSH)
                 wm.cancelAllWorkByTag(com.example.data.sync.SyncManager.TAG_REEL_UPLOAD)
             } catch (_: Exception) {}
             try { com.google.firebase.messaging.FirebaseMessaging.getInstance().deleteToken() } catch (_: Exception) {}
-            secureStorage.remove(StorageKeys.LOGGED_IN_EMAIL)
-            secureStorage.remove(StorageKeys.LOGGED_IN_NAME)
-            secureStorage.remove(StorageKeys.LOGGED_IN_PHONE)
-            secureStorage.remove(StorageKeys.LOGGED_IN_AVATAR)
-            secureStorage.remove(StorageKeys.LOGGED_IN_COVER)
-            secureStorage.remove(StorageKeys.LOGGED_IN_RESPONSE_TIME)
-            secureStorage.remove(StorageKeys.LOGGED_IN_PAYMENT_INFO)
-            secureStorage.remove(SecureStorage.KEY_AUTH_TOKEN)
-            secureStorage.remove(SecureStorage.KEY_REFRESH_TOKEN)
-            secureStorage.remove(SecureStorage.KEY_USER_ID)
-            secureStorage.remove(StorageKeys.IS_PREMIUM)
-            secureStorage.remove(StorageKeys.SUBSCRIPTION_PLAN)
-            secureStorage.remove(StorageKeys.PREMIUM_SINCE)
-            secureStorage.remove(StorageKeys.PENDING_PAYPAL_ORDER_ID)
-            secureStorage.remove(StorageKeys.PENDING_PAYPAL_PLAN_ID)
-            secureStorage.remove(StorageKeys.PENDING_FCM_TOKEN)
-            // BIOMETRIC_ENABLED, PIN_HASH and ENCRYPTION_KEY are device-level
-            // security settings, not session credentials. They intentionally survive
-            // logout so the next account can still unlock the app. An explicit
-            // "reset security / forget this device" flow should clear them instead.
+            // F-20: consume the single authoritative session-key list (also
+            // used by SecureStorage.clearSession) instead of a divergent copy.
+            // Diff vs the old hard-coded list: SESSION_KEYS adds USER_EMAIL
+            // and ACTIVE_FCM_TOKEN; the old list's only extra was the literal
+            // "active_conversation_id" removed just below.
+            for (key in StorageKeys.SESSION_KEYS) {
+                try { secureStorage.remove(key) } catch (_: Exception) {}
+            }
+            // Device-level settings (theme/lang) are not session keys and
+            // deliberately survive logout for the next account.
             try { context.getSharedPreferences("ghassanstore_cursor", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
             try { secureStorage.remove("active_conversation_id") } catch (_: Exception) {}
             try { context.getSharedPreferences("ghassanstore_views", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
@@ -270,9 +299,9 @@ class SessionState(
     suspend fun wipeLocalData() {
         // Account deletion path: unlike logout, EVERYTHING goes — including
         // the outgoing owner's pending rows preserved by clearSessionLocal.
+        // G-01: chained onto the same pipeline (never a parallel job), so
+        // awaitPendingLocalClear() truly waits for both phases.
         clearSessionLocal()
-        pendingLocalClear = scope.launch(Dispatchers.IO) {
-            try { shopDao.clearAllData() } catch (_: Exception) {}
-        }
+        enqueueClear { shopDao.clearAllData() }
     }
 }

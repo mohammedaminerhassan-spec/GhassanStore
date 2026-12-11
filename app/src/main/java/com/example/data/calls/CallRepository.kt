@@ -17,24 +17,48 @@ class CallRepository @Inject constructor(
         bind(this)
     }
     suspend fun registerPushToken(fcmToken: String): Boolean {
-        // Remember the token that is currently registered with the backend so
-        // logout can unregister this device instead of leaving it subscribed
-        // to push notifications for the next user of the device.
-        try {
-            secureStorage.putString(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN, fcmToken)
-        } catch (_: Exception) {}
+        // M-8: network FIRST, persist only on success. The old order stored
+        // ACTIVE_FCM_TOKEN before the request, so a failed registration
+        // still left a token logout believed was registered with the
+        // backend (and would "unregister" a token never registered).
+        // Remembering the *successfully registered* token lets logout
+        // unregister this device instead of leaving it subscribed to push
+        // notifications for the next user of the device.
+        // Decision (stated in report): Boolean/null signatures kept so J
+        // screens compile unchanged; HTTP codes are logged here instead.
         return try {
-            authApiService.registerPush(PushRegisterRequestDto(fcmToken, "android")).isSuccessful
+            val response = authApiService.registerPush(PushRegisterRequestDto(fcmToken, "android"))
+            if (response.isSuccessful) {
+                try {
+                    secureStorage.putString(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN, fcmToken)
+                } catch (_: Exception) {}
+                true
+            } else {
+                android.util.Log.w("CallRepository", "registerPushToken http=${response.code()}")
+                false
+            }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-          catch (_: Exception) { false }
+          catch (e: Exception) {
+              android.util.Log.w("CallRepository", "registerPushToken failed: ${e.message}")
+              false
+          }
     }
     suspend fun createCall(calleeId: String, callType: String): CallDto? {
         return try {
             val response = authApiService.createCall(CallCreateRequestDto(calleeId, callType))
-            if (response.isSuccessful) response.body()?.call else null
+            if (response.isSuccessful) {
+                response.body()?.call
+            } else {
+                // M-8: log the HTTP code (409=callee busy is B's backend
+                // concern; 401/429/5xx are distinguishable in logcat even
+                // though the Boolean/null API cannot surface them to J).
+                android.util.Log.w("CallRepository", "createCall http=${response.code()} type=$callType")
+                null
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            android.util.Log.w("CallRepository", "createCall failed: ${e.message}")
             null
         }
     }
@@ -44,27 +68,46 @@ class CallRepository @Inject constructor(
                 callId,
                 CallRespondRequestDto(if (accept) "accept" else "decline")
             )
+            if (!response.isSuccessful) {
+                android.util.Log.w("CallRepository", "respond http=${response.code()} callId=$callId accept=$accept")
+            }
             response.isSuccessful
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            android.util.Log.w("CallRepository", "respond failed: ${e.message}")
             false
         }
     }
     suspend fun endCall(callId: Long) {
         try {
-            authApiService.endCall(callId)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (_: Exception) {}
-    }
-    suspend fun fetchAgoraToken(channel: String): AgoraTokenResponseDto? {
-        return try {
-            val response = authApiService.agoraToken(AgoraTokenRequestDto(channel, 0))
-            if (response.isSuccessful) response.body() else null
+            val response = authApiService.endCall(callId)
+            if (!response.isSuccessful) {
+                android.util.Log.w("CallRepository", "endCall http=${response.code()} callId=$callId")
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
+            android.util.Log.w("CallRepository", "endCall failed: ${e.message}")
+        }
+    }
+    suspend fun fetchAgoraToken(channel: String): AgoraTokenResponseDto? {
+        return try {
+            // M-8: uid=0 is a legacy wire field. The backend derives the
+            // RTC uid from the authenticated user and ignores this value
+            // (kept in AgoraTokenRequestDto for wire compat; do not rely
+            // on it, and the engine joins with uid=0/auto-assign too).
+            val response = authApiService.agoraToken(AgoraTokenRequestDto(channel, 0))
+            if (response.isSuccessful) {
+                response.body()
+            } else {
+                android.util.Log.w("CallRepository", "fetchAgoraToken http=${response.code()} channel=$channel")
+                null
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("CallRepository", "fetchAgoraToken failed: ${e.message}")
             null
         }
     }

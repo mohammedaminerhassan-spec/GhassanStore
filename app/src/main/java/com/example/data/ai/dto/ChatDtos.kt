@@ -90,7 +90,10 @@ data class MessagesListResponseDto(
 )
 @JsonClass(generateAdapter = true)
 data class SendMessageRequestDto(
-    @Json(name = "idempotency_key") val idempotencyKey: String = "",
+    // L-8: no default — every send must carry an explicit idempotency key
+    // (MessagingStore always passes one: caller key or a fresh UUID; a ""
+    // default previously allowed keyless sends that could duplicate on retry).
+    @Json(name = "idempotency_key") val idempotencyKey: String,
     val text: String = "",
     val messageType: String = "text",
     val mediaUrl: String = "",
@@ -138,7 +141,9 @@ data class ReelLikeRequestDto(
 @JsonClass(generateAdapter = true)
 data class ReelLikeResponseDto(
     @Json(name = "likes_count") val likesCount: Int = 0,
-    val liked: Boolean = true
+    // M-27 (same class as following/ok): fail-closed default was `= true`
+    // survived no reader (grep: zero `.liked` readers in main).
+    val liked: Boolean = false
 )
 @JsonClass(generateAdapter = true)
 data class MediaUploadResponseDto(

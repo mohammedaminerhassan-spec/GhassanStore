@@ -39,6 +39,7 @@
 #include <string>
 #include <cstdio>
 #include <cstring>
+#include <openssl/crypto.h>
 static bool envFlag(const char* name) {
     // Presence is not truth: "0"/"false" used to count as enabled (RENDER /
     // ORACLE_CLOUD prod detection, PAYPAL_FAKE_MODE guards). Parse strictly.
@@ -204,15 +205,18 @@ int main() {
         
         trantor::Logger::setOutputFunction(
             [&](const char* msg, const uint64_t len) {
-                const size_t trackLen = (len > 256) ? 256 : static_cast<size_t>(len);
-                // Fast FNV-1a hash instead of string copy for comparison
+                // FULL-line hash: capping at 256 bytes made distinct long
+                // lines sharing a 256-byte prefix collide and get suppressed
+                // as "duplicates" (silent log loss for error lines, which are
+                // exactly the long ones). FNV-1a over the whole line is O(len)
+                // with no allocation — cheaper than the write itself.
                 size_t hash = 14695981039346656037ULL;
-                for (size_t i = 0; i < trackLen; ++i) {
+                for (uint64_t i = 0; i < len; ++i) {
                     hash ^= static_cast<unsigned char>(msg[i]);
                     hash *= 1099511628211ULL;
                 }
                 const auto now = std::chrono::steady_clock::now();
-                
+
                 if (hash == threadLastHash) {
                     ++threadDupes;
                     if (now - threadLastAt < std::chrono::seconds(kLogFloodWindowSec))
@@ -220,6 +224,9 @@ int main() {
                     writeSuppressed(threadDupes);
                     threadDupes = 0;
                     threadLastAt = now;
+                    // The window expired: this occurrence is a fresh line,
+                    // not a suppressed duplicate — emit it exactly once.
+                    logSink().write(msg, static_cast<std::size_t>(len));
                     return;
                 }
                 
@@ -441,6 +448,9 @@ int main() {
     g_jwt = std::make_shared<::utils::JwtUtil>(jwtSecret,
         ::utils::Config::instance().get().jwt.issuer,
         ::utils::Config::instance().get().jwt.audience);
+    // The JwtUtil copy is the only long-lived secret copy we control: scrub
+    // this stack copy now instead of leaving it in memory for process life.
+    if (!jwtSecret.empty()) OPENSSL_cleanse(jwtSecret.data(), jwtSecret.size());
     g_ai = std::make_shared<services::AiService>();
     g_agora = std::make_shared<services::AgoraService>(agoraId, agoraCert);
     g_fcm = std::make_shared<services::FcmService>(fcmProject, fcmJson);
@@ -586,6 +596,7 @@ int main() {
             }
             g_db = drogon::orm::DbClient::newPgClient(connInfo, dbConns);
             LOG_INFO << "DB client created (" << dbConns << " conns) -> " << connInfo.substr(0, connInfo.find("password")) << "***";
+            if (!connInfo.empty()) OPENSSL_cleanse(connInfo.data(), connInfo.size());
         } catch (const std::exception& e) {
             LOG_FATAL << "Failed to create DB client: " << e.what();
             return 1;
@@ -608,7 +619,15 @@ int main() {
     try {
         drogon::app().setClientMaxBodySize(17u * 1024u * 1024u);
         drogon::app().setClientMaxMemoryBodySize(1u * 1024u * 1024u);
-    } catch (...) {}
+    } catch (const std::exception& e) {
+        // Startup-fail: silently keeping Drogon's default body limits would
+        // invalidate every memory bound the Governor/queues rely on.
+        LOG_FATAL << "Failed to set client body size limits: " << e.what();
+        return 1;
+    } catch (...) {
+        LOG_FATAL << "Failed to set client body size limits: unknown error";
+        return 1;
+    }
     ::utils::Governor::instance().configureFromEnv();
     ::utils::WorkerPools::startAll();
     drogon::app().registerBeginningAdvice([]() {
@@ -685,7 +704,7 @@ int main() {
                         const auto observedHealthEpoch = redis.healthEpoch();
                         if (observedHealthEpoch != reconciledRedisHealthEpoch.load(std::memory_order_acquire)) {
                             const auto highWater = db->execSqlSync(
-                                "SELECT COALESCE(MAX(views_last_batch_seq),0)::bigint AS max_seq FROM reels");
+                                "SELECT COALESCE((SELECT views_last_batch_seq FROM reels WHERE views_last_batch_seq IS NOT NULL ORDER BY views_last_batch_seq DESC LIMIT 1),0)::bigint AS max_seq");
                             const long long minimumSequence = highWater.empty()
                                 ? 0LL : highWater[0]["max_seq"].as<long long>();
                             if (!redis.ensureReelViewSequenceAtLeast(minimumSequence)) {
@@ -709,7 +728,7 @@ int main() {
                                 throw std::runtime_error("Redis unavailable while claiming durable Reel views");
                             }
                             const auto highWater = db->execSqlSync(
-                                "SELECT COALESCE(MAX(views_last_batch_seq),0)::bigint AS max_seq FROM reels");
+                                "SELECT COALESCE((SELECT views_last_batch_seq FROM reels WHERE views_last_batch_seq IS NOT NULL ORDER BY views_last_batch_seq DESC LIMIT 1),0)::bigint AS max_seq");
                             const long long minimumSequence = highWater.empty()
                                 ? 0LL : highWater[0]["max_seq"].as<long long>();
                             if (!redis.ensureReelViewSequenceAtLeast(minimumSequence)) {

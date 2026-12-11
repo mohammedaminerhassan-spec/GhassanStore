@@ -1,5 +1,6 @@
 #include "Coalescer.h"
 #include <trantor/utils/Logger.h>
+#include <array>
 #include <chrono>
 #include <unordered_map>
 #include <mutex>
@@ -14,6 +15,7 @@ struct Flight
 {
     std::vector<Coalescer::Sink> sinks;
     std::size_t waiters{0};
+    std::chrono::steady_clock::time_point startedAt{};
     // A completed flight is kept for a short while so that a request that
     // arrives a few milliseconds after the leader finished is served from
     // the result instead of starting a second query. The window is tiny on
@@ -29,47 +31,77 @@ struct Flight
 constexpr std::size_t kMaxWaiters = 2048;
 // How long a completed flight is kept for a late arrival.
 constexpr long kCompletedGraceMs = 250;
+// H-1: an incomplete flight older than this is swept and its followers are
+// released with an error instead of parking forever behind a dead leader.
+constexpr long kStaleFlightMs = 30 * 1000;
+// H-1/M-7: sharded by key hash; distinct-flight cap is global (per-shard
+// share), so a flood of distinct keys cannot grow the table without bound.
+constexpr std::size_t kShards = 16;
+constexpr std::size_t kMaxFlightsTotal = 4096;
+constexpr std::size_t kMaxFlightsPerShard = kMaxFlightsTotal / kShards;
 
-std::mutex& mutex()
+struct Shard
 {
-    static std::mutex m;
-    return m;
+    std::mutex mtx;
+    std::unordered_map<std::string, Flight> flights;
+    std::chrono::steady_clock::time_point lastSweep{};
+};
+
+std::array<Shard, kShards>& shards()
+{
+    static std::array<Shard, kShards> s;
+    return s;
+}
+Shard& shardFor(const std::string& key)
+{
+    return shards()[std::hash<std::string>{}(key) % kShards];
 }
 
-std::unordered_map<std::string, Flight>& flights()
-{
-    static std::unordered_map<std::string, Flight> f;
-    return f;
-}
+using ExpiredSinks = std::vector<Coalescer::Sink>;
 
-std::chrono::steady_clock::time_point& lastSweepTime()
+// Evicts completed flights past the grace window and incomplete flights
+// older than kStaleFlightMs. Caller must hold the shard lock; expired
+// sinks are MOVED OUT so the caller can fire them after unlocking
+// (firing under the shard lock could deadlock on re-entrant join()).
+void sweepLocked(Shard& sh, std::chrono::steady_clock::time_point now, ExpiredSinks& expired)
 {
-    static std::chrono::steady_clock::time_point t{};
-    return t;
-}
-
-// Evicts completed flights past the grace window. Caller must hold mutex().
-// Called from join() and inFlight() so completed payloads (40-100KB each)
-// do not stay resident indefinitely after a burst ends.
-void sweepCompletedFlights(std::chrono::steady_clock::time_point now)
-{
-    auto& lastSweep = lastSweepTime();
-    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastSweep).count() < kCompletedGraceMs)
+    if (std::chrono::duration_cast<std::chrono::milliseconds>(now - sh.lastSweep).count() < kCompletedGraceMs)
         return;
-    lastSweep = now;
-    auto& table = flights();
-    for (auto it = table.begin(); it != table.end();) {
+    sh.lastSweep = now;
+    for (auto it = sh.flights.begin(); it != sh.flights.end();) {
         if (it->second.completed) {
             const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
                                  now - it->second.completedAt)
                                  .count();
             if (age > kCompletedGraceMs) {
-                it = table.erase(it);
+                it = sh.flights.erase(it);
+                continue;
+            }
+        } else {
+            const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 now - it->second.startedAt)
+                                 .count();
+            if (age > kStaleFlightMs) {
+                LOG_WARN << "Coalescer: sweeping stale incomplete flight (key_len="
+                         << it->first.size() << ", age_ms=" << age
+                         << ", waiters=" << it->second.waiters << ")";
+                for (auto& s : it->second.sinks) expired.push_back(std::move(s));
+                it = sh.flights.erase(it);
                 continue;
             }
         }
         ++it;
     }
+}
+
+void fireExpired(ExpiredSinks& expired)
+{
+    if (expired.empty()) return;
+    LOG_WARN << "Coalescer: releasing " << expired.size() << " followers of stale flights with error";
+    for (auto& sink : expired) {
+        try { sink(std::string(), false); } catch (...) {}
+    }
+    expired.clear();
 }
 }  // namespace
 
@@ -80,52 +112,60 @@ Coalescer::JoinResult Coalescer::join(const std::string& key, Sink sink)
         result.role = Role::Leader;
         return result;
     }
-    std::lock_guard<std::mutex> lk(mutex());
-    auto& table = flights();
-    const auto now = std::chrono::steady_clock::now();
+    auto& sh = shardFor(key);
+    ExpiredSinks expired;
+    {
+        std::lock_guard<std::mutex> lk(sh.mtx);
+        const auto now = std::chrono::steady_clock::now();
+        sweepLocked(sh, now, expired);
 
-    sweepCompletedFlights(now);
-
-    auto it = table.find(key);
-    if (it == table.end()) {
-        Flight f;
-        f.sinks.reserve(16);
-        f.sinks.push_back(std::move(sink));
-        table.emplace(key, std::move(f));
-        result.role = Role::Leader;
-        return result;
-    }
-
-    if (it->second.completed) {
-        const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
-                             now - it->second.completedAt)
-                             .count();
-        if (age <= kCompletedGraceMs) {
-            // The leader already finished and result is fresh.
-            result.role = Role::Ready;
-            result.payload = it->second.payload;
-            result.ok = it->second.ok;
-            return result;
+        auto it = sh.flights.find(key);
+        if (it == sh.flights.end()) {
+            if (sh.flights.size() >= kMaxFlightsPerShard) {
+                result.role = Role::Rejected;
+            } else {
+                Flight f;
+                f.startedAt = now;
+                f.sinks.reserve(16);
+                f.sinks.push_back(std::move(sink));
+                sh.flights.emplace(key, std::move(f));
+                result.role = Role::Leader;
+            }
+        } else if (it->second.completed) {
+            const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                 now - it->second.completedAt)
+                                 .count();
+            if (age <= kCompletedGraceMs) {
+                // The leader already finished and result is fresh.
+                result.role = Role::Ready;
+                result.payload = it->second.payload;
+                result.ok = it->second.ok;
+            } else {
+                // Flight expired; replace with new leader flight.
+                sh.flights.erase(it);
+                if (sh.flights.size() >= kMaxFlightsPerShard) {
+                    result.role = Role::Rejected;
+                } else {
+                    Flight f;
+                    f.startedAt = now;
+                    f.sinks.reserve(16);
+                    f.sinks.push_back(std::move(sink));
+                    sh.flights.emplace(key, std::move(f));
+                    result.role = Role::Leader;
+                }
+            }
+        } else if (it->second.waiters >= kMaxWaiters) {
+            // Too many followers already. Refuse this one rather than growing
+            // the list without bound.
+            result.role = Role::Rejected;
+        } else {
+            ++it->second.waiters;
+            it->second.sinks.push_back(std::move(sink));
+            result.role = Role::Follower;
         }
-        // Flight expired; replace with new leader flight.
-        table.erase(it);
-        Flight f;
-        f.sinks.reserve(16);
-        f.sinks.push_back(std::move(sink));
-        table.emplace(key, std::move(f));
-        result.role = Role::Leader;
-        return result;
     }
-
-    if (it->second.waiters >= kMaxWaiters) {
-        // Too many followers already. Refuse this one rather than growing
-        // the list without bound.
-        result.role = Role::Rejected;
-        return result;
-    }
-    ++it->second.waiters;
-    it->second.sinks.push_back(std::move(sink));
-    result.role = Role::Follower;
+    // Expired-flight sinks fire after unlocking (a sink may re-enter join()).
+    fireExpired(expired);
     return result;
 }
 
@@ -133,12 +173,12 @@ void Coalescer::complete(const std::string& key, const std::string& payload, boo
 {
     if (key.empty())
         return;
+    auto& sh = shardFor(key);
     std::vector<Sink> sinks;
     {
-        std::lock_guard<std::mutex> lk(mutex());
-        auto& table = flights();
-        auto it = table.find(key);
-        if (it == table.end())
+        std::lock_guard<std::mutex> lk(sh.mtx);
+        auto it = sh.flights.find(key);
+        if (it == sh.flights.end())
             return;
         // Exactly-once publish: a second complete() (e.g. FlightGuard dtor
         // racing publish()) must not overwrite the delivered payload.
@@ -154,7 +194,8 @@ void Coalescer::complete(const std::string& key, const std::string& payload, boo
     }
     // The sinks run outside the lock: a sink answers an HTTP request and
     // may call back into the cache, which must not happen while the
-    // coalescer lock is held.
+    // coalescer lock is held. Payload copies are taken after unlocking
+    // (M-7): the flight record above is what late Ready arrivals read.
     for (auto& sink : sinks) {
         try {
             sink(payload, ok);
@@ -168,22 +209,30 @@ void Coalescer::complete(const std::string& key, const std::string& payload, boo
 
 std::size_t Coalescer::inFlight()
 {
-    std::lock_guard<std::mutex> lk(mutex());
-    sweepCompletedFlights(std::chrono::steady_clock::now());
     std::size_t n = 0;
-    for (const auto& kv : flights()) {
-        if (!kv.second.completed)
-            ++n;
+    for (auto& sh : shards()) {
+        ExpiredSinks expired;
+        {
+            std::lock_guard<std::mutex> lk(sh.mtx);
+            sweepLocked(sh, std::chrono::steady_clock::now(), expired);
+            for (const auto& kv : sh.flights) {
+                if (!kv.second.completed)
+                    ++n;
+            }
+        }
+        fireExpired(expired);
     }
     return n;
 }
 
 std::size_t Coalescer::waiters()
 {
-    std::lock_guard<std::mutex> lk(mutex());
     std::size_t n = 0;
-    for (const auto& kv : flights())
-        n += kv.second.waiters;
+    for (auto& sh : shards()) {
+        std::lock_guard<std::mutex> lk(sh.mtx);
+        for (const auto& kv : sh.flights)
+            n += kv.second.waiters;
+    }
     return n;
 }
 }  // namespace utils

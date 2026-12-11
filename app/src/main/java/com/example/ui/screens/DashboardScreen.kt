@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -124,38 +125,21 @@ fun DashboardScreen(
     }
     val dashboardState by dashboardViewModel.state.collectAsStateWithLifecycle()
     val dashboardOverview = dashboardState.overview
-    val allProductsState by productViewModel.allProducts.collectAsStateWithLifecycle()
-    val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
+    // No top-reels field exists in DashboardOverview or
+    // DashboardAnalyticsDto (verified: only topProducts) — BLOCKED on a
+    // backend overview field. Until then the reels cache collect lives
+    // inside TopReelsSection only (composed when that lazy item shows),
+    // not at this root. Product/live flows likewise aren't collected here:
+    // counts come from overview/user server totals.
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
-    val liveViews by liveAnalyticsViewModel.liveViews.collectAsStateWithLifecycle()
-    val liveLikes by liveAnalyticsViewModel.liveLikes.collectAsStateWithLifecycle()
-    val isConnected by liveAnalyticsViewModel.isConnected.collectAsStateWithLifecycle()
-    // These ViewModels intentionally keep only a bounded recent cache.
-    // Dashboard counters must use account/server totals rather than infer the
-    // merchant's lifetime count from a capped UI snapshot.
     val merchantProductsCount = dashboardOverview?.totals?.products
         ?: currentUser?.productsCount
         ?: 0
-    val allProducts = remember(allProductsState, currentUser) {
-        allProductsState.filter { it.merchantId == currentUser?.id }
-    }
-    val allReels = remember(allReelsState, currentUser) {
-        allReelsState.filter { it.merchantId == currentUser?.id }
-    }
-    // Fall back to THIS merchant's bounded cache, not every merchant's reels.
-    val merchantReelsCount = currentUser?.reelsCount ?: allReels.size
-    val totalViews = remember(allReels) { allReels.sumOf { it.viewsCount } }
-    val totalLikes = remember(allReels) { allReels.sumOf { it.likesCount } }
-    val totalProductsLikes = remember(allProducts) { allProducts.sumOf { it.likes } }
-    val combinedLikes = totalLikes + totalProductsLikes
-    var selectedPeriod by remember { mutableStateOf(TimePeriod.WEEKLY) }
+    val merchantReelsCount = currentUser?.reelsCount ?: 0
+    var selectedPeriod by rememberSaveable { mutableStateOf(TimePeriod.WEEKLY) }
     val chartData = remember(dashboardOverview) {
         buildChartData(dashboardOverview?.series ?: emptyList())
     }
-    // Only claim "period" numbers when the overview actually has them; the
-    // lifetime totals are labelled separately in the UI.
-    val periodViews = dashboardOverview?.totals?.views
-    val periodFavorites = dashboardOverview?.totals?.favorites
     Column(
         modifier = modifier.fillMaxSize().background(LocalAppColors.current.background)
     ) {
@@ -166,15 +150,33 @@ fun DashboardScreen(
         )
         if (dashboardState.isLoading && dashboardOverview == null) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-        }
-        // The failed fetch used to leave the dashboard permanently empty: the
-        // error was never rendered and there was no retry.
-        if (dashboardState.error != null && dashboardOverview == null) {
+            Column(
+                modifier = Modifier.fillMaxSize().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                repeat(4) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(110.dp)
+                            .clip(RoundedCornerShape(AppRadius.md))
+                            .background(LocalAppColors.current.surfaceVariant.copy(alpha = 0.6f))
+                    )
+                }
+            }
+        } else if (dashboardState.error != null && dashboardOverview == null) {
+            // The failed fetch used to leave the dashboard permanently empty: the
+            // error was never rendered and there was no retry. Now error is a
+            // branch of its own — content (chart/KPIs) is not stacked under it.
             ErrorState(
                 message = dashboardState.error ?: "",
-                onRetry = { dashboardViewModel.refresh() }
+                onRetry = { dashboardViewModel.refresh() },
+                modifier = Modifier.fillMaxSize()
             )
-        }
+        } else {
+        androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+            isRefreshing = dashboardState.isLoading,
+            onRefresh = { dashboardViewModel.refresh() },
+            modifier = Modifier.fillMaxSize()
+        ) {
         LazyColumn(
             state = scrollState,
             contentPadding = PaddingValues(bottom = 100.dp),
@@ -189,7 +191,7 @@ fun DashboardScreen(
                 )
             }
             item {
-                LiveStatusLine(isConnected = isConnected, liveViews = liveViews, liveLikes = liveLikes)
+                LiveStatusLine(liveAnalyticsViewModel)
             }
             // Every section is its own lazy item now. They used to be nested
             // inside ONE item, so the chart and both carousels were composed
@@ -201,7 +203,10 @@ fun DashboardScreen(
                 })
             }
             item {
-                SingleChartWithRatio(data = chartData)
+                SingleChartWithRatio(
+                    data = chartData,
+                    onNavigateToContentManagement = onNavigateToContentManagement
+                )
             }
             item {
                 KpiRow(overview = dashboardOverview)
@@ -211,14 +216,15 @@ fun DashboardScreen(
                     item { TopProductsSection(ov.topProducts, onOpenProduct) }
                 }
             }
-            if (allReels.isNotEmpty()) {
-                item {
-                    TopPerformingReelsSection(
-                        allReels.sortedByDescending { it.viewsCount + it.likesCount * 2 }.take(5),
-                        onOpenReel
-                    )
-                }
+            item {
+                TopReelsSection(
+                    reelViewModel = reelViewModel,
+                    merchantId = currentUser?.id,
+                    onOpenReel = onOpenReel
+                )
             }
+        }
+        }
         }
     }
 }
@@ -251,6 +257,12 @@ data class DashboardChartData(
         }
         return step * magnitude
     }
+}
+
+private fun bucketizeForChart(values: List<Double>, maxPoints: Int): List<Double> {
+    if (values.size <= maxPoints) return values
+    val bucketSize = (values.size + maxPoints - 1) / maxPoints
+    return values.chunked(bucketSize) { chunk -> chunk.average() }
 }
 
 private fun buildChartData(series: List<DashboardPoint>): DashboardChartData {
@@ -337,7 +349,11 @@ private fun MiniStatCard(
     }
 }
 @Composable
-private fun LiveStatusLine(isConnected: Boolean, liveViews: Int, liveLikes: Int) {
+private fun LiveStatusLine(liveAnalyticsViewModel: LiveAnalyticsViewModel = hiltViewModel()) {
+    // Scoped collect: live ticks recompose only this line, not the dashboard.
+    val liveViews by liveAnalyticsViewModel.liveViews.collectAsStateWithLifecycle()
+    val liveLikes by liveAnalyticsViewModel.liveLikes.collectAsStateWithLifecycle()
+    val isConnected by liveAnalyticsViewModel.isConnected.collectAsStateWithLifecycle()
     Row(
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -392,7 +408,8 @@ private fun TimePeriodSelector(selectedPeriod: TimePeriod, onPeriodChange: (Time
             val isSelected = period == selectedPeriod
             Surface(
                 onClick = { onPeriodChange(period) },
-                modifier = Modifier.weight(1f).height(48.dp),
+                modifier = Modifier.weight(1f).height(48.dp)
+                    .semantics { selected = isSelected },
                 shape = RoundedCornerShape(AppRadius.sm),
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
             ) {
@@ -410,10 +427,25 @@ private fun TimePeriodSelector(selectedPeriod: TimePeriod, onPeriodChange: (Time
 }
 @Composable
 private fun SingleChartWithRatio(
-    data: DashboardChartData
+    data: DashboardChartData,
+    onNavigateToContentManagement: () -> Unit = {}
 ) {
     var metric by remember { mutableStateOf(ChartMetric.VIEWS) }
     val values = data.valuesFor(metric)
+    // Bucket long series (e.g. YEARLY=365) to ≤60 drawn points: drawing two
+    // circles per point per animation frame janked low-end devices.
+    val displayValues = remember(values) { bucketizeForChart(values, 60) }
+    val displayLabels = remember(data.labels, displayValues.size) {
+        if (data.labels.size == displayValues.size) {
+            data.labels
+        } else {
+            List(displayValues.size) { i ->
+                val srcIdx = if (displayValues.isEmpty()) 0
+                else (i * data.labels.size / displayValues.size).coerceAtMost(data.labels.lastIndex.coerceAtLeast(0))
+                data.labels.getOrNull(srcIdx).orEmpty()
+            }
+        }
+    }
     val axisMax = data.axisMax(metric)
     val total = remember(values) { values.sum() }
     val animProgress = remember { Animatable(0f) }
@@ -424,7 +456,7 @@ private fun SingleChartWithRatio(
     // The selected point is the "scrubber": the user can drag across the
     // chart to read the exact value of a bucket. It is the interaction that
     // makes the chart an analysis tool rather than a decoration.
-    var selectedIndex by remember(data, metric) { mutableStateOf(-1) }
+    var selectedIndex by remember(data, metric, displayValues.size) { mutableStateOf(-1) }
     val textMeasurer = rememberTextMeasurer()
     val axisColor = LocalAppColors.current.onSurfaceMuted
     val gridColor = LocalAppColors.current.border
@@ -447,8 +479,8 @@ private fun SingleChartWithRatio(
             )
         }
     }
-    val xLabelLayouts = remember(data.labels, axisColor, density) {
-        data.labels.map { label ->
+    val xLabelLayouts = remember(displayLabels, axisColor, density) {
+        displayLabels.map { label ->
             textMeasurer.measure(text = label, style = TextStyle(fontSize = 10.sp, color = axisColor))
         }
     }
@@ -487,15 +519,15 @@ private fun SingleChartWithRatio(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(200.dp)
+                    .heightIn(min = 200.dp)
                     .clip(RoundedCornerShape(AppRadius.md))
                     .background(LocalAppColors.current.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(horizontal = 24.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
                 ) {
                     Icon(
                         Icons.Rounded.BarChart,
@@ -515,12 +547,17 @@ private fun SingleChartWithRatio(
                         color = LocalAppColors.current.onSurfaceMuted,
                         textAlign = TextAlign.Center
                     )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = onNavigateToContentManagement,
+                        modifier = Modifier.height(48.dp)
+                    ) { Text("الذهاب إلى إدارة المحتوى") }
                 }
             }
         } else {
-            val readout = if (selectedIndex in values.indices) {
-                "${data.labels.getOrNull(selectedIndex).orEmpty()}  ·  " +
-                    "${formatAxisValue(values[selectedIndex], metric)} ${metric.unitAr}"
+            val readout = if (selectedIndex in displayValues.indices) {
+                "${displayLabels.getOrNull(selectedIndex).orEmpty()}  ·  " +
+                    "${formatAxisValue(displayValues[selectedIndex], metric)} ${metric.unitAr}"
             } else {
                 "${values.size} نقطة · ${formatAxisValue(total, metric)} ${metric.unitAr}"
             }
@@ -542,15 +579,47 @@ private fun SingleChartWithRatio(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(180.dp)
-                        .pointerInput(values.size, metric, isRtl) {
-                            detectTapGestures { offset ->
-                                val count = values.size
-                                if (count == 0) return@detectTapGestures
-                                val step = size.width / (count - 1).coerceAtLeast(1)
-                                val tapX = if (isRtl) size.width - offset.x else offset.x
-                                val idx = (tapX / step).roundToInt().coerceIn(0, count - 1)
-                                selectedIndex = idx
+                        .pointerInput(displayValues.size, metric, isRtl) {
+                            // Same geometry as the draw block: 42dp y-axis
+                            // reserve + RTL mirroring. The old mapping used
+                            // the full canvas width, so taps drifted from the
+                            // drawn points toward the far edge.
+                            fun indexForX(x: Float): Int {
+                                val count = displayValues.size
+                                if (count == 0) return -1
+                                val labelWidthPx = 42.dp.toPx()
+                                val plotWidth = (size.width - labelWidthPx).coerceAtLeast(1f)
+                                val step = plotWidth / (count - 1).coerceAtLeast(1)
+                                val plotX = if (isRtl) labelWidthPx + plotWidth - x else x
+                                return (plotX / step).roundToInt().coerceIn(0, count - 1)
                             }
+                            detectTapGestures { offset ->
+                                val idx = indexForX(offset.x)
+                                if (idx >= 0) selectedIndex = idx
+                            }
+                        }
+                        .pointerInput(displayValues.size, metric, isRtl) {
+                            fun indexForX(x: Float): Int {
+                                val count = displayValues.size
+                                if (count == 0) return -1
+                                val labelWidthPx = 42.dp.toPx()
+                                val plotWidth = (size.width - labelWidthPx).coerceAtLeast(1f)
+                                val step = plotWidth / (count - 1).coerceAtLeast(1)
+                                val plotX = if (isRtl) labelWidthPx + plotWidth - x else x
+                                return (plotX / step).roundToInt().coerceIn(0, count - 1)
+                            }
+                            androidx.compose.foundation.gestures.detectDragGestures(
+                                onDragStart = { change ->
+                                    val idx = indexForX(change.position.x)
+                                    if (idx >= 0) selectedIndex = idx
+                                    change.consume()
+                                },
+                                onDrag = { change, _ ->
+                                    val idx = indexForX(change.position.x)
+                                    if (idx >= 0) selectedIndex = idx
+                                    change.consume()
+                                }
+                            )
                         }
                         .semantics {
                             contentDescription =
@@ -567,7 +636,7 @@ private fun SingleChartWithRatio(
                     // Reserve bottom room for x labels so they render INSIDE
                     // the canvas instead of clipping at its edge.
                     val plotHeight = (h - 20.dp.toPx()).coerceAtLeast(1f)
-                    val stepX = if (values.size > 1) plotWidth / (values.size - 1) else 0f
+                    val stepX = if (displayValues.size > 1) plotWidth / (displayValues.size - 1) else 0f
 
                     // Horizontal grid lines + a labelled y-axis.
                     val gridSteps = 4
@@ -590,9 +659,9 @@ private fun SingleChartWithRatio(
                     }
 
                     // X labels, drawn INSIDE the canvas bounds.
-                    val labelEvery = (values.size / 4).coerceAtLeast(1)
-                    data.labels.forEachIndexed { i, _ ->
-                        if (i % labelEvery == 0 || i == data.labels.lastIndex) {
+                    val labelEvery = (displayValues.size / 4).coerceAtLeast(1)
+                    displayLabels.forEachIndexed { i, _ ->
+                        if (i % labelEvery == 0 || i == displayLabels.lastIndex) {
                             val layout = xLabelLayouts.getOrNull(i) ?: return@forEachIndexed
                             val centerX = baseX(i * stepX)
                             val x = (centerX - layout.size.width / 2f)
@@ -604,8 +673,8 @@ private fun SingleChartWithRatio(
                         }
                     }
 
-                    if (values.isEmpty() || stepX <= 0f) return@Canvas
-                    val points = values.mapIndexed { i, v ->
+                    if (displayValues.isEmpty() || stepX <= 0f) return@Canvas
+                    val points = displayValues.mapIndexed { i, v ->
                         val ratio = if (axisMax > 0) (v / axisMax).coerceIn(0.0, 1.0) else 0.0
                         Offset(
                             x = baseX(i * stepX),
@@ -682,7 +751,8 @@ private fun MetricSwitcher(selected: ChartMetric, onSelect: (ChartMetric) -> Uni
             val isSelected = metric == selected
             Surface(
                 onClick = { onSelect(metric) },
-                modifier = Modifier.weight(1f).height(48.dp),
+                modifier = Modifier.weight(1f).height(48.dp)
+                    .semantics { selected = isSelected },
                 shape = RoundedCornerShape(AppRadius.sm),
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
             ) {
@@ -771,6 +841,24 @@ private fun formatAnalyticsCount(value: Long): String = when {
     value >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", value / 1_000_000.0)
     value >= 1_000 -> String.format(java.util.Locale.US, "%.1fk", value / 1_000.0)
     else -> value.toString()
+}
+@Composable
+private fun TopReelsSection(
+    reelViewModel: ReelViewModel,
+    merchantId: String?,
+    onOpenReel: (String) -> Unit
+) {
+    // Scoped collect: only this section subscribes to the reels cache.
+    val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
+    val topReels = remember(allReelsState, merchantId) {
+        allReelsState
+            .filter { it.merchantId == merchantId }
+            .sortedByDescending { it.viewsCount + it.likesCount * 2 }
+            .take(5)
+    }
+    if (topReels.isNotEmpty()) {
+        TopPerformingReelsSection(topReels, onOpenReel)
+    }
 }
 @Composable
 private fun TopPerformingReelsSection(reels: List<ReelEntity>, onReelClick: (String) -> Unit = {}) {

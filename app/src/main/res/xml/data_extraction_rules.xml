@@ -1,10 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!-- ghassanstore_ui_prefs.xml (search history, product drafts) is
+         EXCLUDED from both cloud backup and device transfer: it is
+         per-device working state, and restoring another device's drafts /
+         history is wrong. The <include> is kept (include-only semantics)
+         and the <exclude> carves the file back out — replacing the include
+         with a bare exclude would flip these sections to the platform
+         default (back up EVERYTHING else, incl. databases), which must
+         never happen. Tradeoff: theme/language prefs in the same file no
+         longer transfer to a new device; the user re-picks them once. -->
     <cloud-backup disableIfNoEncryptionCapabilities="true">
-
         <include domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
+        <exclude domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
     </cloud-backup>
     <device-transfer>
         <include domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
+        <exclude domain="sharedpref" path="ghassanstore_ui_prefs.xml" />
     </device-transfer>
 </data-extraction-rules>

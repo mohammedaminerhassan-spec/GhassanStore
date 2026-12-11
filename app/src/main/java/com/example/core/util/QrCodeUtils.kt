@@ -4,24 +4,16 @@ import android.graphics.Color
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 object QrCodeUtils {
-    fun parseUserQrValue(raw: String): String? {
-        val trimmed = raw.trim()
-        val patterns = listOf(
-            "ghassanstore://user/",
-            "ghassanstore://u/",
-            "https://ghassanstore.ma/user/",
-            "https://api.ghassanstore.ma/user/"
-        )
-        for (prefix in patterns) {
-            if (trimmed.startsWith(prefix)) {
-                val id = trimmed.removePrefix(prefix).trimEnd('/').trim()
-                if (id.isNotBlank() && id.length in 3..128) return id
-            }
-        }
-        return null
-    }
-    fun generateQrBitmap(content: String, size: Int = 512): Bitmap? {
+    // F-59: encoding + a size×size bitmap allocation/loop is CPU work —
+    // suspends on IO instead of running on the caller's (usually main)
+    // thread. Caller (ProductDetailsScreen, shard I) must wrap in
+    // remember/produceState: `val bmp by produceState(qrValue) { value = generateQrBitmap(qrValue, 600) }`.
+    suspend fun generateQrBitmap(content: String, size: Int = 512): Bitmap? =
+        withContext(Dispatchers.IO) { generateQrBitmapBlocking(content, size) }
+    private fun generateQrBitmapBlocking(content: String, size: Int = 512): Bitmap? {
         return try {
             val hints = mapOf(
                 EncodeHintType.CHARACTER_SET to "UTF-8",

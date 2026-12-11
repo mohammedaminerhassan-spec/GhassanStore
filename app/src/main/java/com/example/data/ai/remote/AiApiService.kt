@@ -7,59 +7,20 @@ interface AiApiService {
     suspend fun moderateContentJson(
         @Body request: com.example.data.ai.dto.ModerationCheckRequest
     ): Response<com.example.data.ai.dto.ContentModerationResponseDto>
-    @POST("api/v1/ai/products/analyze")
-    suspend fun analyzeProduct(
-        @Body request: ProductAnalysisRequestDto
-    ): Response<ProductAnalysisResponseDto>
-    @GET("api/v1/ai/product/{id}/score")
-    suspend fun getProductScore(
-        @Path("id") productId: String
-    ): Response<ProductScoreDto>
-    @POST("api/v1/ai/feed/ranked")
-    suspend fun getRankedFeed(
-        @Body request: RankedFeedRequestDto
-    ): Response<RankedFeedResponseDto>
-    @POST("api/v1/ai/feed/signal")
-    suspend fun sendRankingSignal(
-        @Body request: RankingSignalRequestDto
-    ): Response<Unit>
-    @POST("api/v1/ai/search")
-    suspend fun search(
-        @Body request: SearchRequestDto
-    ): Response<SearchResponseDto>
-    @GET("api/v1/ai/search/autocomplete")
-    suspend fun autocomplete(
-        @Query("q") query: String,
-        @Query("limit") limit: Int = 5
-    ): Response<List<SuggestionDto>>
-    @GET("api/v1/ai/search/trending")
-    suspend fun getTrending(
-        @Query("limit") limit: Int = 10
-    ): Response<List<String>>
-    @POST("api/v1/ai/recommendations")
-    suspend fun getRecommendations(
-        @Body request: RecommendationRequestDto
-    ): Response<RecommendationResponseDto>
-    @POST("api/v1/ai/vision/analyze")
-    suspend fun analyzeImage(
-        @Body request: VisionAnalysisRequestDto
-    ): Response<VisionAnalysisResponseDto>
-    @GET("api/v1/ai/analytics/report")
-    suspend fun getAnalyticsReport(
-        @Query("type") reportType: String = "WEEKLY"
-    ): Response<AnalyticsResponseDto>
+    // D-2: dead AI-chain endpoints deleted (analyzeProduct, getProductScore,
+    // getRankedFeed, sendRankingSignal, search, autocomplete, getTrending,
+    // getRecommendations, analyzeImage, getAnalyticsReport). Their only
+    // callers were the deleted data/ai/repository impls (grep-proof);
+    // domain interfaces/usecases for them are F's deletion set.
     @GET("api/v1/analytics/overview")
     suspend fun getDashboardOverview(
         @Query("period") period: String = "week"
     ): Response<DashboardOverviewDto>
-    @POST("api/v1/ai/analytics/track")
-    suspend fun trackEvent(
-        @Body event: TrackEventRequestDto
-    ): Response<Unit>
-    @GET("api/v1/notifications")
-    suspend fun getNotifications(
-        @Query("merchantId") merchantId: String? = null
-    ): Response<NotificationsListResponseDto>
+    // D-2: trackEvent deleted (only caller was the deleted
+    // MarketplaceAnalyticsRepositoryImpl). Duplicate
+    // getNotifications(merchantId) deleted — its only caller was the
+    // deleted NotificationIntelligenceRepositoryImpl; the live
+    // NotificationRepositoryImpl (RepositoryImpls) uses getNotificationsList.
     @GET("api/v1/notifications")
     suspend fun getNotificationsList(): Response<NotificationsListResponseDto>
     @POST("api/v1/notifications/{id}/read")

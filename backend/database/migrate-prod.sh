@@ -67,10 +67,58 @@ fi
 command -v psql >/dev/null 2>&1 || { echo "[migrate] FATAL: psql not found on PATH." >&2; exit 1; }
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-# Total apply() steps below: schema.sql + 02..54 (53 files) + 55..61 = 61.
+# Backups default OUTSIDE the repo tree (E-17): a dump in the working tree
+# is one `git add` away from committing full production PII. Override with
+# BACKUP_DIR=/some/where/else.
+BACKUP_DIR="${BACKUP_DIR:-/var/backups/ghassanstore}"
+mkdir -p "$BACKUP_DIR" || { echo "[migrate] FATAL: cannot create BACKUP_DIR $BACKUP_DIR" >&2; exit 1; }
+# Total apply() steps below: schema.sql + 02..61 (60 files) + 62..64 = 64.
 # Keep in sync when registering a migration (F-27: labels are generated from
 # STEP/TOTAL_FILES in apply(), never hardcoded per-file denominators).
-TOTAL_FILES=61
+TOTAL_FILES=64
+# E-05: single-runner lock. Two concurrent runners both pass is_applied and
+# interleave DDL. Prefer flock(1) on a lockfile in BACKUP_DIR; where flock is
+# unavailable (minimal images), fall back to a DB lock row taken over only
+# after 2h (a crashed runner must not wedge deploys forever; clear the row
+# manually in migration_run_lock if a takeover is ever needed sooner).
+MIGRATE_LOCK_HELD_DB=0
+release_migrate_lock() {
+  if [ "$MIGRATE_LOCK_HELD_DB" = "1" ]; then
+    PGOPTIONS="${PGOPTIONS:-} -c lock_timeout=5000" psql -X "$DATABASE_URL" -q -c \
+      "DELETE FROM migration_run_lock WHERE id=1 AND holder='migrate-prod-$$-$STAMP'" >/dev/null 2>&1 || true
+  fi
+}
+trap release_migrate_lock EXIT INT TERM
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$BACKUP_DIR/.migrate.lock"
+  if ! flock -n 9; then
+    echo "[migrate] FATAL: another migrate-prod.sh run holds $BACKUP_DIR/.migrate.lock - refusing to run concurrently." >&2
+    exit 1
+  fi
+  echo "[migrate] migration lock acquired (flock)"
+else
+  echo "[migrate] flock not found - falling back to DB lock row in migration_run_lock"
+  psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
+    "CREATE TABLE IF NOT EXISTS migration_run_lock (id integer PRIMARY KEY, locked_at timestamptz NOT NULL DEFAULT NOW(), holder text NOT NULL DEFAULT '')" \
+    || { echo "[migrate] FATAL: cannot create migration_run_lock (is DATABASE_URL reachable?)." >&2; exit 1; }
+  _lock_got=$(PGOPTIONS="${PGOPTIONS:-} -c lock_timeout=5000" psql -X "$DATABASE_URL" -tAX -c \
+    "INSERT INTO migration_run_lock(id,locked_at,holder) VALUES(1,NOW(),'migrate-prod-$$-$STAMP')
+     ON CONFLICT(id) DO UPDATE SET locked_at=NOW(),holder=EXCLUDED.holder
+       WHERE migration_run_lock.locked_at < NOW() - INTERVAL '2 hours'
+     RETURNING id" 2>/dev/null || true)
+  if [ "$_lock_got" != "1" ]; then
+    echo "[migrate] FATAL: another migration appears to be running (migration_run_lock held <2h). Refusing concurrent run." >&2
+    exit 1
+  fi
+  MIGRATE_LOCK_HELD_DB=1
+  echo "[migrate] migration lock acquired (DB lock row)"
+fi
+# E-05: bound DDL lock waits. A migration DDL queued for ACCESS EXCLUSIVE
+# otherwise blocks behind long app transactions AND (lock-queue fairness)
+# blocks new reads behind itself. 5s fail-fast + rerun (every file is
+# idempotent) beats an indefinite stall. The apply() step below also sets
+# this explicitly; exporting here covers the short ledger psql calls too.
+export PGOPTIONS="${PGOPTIONS:-} -c lock_timeout=5000"
 # Filename-based ledger: every file is applied once, no matter how many times
 # the runner is invoked. Before this, each run re-executed the whole chain
 # (schema.sql to 46), rebuilding indexes that later migrations drop and
@@ -93,7 +141,16 @@ at_end_of_chain=$(psql -X "$DATABASE_URL" -tAX -c \
                AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
                             WHERE c.relname = 'idx_messages_unread' AND i.indisvalid)
                AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                            WHERE c.relname = 'idx_products_merchant' AND i.indisvalid)
+                            WHERE c.relname = 'idx_products_merchant_owner_cursor' AND i.indisvalid)
+               AND NOT EXISTS (SELECT 1 FROM pg_class c
+                                WHERE c.relname = 'idx_products_merchant')
+               AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+                            WHERE c.relname = 'idx_notifications_user_created_id' AND i.indisvalid)
+               AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chk_payments_amount')
+               AND EXISTS (SELECT 1 FROM information_schema.columns
+                            WHERE table_schema='public' AND table_name='comments'
+                              AND column_name='moderation_status')
+               AND NOT EXISTS (SELECT 1 FROM pg_class WHERE relname IN ('idx_products_location','idx_products_price'))
                AND EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
                             WHERE c.relname = 'idx_products_category_feed_cursor' AND i.indisvalid)
                AND EXISTS (SELECT 1 FROM information_schema.columns
@@ -124,7 +181,7 @@ fi
 # schema_migrations, written by SQL files, is legacy input ONLY: before the
 # ledger_usable check, backfill migration_ledger from it for every version
 # actually recorded there. Versions never recorded by their files (historical
-# gaps: 02,03,04,05,07,10,13,16,21,38,54) simply re-run â€” every migration is
+# gaps: 02,03,04,05,07,10,13,16,21,38) simply re-run — every migration is
 # idempotent. SQL files keep writing schema_migrations (harmless); nothing in
 # this runner reads it after this backfill.
 psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
@@ -151,12 +208,21 @@ if [ "$(psql -X "$DATABASE_URL" -tAX -c "SELECT to_regclass('public.schema_migra
        ('45_durable_reel_view_batches.sql',45),('46_product_images_and_seq_hardening.sql',46),('47_index_and_integrity_safety.sql',47),
        ('48_fts_and_unread_index.sql',48),('49_professional_mode.sql',49),('50_final_index_cleanup.sql',50),
        ('51_product_moderation_claim_lease.sql',51),('52_rating_default_zero.sql',52),('53_audit_hardening.sql',53),
+       ('54_perf_indexes_cleanup.sql',54),
        ('55_platform_drop_duplicate_indexes.sql',55),('56_platform_drop_dead_columns.sql',56),
        ('57_platform_drop_likes_indexes.sql',57),('58_catalog_sync_denormalized_merchant_fields.sql',58),
-       ('59_chat_drop_conversation_presence_columns.sql',59),('60_identity_add_store_info_fields.sql',60)
+       ('59_chat_drop_conversation_presence_columns.sql',59),('60_identity_add_store_info_fields.sql',60),
+       ('61_platform_corrective_cleanup.sql',61),('62_db_integrity_corrective.sql',62),
+       ('63_perf_counters_corrective.sql',63),('64_comments_moderation_and_seq_index.sql',64)
      ) AS m(filename, version)
      JOIN schema_migrations s ON s.version = m.version
      ON CONFLICT (filename) DO NOTHING"
+  # E-03 protection, reverse direction: 43's once-only backfill guard reads
+  # ONLY the legacy integer ledger. Mirror every filename-ledger version
+  # back into schema_migrations so a manual `psql -f 43_...` rerun can never
+  # take the unguarded branch and overwrite moderation_publish_intent.
+  psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -c \
+    "INSERT INTO schema_migrations(version) SELECT CAST(substring(filename FROM '^([0-9]+)') AS integer) FROM migration_ledger WHERE substring(filename FROM '^([0-9]+)') IS NOT NULL ON CONFLICT (version) DO NOTHING"
   echo "[migrate] migration_ledger backfilled from legacy schema_migrations (authoritative ledger = migration_ledger)"
 fi
 ledger_usable=0
@@ -174,7 +240,7 @@ fi
 # never dumps the whole database first (F-05).
 if [ "$DO_BACKUP" = "1" ]; then
   command -v pg_dump >/dev/null 2>&1 || { echo "[migrate] FATAL: pg_dump not found (needed for pre-migration backup)." >&2; exit 1; }
-  BACKUP_FILE="$SCRIPT_DIR/backup-pre-migrate-$STAMP.sql"
+  BACKUP_FILE="$BACKUP_DIR/backup-pre-migrate-$STAMP.sql"
   echo "[migrate] 0/$TOTAL_FILES backup → $BACKUP_FILE"
   # A large dump must not be cancelled by the server's 30s statement timeout.
   PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=0" pg_dump "$DATABASE_URL" -F p -f "$BACKUP_FILE"
@@ -217,7 +283,11 @@ apply() {
     return
   fi
   echo "[migrate] $label $file"
-  PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=0 -c idle_in_transaction_session_timeout=0" \
+  # lock_timeout=5000 (E-05): if a DDL statement times out waiting for a
+  # lock, this psql exits non-zero and the runner stops BEFORE recording
+  # the file. Rerun the runner once the blocking transaction clears --
+  # every migration file is idempotent, so rerun is the recovery path.
+  PGOPTIONS="${PGOPTIONS:-} -c statement_timeout=0 -c idle_in_transaction_session_timeout=0 -c lock_timeout=5000" \
     psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$SCRIPT_DIR/$file"
   if [ -n "$verify_sql" ]; then
     got=$(psql -X "$DATABASE_URL" -tAX -c "$verify_sql")
@@ -293,7 +363,10 @@ apply "58" "58_catalog_sync_denormalized_merchant_fields.sql" "SELECT count(*) F
 apply "59" "59_chat_drop_conversation_presence_columns.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='conversations' AND column_name IN ('is_online','other_user_name','other_user_avatar')" "0"
 apply "60" "60_identity_add_store_info_fields.sql" "SELECT count(*) FROM information_schema.columns WHERE table_name='merchants' AND column_name IN ('store_response_time','store_payment_info')" "2"
 apply "61" "61_platform_corrective_cleanup.sql" "$(idx_valid idx_products_location)" "0"
-echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 61, including professional-mode account separation, final index cleanup, the product moderation claim lease, the rating default fix, the audit hardening migration, the perf index cleanup, duplicate-index drops (55), dead-column drops (56), likes-index drops (57), denormalized-sync triggers (58), conversation presence-column drops (59), merchant store-info fields (60) and corrective cleanup (61)."
+apply "62" "62_db_integrity_corrective.sql" "SELECT count(*) FROM schema_migrations WHERE version=62" "1"
+apply "63" "63_perf_counters_corrective.sql" "SELECT count(*) FROM schema_migrations WHERE version=63" "1"
+apply "64" "64_comments_moderation_and_seq_index.sql" "SELECT CASE WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='comments' AND column_name='moderation_status') OR EXISTS (SELECT 1 FROM schema_migrations WHERE version=64) THEN 1 ELSE 0 END" "1"
+echo "[migrate] ALL DONE ($STAMP). Verified schema migrations through 64, including professional-mode account separation, final index cleanup, the product moderation claim lease, the rating default fix, the audit hardening migration, the perf index cleanup, duplicate-index drops (55), dead-column drops (56), likes-index drops (57), denormalized-sync triggers (58), conversation presence-column drops (59), merchant store-info fields (60), corrective cleanup (61), DB integrity corrective (62), perf/counters corrective (63) and comments moderation/seq index (64)."
 
 
-echo "[migrate] If anything misbehaves: restore from backup-pre-migrate-$STAMP.sql"
+echo "[migrate] If anything misbehaves: restore from $BACKUP_DIR/backup-pre-migrate-$STAMP.sql"

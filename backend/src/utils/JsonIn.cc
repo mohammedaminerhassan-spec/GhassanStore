@@ -1,5 +1,6 @@
 #include "JsonIn.h"
 #include <algorithm>
+#include <charconv>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -80,9 +81,8 @@ void appendElementJson(std::string &out, const simdjson::dom::element &el)
         }
         case ET::STRING: {
             const std::string_view sv = stringOf(el);
-            out.push_back('"');
+            // appendEscaped already surrounds the value with quotes.
             detail::appendEscaped(out, sv.data(), sv.size());
-            out.push_back('"');
             return;
         }
         case ET::INT64:
@@ -218,6 +218,27 @@ std::shared_ptr<JsonIn> JsonIn::parseBody(const drogon::HttpRequestPtr &req)
         return nullptr;
     const auto &body = req->body();
     if (body.empty())
+        return nullptr;
+    // H-2 size gate: handlers parse on whatever thread calls this, so an
+    // unbounded body (17MB nginx/Drogon cap) must not reach simdjson.
+    // Default 1MB; JSON_BODY_MAX_BYTES (strict whole-string parse, clamped
+    // [64KB, 17MB]) raises it for the rare legitimate large payload.
+    // Handler-entry pattern for controller owners: (1) Governor ticket,
+    // (2) utils::requestBodyTooLarge(req) Content-Length pre-check,
+    // (3) bearerUid, (4) parseBody — see ApiUtil.h.
+    static const std::size_t kMaxBodyBytes = [] {
+        const char* e = std::getenv("JSON_BODY_MAX_BYTES");
+        if (!e) return std::size_t{1024 * 1024};
+        const std::string s(e);
+        long long v = 0;
+        const auto res = std::from_chars(s.data(), s.data() + s.size(), v);
+        if (res.ec != std::errc() || res.ptr != s.data() + s.size() || v <= 0)
+            return std::size_t{1024 * 1024};
+        if (v < 64 * 1024) v = 64 * 1024;
+        if (v > 17 * 1024 * 1024) v = 17 * 1024 * 1024;
+        return static_cast<std::size_t>(v);
+    }();
+    if (body.size() > kMaxBodyBytes)
         return nullptr;
     return parse(std::string_view(body.data(), body.size()));
 }
@@ -487,20 +508,7 @@ std::string JsonIn::asStringSafe() const
     try { return asString(); } catch (const JsonInTypeError&) { return {}; }
 }
 
-long long JsonIn::asInt64Safe() const
-{
-    try { return asInt64(); } catch (const JsonInTypeError&) { return 0; }
-}
 
-double JsonIn::asDoubleSafe() const
-{
-    try { return asDouble(); } catch (const JsonInTypeError&) { return 0.0; }
-}
-
-bool JsonIn::asBoolSafe() const
-{
-    try { return asBool(); } catch (const JsonInTypeError&) { return false; }
-}
 
 // Scalar fallback conversions, mirroring the element paths above exactly
 // (jsoncpp semantics for literal defaults supplied to get(key, literal)).
@@ -581,9 +589,8 @@ std::string JsonIn::toJsonString() const
         switch (fallback_.type)
         {
             case Fallback::Type::String:
-                out.push_back('"');
+                // appendEscaped already surrounds the value with quotes.
                 detail::appendEscaped(out, fallback_.str.data(), fallback_.str.size());
-                out.push_back('"');
                 break;
             case Fallback::Type::Int:
                 detail::appendInteger(out, fallback_.i64);
@@ -689,10 +696,21 @@ JsonIn JsonIn::get(const char *key) const
 
 JsonIn JsonIn::get(const char *key, const JsonIn &def) const
 {
+    // Single findMember scan (M-3): previously isMember(key) scanned the
+    // object and operator[](key) scanned it again; one scan decides both
+    // presence and value now.
     if (hasFallback_) return def;  // scalar fallbacks have no members
-    if (has_ && key && el_.type() == ET::OBJECT && isMember(key))
-        return (*this)[key];
-    return def;
+    if (!has_ || !key || el_.type() != ET::OBJECT) return def;
+    simdjson::dom::object obj;
+    if (el_.get_object().get(obj) != simdjson::SUCCESS) return def;
+    bool found = false;
+    const auto member = findMember(obj, key, found);
+    if (!found) return def;
+    JsonIn out;
+    out.doc_ = doc_;
+    out.el_ = member;
+    out.has_ = true;
+    return out;
 }
 
 JsonIn JsonIn::get(const char *key, const char *def) const

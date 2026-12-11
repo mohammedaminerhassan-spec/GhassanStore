@@ -29,7 +29,8 @@ public:
                                     long timeoutSeconds = 8);
     // Sends the ACTUAL stored video bytes to the multimodal provider and
     // returns a strict approve/reject verdict. No local video decoding is
-    // needed (no ffmpeg). Oversized videos are rejected as unverifiable.
+    // needed (no ffmpeg). Oversized videos return providerFailed so callers
+    // fall back to sampled-frame moderation (never a hard policy rejection).
     ModerationResult moderateVideo(const std::string& videoUrlOrPath,
                                    const std::string& title,
                                    const std::string& category,

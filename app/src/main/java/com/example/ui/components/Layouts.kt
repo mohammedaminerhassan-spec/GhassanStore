@@ -17,57 +17,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.*
-@Composable
-fun GradientBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    val colors = LocalAppColors.current
-    // Theme-aware glow: the hard-coded deep-violet #1A0A3D blob rendered
-    // dark even on light-theme screens that use this background.
-    val glowTop = if (colors.isDark) Color(0xFF1A0A3D) else Brand.copy(alpha = 0.10f)
-    Box(
-        modifier = modifier.background(
-            Brush.radialGradient(
-                colors = listOf(
-                    glowTop,
-                    colors.background
-                ),
-                radius = 800f
-            )
-        ),
-        content = content
-    )
-}
-@Composable
-fun SectionHeader(
-    title: String,
-    actionText: String? = null,
-    onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = LocalAppColors.current.onBackground
-        )
-        if (actionText != null && onAction != null) {
-            Text(
-                text = actionText,
-                style = MaterialTheme.typography.labelMedium,
-                color = BrandLight,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) { onAction() }
-            )
-        }
-    }
-}
+// GradientBackground/SectionHeader deleted: grep-zero callers
+// (SettingsScreen has its own private SectionHeader).
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GsTopBar(
@@ -109,30 +60,8 @@ fun Modifier.gradientTopBarBackground(): Modifier = this.then(
         Brush.verticalGradient(listOf(LocalAppColors.current.surface, LocalAppColors.current.background))
     )
 )
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun GsBottomSheet(
-    onDismissRequest: () -> Unit,
-    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    content: @Composable ColumnScope.() -> Unit
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
-        sheetState = sheetState,
-        containerColor = LocalAppColors.current.surface,
-        contentColor = LocalAppColors.current.onBackground,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = LocalAppColors.current.border) },
-        shape = RoundedCornerShape(topStart = AppRadius.xl, topEnd = AppRadius.xl)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md)
-                .padding(bottom = AppSpacing.xl),
-            content = content
-        )
-    }
-}
+// GsBottomSheet (Layouts copy) deleted: duplicate of the MaterialComponents
+// one (also deleted); grep-zero callers for both.
 @Composable
 fun GsBadge(
     text: String,

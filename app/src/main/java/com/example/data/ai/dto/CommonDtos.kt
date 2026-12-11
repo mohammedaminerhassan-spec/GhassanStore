@@ -3,7 +3,9 @@ import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
 @JsonClass(generateAdapter = true)
 data class OkResponseDto(
-    val ok: Boolean = true,
+    // M-27: fail-closed default. Was `= true`, so a missing/empty body
+    // fabricated success. Field is wire-kept; absent now reads false.
+    val ok: Boolean = false,
     val message: String = "",
     val status: String = "",
     @Json(name = "deduped") val deduped: Boolean = false,
@@ -14,7 +16,9 @@ data class OkResponseDto(
 @JsonClass(generateAdapter = true)
 data class FollowResponseDto(
     val ok: Boolean = false,
-    val following: Boolean = true,
+    // M-27: fail-closed default (was `= true`, fabricating a follow
+    // relationship on any malformed/empty response).
+    val following: Boolean = false,
     // Backend emits already_following (not "following"); without this field
     // the fabricate-true default above hid the already-following case.
     @Json(name = "already_following") val alreadyFollowing: Boolean = false,
@@ -68,12 +72,8 @@ data class UpdateReelResponseDto(
     @Json(name = "moderation_status") val moderationStatus: String? = null,
     @Json(name = "is_visible") val isVisible: Boolean? = null
 )
-@JsonClass(generateAdapter = true)
-data class ProductScoreDto(
-    val product_id: String = "",
-    val score: Float = 0f,
-    @Json(name = "overall_score") val overallScore: Float = 0f
-)
+// D-2: ProductScoreDto deleted (only caller was the deleted
+// AiApiService.getProductScore endpoint / AiProductAnalysis chain).
 @JsonClass(generateAdapter = true)
 data class ConversationReadDto(
     @Json(name = "unreadCount") val unreadCount: Int = 0,
@@ -96,9 +96,14 @@ data class UpdateProductRequest(
     @Json(name = "description") val description: String? = null,
     @Json(name = "category") val category: String? = null,
     @Json(name = "price") val price: Double? = null,
+    // M-26: backend update accepts both (ProductController hasCurrency
+    // pushSet("currency") and hasReels pushSet("reels_uri")); they were
+    // missing here so edits to currency/reel could never be sent.
+    @Json(name = "currency") val currency: String? = null,
     @Json(name = "quantity") val quantity: Int? = null,
     @Json(name = "logo_uri") val logoUri: String? = null,
     @Json(name = "images_uris") val imagesUris: String? = null,
+    @Json(name = "reels_uri") val reelsUri: String? = null,
     // M1: field names mirror CreateProductRequest (AllAiDtos) / backend update.
     @Json(name = "latitude") val latitude: Double? = null,
     @Json(name = "longitude") val longitude: Double? = null,

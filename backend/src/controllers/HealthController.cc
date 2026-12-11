@@ -25,7 +25,6 @@ struct ReadinessProbe {
 std::mutex g_probeMtx;
 std::condition_variable g_probeCv;
 ReadinessProbe g_probe;
-static const auto g_startTime = std::chrono::steady_clock::now();
 constexpr auto kProbeTtl = std::chrono::seconds(2);
 ProbeOutcome runProbe() {
     bool redisUp = false;
@@ -43,19 +42,17 @@ ProbeOutcome runProbe() {
         }
     }
     const char* status = !dbUp ? "not_ready" : (!redisUp ? "degraded" : "ready");
-    const auto now = std::chrono::steady_clock::now();
     ::utils::JsonBuilder out;
+    // Public body: no version/uptime fingerprinting (process age + release
+    // string aid attacker reconnaissance and serve no health-check purpose).
     out.beginObj().strField("status", status).strField("db", dbUp ? "up" : "down").boolField("redis", redisUp)
-       .intField("uptime_sec", static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - g_startTime).count()))
-       .strField("version", "1.0.0").boolField("redis_required", false).endObj();
+       .boolField("redis_required", false).endObj();
     return ProbeOutcome{out.take(), !dbUp};
 }
 ProbeOutcome notReadyOutcome() {
-    const auto now = std::chrono::steady_clock::now();
     ::utils::JsonBuilder out;
     out.beginObj().strField("status", "not_ready").strField("db", "down").boolField("redis", false)
-       .intField("uptime_sec", static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(now - g_startTime).count()))
-       .strField("version", "1.0.0").boolField("redis_required", false).endObj();
+       .boolField("redis_required", false).endObj();
     return ProbeOutcome{out.take(), true};
 }
 drogon::HttpResponsePtr probeResponse() {

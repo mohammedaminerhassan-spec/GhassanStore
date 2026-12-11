@@ -1,4 +1,4 @@
-﻿#include "ProductController.h"
+#include "ProductController.h"
 #include <drogon/drogon.h>
 #include "../utils/RequestOffload.h"
 #include <algorithm>
@@ -24,7 +24,6 @@
 #include "../utils/JsonWrite.h"
 #include "../utils/RowJson.h"
 #include "../utils/JsonIn.h"
-#include "../utils/FastJson.h"
 #include "../utils/Coalescer.h"
 using namespace drogon;
 namespace {
@@ -191,9 +190,24 @@ bool parseListQuery(const HttpRequestPtr& req, ListQuery& q, bool verifyViewer =
 }
 
 std::string listCacheKey(const ListQuery& q) {
-    const std::string rawKey = q.merchantId + ":" + q.category + ":" + q.normSearch + ":" +
-                               q.cursor + ":" + std::to_string(q.limit) +
-                               (q.ownView ? ":own" : ":pub");
+    // Length-prefixed fields: category/search are free text that may contain
+    // ':', so plain concatenation let distinct queries collide onto one
+    // cache entry (merchantId="a", category="b:c" vs merchantId="a:b",
+    // category="c"). Each field is framed as <len>:<bytes>.
+    std::string rawKey;
+    rawKey.reserve(q.merchantId.size() + q.category.size() + q.normSearch.size() + q.cursor.size() + 32);
+    auto field = [&rawKey](const std::string& v) {
+        rawKey += std::to_string(v.size());
+        rawKey.push_back(':');
+        rawKey += v;
+        rawKey.push_back('|');
+    };
+    field(q.merchantId);
+    field(q.category);
+    field(q.normSearch);
+    field(q.cursor);
+    field(std::to_string(q.limit));
+    rawKey += (q.ownView ? ":own" : ":pub");
     return ::utils::LruCache::versionedKey("products", rawKey);
 }
 
@@ -313,8 +327,6 @@ std::optional<HttpResponsePtr> fastGetOneResponse(const HttpRequestPtr& req, con
 void invalidateProductModerationCaches(const std::string& id) {
     try { ::utils::LruCache::instance().del("product:" + id); } catch (...) {}
     try { ::utils::RedisCache::instance().del("product:" + id); } catch (...) {}
-    try { ::utils::LruCache::instance().del("product_own:" + id); } catch (...) {}
-    try { ::utils::RedisCache::instance().del("product_own:" + id); } catch (...) {}
     ::utils::LruCache::incrementProductVersion();
 }
 
@@ -388,14 +400,14 @@ void scheduleProductVisualModeration(const std::string& id,
                                 claimed = true;
                                 claimToken = claimRows[0]["claim_token"].as<std::string>();
                                 const auto digestRows = db->execSqlSync(
-                                    "SELECT md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,'')) AS image_digest "
+                                    "SELECT md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,'') || '|' || COALESCE(reels_uri,'')) AS image_digest "
                                     "FROM products WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending'", id);
                                 if (!digestRows.empty()) {
                                     const auto changed = db->execSqlSync(
                                         "UPDATE products SET is_visible=true,moderation_status='approved',moderation_claimed_at=NULL,moderation_claim_token=NULL "
                                         "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                                         "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                                        "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 "
+                                        "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,'') || '|' || COALESCE(reels_uri,''))=$5 "
                                         "AND moderation_claim_token=$6::uuid RETURNING id",
                                         id, expectedTitle, expectedDescription, expectedCategory,
                                         digestRows[0]["image_digest"].as<std::string>(), claimToken);
@@ -430,7 +442,8 @@ void scheduleProductVisualModeration(const std::string& id,
                     const auto rows = db->execSqlSync(
                         "SELECT p.title,COALESCE(p.description,'') AS description,"
                         "COALESCE(p.category,'') AS category,"
-                        "md5(COALESCE(p.logo_uri,'') || '|' || COALESCE(p.images_uris_json::text,'') || '|' || COALESCE(p.images_uris,'') || '|' || COALESCE(p.barcode_image_uri,'')) AS image_digest,"
+                        "md5(COALESCE(p.logo_uri,'') || '|' || COALESCE(p.images_uris_json::text,'') || '|' || COALESCE(p.images_uris,'') || '|' || COALESCE(p.barcode_image_uri,'') || '|' || COALESCE(p.reels_uri,'')) AS image_digest,"
+                        "COALESCE(p.reels_uri,'') AS reels_uri,"
                         "v.url "
                         "FROM products p LEFT JOIN LATERAL ("
                         " SELECT NULLIF(p.logo_uri,'') AS url "
@@ -465,7 +478,7 @@ void scheduleProductVisualModeration(const std::string& id,
                             "UPDATE products SET is_visible=false,moderation_status='rejected',moderation_claimed_at=NULL,moderation_claim_token=NULL "
                             "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                             "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                            "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 "
+                            "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,'') || '|' || COALESCE(reels_uri,''))=$5 "
                             "AND moderation_claim_token=$6::uuid RETURNING id",
                             id, expectedTitle, expectedDescription, expectedCategory, imageDigestAtCheck, claimToken);
                         if (!rejected.empty()) {
@@ -491,10 +504,13 @@ void scheduleProductVisualModeration(const std::string& id,
                             if (base.rfind("https://", 0) == 0 || base.rfind("http://", 0) == 0) {
                                 url = base + url;
                             } else {
-                                // No public base configured: a vision provider
-                                // cannot fetch a local /uploads path. Keep the
-                                // product and moderate on text only instead of
-                                // leaving it pending forever.
+                                // No resolvable public base: a vision provider
+                                // cannot fetch a local /uploads path, so this
+                                // URL can never be inspected. Fail closed
+                                // (invalidUrl) instead of silently dropping it
+                                // and publishing uninspected images on a
+                                // text-only verdict.
+                                invalidUrl = true;
                                 return;
                             }
                         }
@@ -526,7 +542,7 @@ void scheduleProductVisualModeration(const std::string& id,
                                     "UPDATE products SET is_visible=false,moderation_status='rejected',moderation_claimed_at=NULL,moderation_claim_token=NULL "
                                     "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                                     "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                                    "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 "
+                                    "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,'') || '|' || COALESCE(reels_uri,''))=$5 "
                                     "AND moderation_claim_token=$6::uuid RETURNING id",
                                     id, expectedTitle, expectedDescription, expectedCategory, imageDigestAtCheck, claimToken);
                                 if (!rejected.empty()) invalidateProductModerationCaches(id);
@@ -562,16 +578,46 @@ void scheduleProductVisualModeration(const std::string& id,
                         if (!allSafe) break;
                     }
 
+                    // reels_uri is published media too and was previously
+                    // never inspected: moderate the actual video (local
+                    // paths and allowed https URLs are handled inside
+                    // AiService) before approval. Provider failure leaves
+                    // the product pending for the recovery sweep.
+                    if (allSafe && !rows.empty() && !rows[0]["reels_uri"].isNull()) {
+                        const std::string reelsUri = rows[0]["reels_uri"].as<std::string>();
+                        if (!reelsUri.empty()) {
+                            const auto videoResult = vision->moderateVideo(
+                                reelsUri, expectedTitle, expectedCategory, expectedDescription, "ar", 60L);
+                            if (videoResult.providerFailed) {
+                                if (videoResult.reason == "video_too_large_for_moderation") {
+                                    // Oversized video cannot be inspected
+                                    // inline: fail closed terminally rather
+                                    // than publishing uninspected media.
+                                    allSafe = false;
+                                    unsafeReason = videoResult.reason;
+                                } else {
+                                    LOG_WARN << "product-vision: reels video provider failed; product remains pending id=" << id
+                                             << " attempt=" << (attempt + 1);
+                                    retryLater();
+                                    return;
+                                }
+                            } else if (!videoResult.isSafe) {
+                                allSafe = false;
+                                unsafeReason = videoResult.reason.empty() ? "visual_content_policy_violation" : videoResult.reason;
+                            }
+                        }
+                    }
+
                     const char* updateSql = allSafe
                         ? "UPDATE products SET is_visible=true,moderation_status='approved',moderation_claimed_at=NULL,moderation_claim_token=NULL "
                           "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                           "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 "
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,'') || '|' || COALESCE(reels_uri,''))=$5 "
                           "AND moderation_claim_token=$6::uuid RETURNING id"
                         : "UPDATE products SET is_visible=false,moderation_status='rejected',moderation_claimed_at=NULL,moderation_claim_token=NULL "
                           "WHERE id=$1 AND is_deleted=false AND is_visible=false AND moderation_status='pending' "
                           "AND title=$2 AND COALESCE(description,'')=$3 AND COALESCE(category,'')=$4 "
-                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,''))=$5 "
+                          "AND md5(COALESCE(logo_uri,'') || '|' || COALESCE(images_uris_json::text,'') || '|' || COALESCE(images_uris,'') || '|' || COALESCE(barcode_image_uri,'') || '|' || COALESCE(reels_uri,''))=$5 "
                           "AND moderation_claim_token=$6::uuid RETURNING id";
                     const auto changed = db->execSqlSync(
                         updateSql, id, expectedTitle, expectedDescription, expectedCategory, imageDigest, claimToken);
@@ -670,6 +716,15 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
         r->setStatusCode(k400BadRequest); cb(r); return;
     }
     const int limit = q.limit;
+    // Banned-owner gate: ownView drops every public visibility condition
+    // (approved/visible/not-banned-merchant). A banned merchant must not
+    // keep the privileged view — degrade to the public conditions instead
+    // of serving pending/rejected rows. callerActive fail-closed also
+    // covers a deleted/unknown viewer row.
+    if (q.ownView && !::utils::callerActive(q.viewerUid)) {
+        q.ownView = false;
+        q.viewerUid.clear();
+    }
     const bool ownView = q.ownView;
     const std::string visibilityCond = ownView ? std::string() : " AND is_visible=true AND moderation_status='approved' AND NOT EXISTS (SELECT 1 FROM merchants m WHERE m.id=products.merchant_id AND m.is_banned)";
     const std::string& merchantId = q.merchantId;
@@ -729,7 +784,7 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     }
     if (joined.role == ::utils::Coalescer::Role::Rejected) {
         auto resp = ::utils::makeError("overloaded", k503ServiceUnavailable);
-        resp->addHeader("Retry-After", "2");
+        resp->addHeader("Retry-After", ::utils::retryAfterFor(::utils::Governor::Class::Light));
         (*cbHolder)(resp);
         return;
     }
@@ -801,7 +856,12 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
                 likeCond += " AND (title ILIKE $" + ph + " ESCAPE '!' OR description ILIKE $" + ph + " ESCAPE '!')"; 
                 likeArgs.push_back(pat);
                 res = execWithArgs(likeCond, likeArgs);
-            } catch (...) {}
+            } catch (const std::exception& e) {
+                // Propagate: swallowing here turned a DB failure into a
+                // successful-looking empty page (and cached it).
+                LOG_ERROR << "Product list FTS fallback failed: " << e.what();
+                throw;
+            }
         }
         // The page is written straight into the output buffer. The old code
         // copied every column of every row into a jsoncpp tree (about 4500
@@ -908,14 +968,24 @@ void ProductController::listBlocking(const HttpRequestPtr& req, std::function<vo
     }
 }
 void ProductController::create(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
+    // H-2 order: Governor ticket at handler entry, then (in the worker)
+    // Content-Length pre-check, bearerUid, and only then body parse.
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
+    if (!admission.admitted()) {
+        auto r = ::utils::makeError("overloaded", k503ServiceUnavailable);
+        r->addHeader("Retry-After", ::utils::retryAfterFor(admission.cls()));
+        cb(r);
+        return;
+    }
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req](auto&& workerCb) {
             this->createBlocking(req, std::move(workerCb));
         },
-        std::move(cb), ::utils::Governor::Class::Heavy);
+        std::move(cb), std::move(admission));
 }
 void ProductController::createBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb) {
     if (!g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+    if (::utils::requestBodyTooLarge(req)) { auto r = ::utils::jsonError("payload_too_large"); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return; }
     const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
@@ -1057,8 +1127,6 @@ void ProductController::createBlocking(const HttpRequestPtr& req, std::function<
             }
             ::utils::LruCache::instance().del("product:" + id);
             ::utils::RedisCache::instance().del("product:" + id);
-            ::utils::LruCache::instance().del("product_own:" + id);
-            ::utils::RedisCache::instance().del("product_own:" + id);
             // No version bump on create: the product is invisible until
             // moderation approval bumps the version (see approve path).
             ::utils::JsonBuilder out;
@@ -1178,14 +1246,10 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
                 if (!row["images_uris_json"].isNull()) {
                     const std::string raw = row["images_uris_json"].as<std::string>();
                     if (!raw.empty() && raw != "[]") {
-::utils::FastDoc doc;
-                        if (doc.load(raw)) {
-                            auto arr = doc.root().get_array();
-                            if (!arr.error()) {
-                                for (auto el : arr.value_unsafe()) {
-                                    auto sv = el.get_string();
-                                    if (!sv.error()) collected.emplace_back(sv.value_unsafe());
-                                }
+                        // JsonIn (simdjson) parse: same string elements.
+                        if (const auto doc = ::utils::JsonIn::parse(raw); doc && doc->isArray()) {
+                            for (const auto& el : *doc) {
+                                if (el.isString()) collected.emplace_back(el.asStringSafe());
                             }
                         }
                     }
@@ -1255,15 +1319,25 @@ void ProductController::getOneBlocking(const HttpRequestPtr& req, std::function<
     }
 }
 void ProductController::update(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
+    // H-2 order: Governor ticket at handler entry, then (in the worker)
+    // Content-Length pre-check, bearerUid, and only then body parse.
+    ::utils::Governor::Ticket admission{::utils::Governor::Class::Heavy};
+    if (!admission.admitted()) {
+        auto r = ::utils::makeError("overloaded", k503ServiceUnavailable);
+        r->addHeader("Retry-After", ::utils::retryAfterFor(admission.cls()));
+        cb(r);
+        return;
+    }
     ::utils::offloadCallback(::utils::WorkerPools::criticalPool(),
         [this, req, id](auto&& workerCb) {
             this->updateBlocking(req, std::move(workerCb), id);
         },
-        std::move(cb), ::utils::Governor::Class::Heavy);
+        std::move(cb), std::move(admission));
 }
 void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<void(const HttpResponsePtr&)>&& cb, std::string id) {
     if (id.empty() || id.size() > 128) { auto r = ::utils::jsonError("invalid id"); r->setStatusCode(k400BadRequest); cb(r); return; }
     if (!g_jwt) { auto r = ::utils::jsonError("service_unavailable"); r->setStatusCode(k503ServiceUnavailable); cb(r); return; }
+    if (::utils::requestBodyTooLarge(req)) { auto r = ::utils::jsonError("payload_too_large"); r->setStatusCode(k413RequestEntityTooLarge); cb(r); return; }
     const std::string uid = ::utils::bearerUid(req);
     if (uid.empty()) { auto r = ::utils::jsonError("unauthorized"); r->setStatusCode(k401Unauthorized); cb(r); return; }
     if (!::utils::callerActive(uid)) { cb(::utils::accountSuspendedResponse()); return; }
@@ -1446,7 +1520,11 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                     "(NULLIF(logo_uri,'') IS NOT NULL AND logo_uri<>'default_logo') AS has_logo_media,"
                     "(CASE WHEN jsonb_typeof(images_uris_json)='array' THEN (jsonb_array_length(images_uris_json)>0 OR COALESCE(images_uris,'')<>'') ELSE COALESCE(images_uris,'')<>'' END) AS has_gallery_media,"
                     "COALESCE(is_visible,false) AS is_visible,COALESCE(moderation_status,'pending') AS moderation_status "
-                    "FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false",
+                    // FOR UPDATE: the snapshot must actually lock the row —
+                    // a plain SELECT in READ COMMITTED lets a concurrent
+                    // edit commit between this read and the UPDATE below,
+                    // so moderation would judge (and approve) stale content.
+                    "FROM products WHERE id=$1 AND merchant_id=$2 AND is_deleted=false FOR UPDATE",
                     id, uid);
                 if (cur.empty()) {
                     // Uniform 404 for missing and other users' products (no
@@ -1580,8 +1658,6 @@ void ProductController::updateBlocking(const HttpRequestPtr& req, std::function<
                         }
                         ::utils::LruCache::instance().del("product:" + id);
                         ::utils::RedisCache::instance().del("product:" + id);
-                        ::utils::LruCache::instance().del("product_own:" + id);
-                        ::utils::RedisCache::instance().del("product_own:" + id);
                         ::utils::LruCache::incrementProductVersion();
                         ::utils::JsonBuilder out;
                         out.beginObj().strField("id", id).strField("message", "updated");
@@ -1655,8 +1731,6 @@ void ProductController::removeBlocking(const HttpRequestPtr& req, std::function<
                 }
                 ::utils::LruCache::instance().del("product:" + id);
                 ::utils::RedisCache::instance().del("product:" + id);
-                ::utils::LruCache::instance().del("product_own:" + id);
-                ::utils::RedisCache::instance().del("product_own:" + id);
                 ::utils::LruCache::incrementProductVersion();
                 ::utils::JsonBuilder out;
                 out.beginObj().strField("message", "deleted").strField("id", id).strField("media_purge", "scheduled").endObj();

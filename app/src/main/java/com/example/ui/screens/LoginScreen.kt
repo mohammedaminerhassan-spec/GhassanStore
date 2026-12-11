@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +29,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.autofillType
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -43,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
 import com.example.core.util.ConnectivityUtil
+import com.example.core.util.isValidNormalizedPhone
 import com.example.core.util.normalizeMoroccanPhone
 import com.example.ui.components.AppLogo
 import com.example.ui.components.AppRadius
@@ -101,12 +109,18 @@ fun LoginScreen(
     val credentialManager = remember { CredentialManager.create(context) }
     val googleScope = rememberCoroutineScope()
     var googleLoading by remember { mutableStateOf(false) }
+    var fbLoading by remember { mutableStateOf(false) }
+    // Client-side validation shown inline (LoginErrorText), cleared on edit.
+    var validationError by remember { mutableStateOf<String?>(null) }
     fun performGoogleSignIn() {
-        if (!agreedToPolicy) {
+        // Terms are explicit only for signup; login is implicit agreement
+        // (fine print under the form). Previously every login was blocked
+        // until the checkbox was re-ticked, killing returning-user login.
+        if (isSignupMode && !agreedToPolicy) {
             Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
             return
         }
-        if (googleLoading) return
+        if (googleLoading || fbLoading) return
         googleLoading = true
         googleScope.launch {
             try {
@@ -160,9 +174,8 @@ fun LoginScreen(
         if (loginResult == null && signupResult == null) hasNavigated = false
     }
     val fbScope = rememberCoroutineScope()
-    var fbLoading by remember { mutableStateOf(false) }
     fun performFirebaseFacebookLogin() {
-        if (!agreedToPolicy) {
+        if (isSignupMode && !agreedToPolicy) {
             Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
             return
         }
@@ -171,7 +184,7 @@ fun LoginScreen(
             Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
             return
         }
-        if (fbLoading) return
+        if (fbLoading || googleLoading) return
         fbLoading = true
         fbScope.launch {
             try {
@@ -194,6 +207,16 @@ fun LoginScreen(
                 } else {
                     Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
                 }
+            } catch (e: com.google.firebase.FirebaseException) {
+                // Typed Firebase failures: distinguish user-cancel from real
+                // errors by error code, not fragile message substrings.
+                android.util.Log.w("FacebookLogin", "Firebase Facebook sign-in failed: ${e.errorCode}", e)
+                val cancelled = e.errorCode.equals("ERROR_OPERATION_NOT_ALLOWED", ignoreCase = true) &&
+                    e.message.orEmpty().contains("cancel", ignoreCase = true)
+                if (!cancelled && !e.message.orEmpty().contains("cancel", ignoreCase = true) &&
+                    !e.message.orEmpty().contains("clos", ignoreCase = true)) {
+                    Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_SHORT).show()
+                }
             } catch (e: Exception) {
                 android.util.Log.w("FacebookLogin", "Firebase Facebook sign-in failed", e)
                 val msg = e.message.orEmpty()
@@ -205,11 +228,104 @@ fun LoginScreen(
             }
         }
     }
-    val currentError = error ?: when (loginResult) {
+    fun submitSignup() {
+        if (!agreedToPolicy) {
+            // Explicit consent stays mandatory for account creation only.
+            Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isBlank()) {
+            validationError = Localization.getString("error_invalid_email", lang)
+            return
+        }
+        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()) {
+            validationError = "أدخل بريداً إلكترونياً صحيحاً"
+            return
+        }
+        val trimmedPhone = phone.trim()
+        val normalizedPhone = if (trimmedPhone.isBlank()) "" else try {
+            normalizeMoroccanPhone(trimmedPhone)
+        } catch (_: Exception) { "" }
+        if (trimmedPhone.isNotBlank() && (normalizedPhone.isBlank() || !isValidNormalizedPhone(normalizedPhone))) {
+            validationError = "أدخل رقم هاتف مغربي صحيح (مثال: 06XXXXXXXX)"
+            return
+        }
+        if (password.isBlank()) {
+            validationError = Localization.getString("error_password_required", lang)
+                
+            return
+        }
+        if (password.length < 8) {
+            validationError = "كلمة المرور يجب أن تحتوي على 8 أحرف على الأقل"
+            return
+        }
+        if (password != confirmPassword) {
+            validationError = Localization.getString("error_password_mismatch", lang)
+                
+            return
+        }
+        if (!ConnectivityUtil.isOnline(context)) {
+            validationError = Localization.getString("error_network", lang)
+            return
+        }
+        try {
+            authViewModel.signupWithEmail(
+                trimmedEmail,
+                name.ifBlank { trimmedEmail.substringBefore("@") },
+                normalizedPhone,
+                password
+            )
+        } catch (_: Exception) {
+            validationError = Localization.getString("error_network", lang)
+        }
+    }
+    fun submitLogin() {
+        val rawId = email.trim()
+        if (rawId.isBlank()) {
+            validationError = Localization.getString("error_identifier_required", lang)
+                
+            return
+        }
+        if (password.isBlank()) {
+            validationError = Localization.getString("error_password_required", lang)
+                
+            return
+        }
+        if (!ConnectivityUtil.isOnline(context)) {
+            validationError = Localization.getString("error_network", lang)
+            return
+        }
+        try {
+            if (rawId.contains('@')) {
+                authViewModel.loginWithEmail(rawId, password)
+            } else {
+                val normalized = try {
+                    normalizeMoroccanPhone(rawId)
+                } catch (_: Exception) {
+                    rawId
+                }
+                authViewModel.loginWithEmail(normalized.ifBlank { rawId }, password)
+            }
+        } catch (_: Exception) {
+            validationError = Localization.getString("error_network", lang)
+        }
+    }
+    val currentError = validationError ?: error ?: when (loginResult) {
         LoginResult.INVALID_GMAIL -> Localization.getString("error_invalid_email", lang)
         LoginResult.USER_NOT_FOUND -> Localization.getString("error_user_not_found", lang)
         LoginResult.WRONG_PASSWORD -> Localization.getString("error_wrong_password", lang)
-        else -> null
+        else -> when (signupResult) {
+            // Signup failures previously had no rendering at all: the
+            // button stopped loading with no explanation.
+            SignupResult.INVALID_GMAIL -> Localization.getString("error_invalid_email", lang)
+            SignupResult.ALREADY_EXISTS -> Localization.getString("error_account_exists", lang)
+
+            SignupResult.WEAK_PASSWORD -> Localization.getString("error_password_weak", lang)
+
+            SignupResult.NETWORK_ERROR -> Localization.getString("error_network", lang)
+            else -> null
+        }
     }
     val scrollState = rememberScrollState()
     // Entrance: the auth card rises/fades in once when the screen appears
@@ -295,7 +411,7 @@ fun LoginScreen(
                                     if (signup) {
                                         AuthTextField(
                                             value = name,
-                                            onValueChange = { name = it },
+                                            onValueChange = { name = it; validationError = null },
                                             placeholder = Localization.getString("name_hint", lang),
                                             leadingIcon = Icons.Outlined.Person,
                                             keyboardOptions = KeyboardOptions(
@@ -305,43 +421,48 @@ fun LoginScreen(
                                         )
                                         AuthTextField(
                                             value = email,
-                                            onValueChange = { email = it },
+                                            onValueChange = { email = it; validationError = null },
                                             placeholder = Localization.getString("email_hint", lang),
                                             leadingIcon = Icons.Outlined.Email,
                                             keyboardOptions = KeyboardOptions(
                                                 keyboardType = KeyboardType.Email,
                                                 imeAction = ImeAction.Next
-                                            )
+                                            ),
+                                            autofillType = androidx.compose.ui.autofill.AutofillType.Email
                                         )
                                         AuthTextField(
                                             value = phone,
-                                            onValueChange = { phone = it },
+                                            onValueChange = { phone = it; validationError = null },
                                             placeholder = Localization.getString("phone_hint", lang),
                                             leadingIcon = Icons.Outlined.Phone,
                                             keyboardOptions = KeyboardOptions(
                                                 keyboardType = KeyboardType.Phone,
                                                 imeAction = ImeAction.Next
-                                            )
+                                            ),
+                                            autofillType = androidx.compose.ui.autofill.AutofillType.Phone
                                         )
                                         AuthTextField(
                                             value = password,
-                                            onValueChange = { password = it },
+                                            onValueChange = { password = it; validationError = null },
                                             placeholder = Localization.getString("password_hint", lang),
                                             leadingIcon = Icons.Outlined.Lock,
                                             trailingIcon = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                             onTrailingIconClick = { showPassword = !showPassword },
                                             isPassword = !showPassword,
-                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                            autofillType = androidx.compose.ui.autofill.AutofillType.Password
                                         )
                                         AuthTextField(
                                             value = confirmPassword,
-                                            onValueChange = { confirmPassword = it },
+                                            onValueChange = { confirmPassword = it; validationError = null },
                                             placeholder = Localization.getString("confirm_password", lang),
                                             leadingIcon = Icons.Outlined.VisibilityOff,
                                             trailingIcon = if (showConfirmPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                             onTrailingIconClick = { showConfirmPassword = !showConfirmPassword },
                                             isPassword = !showConfirmPassword,
-                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submitSignup() }),
+                                            autofillType = androidx.compose.ui.autofill.AutofillType.Password
                                         )
                                         LoginErrorText(currentError)
                                         PrimaryButton(
@@ -349,55 +470,35 @@ fun LoginScreen(
                                             isLoading = isLoading,
                                             icon = Icons.AutoMirrored.Filled.ArrowForward,
                                             modifier = Modifier.fillMaxWidth(),
-                                            onClick = {
-                                            if (!agreedToPolicy) {
-                                                Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
-                                                return@PrimaryButton
-                                            }
-                                            if (email.trim().isBlank() || password.isBlank()) {
-                                                Toast.makeText(context, Localization.getString("error_invalid_email", lang), Toast.LENGTH_SHORT).show()
-                                                return@PrimaryButton
-                                            }
-                                            if (password != confirmPassword) {
-                                                Toast.makeText(context, Localization.getString("error_password_mismatch", lang).takeIf { it != "error_password_mismatch" } ?: "كلمتا المرور غير متطابقتين", Toast.LENGTH_SHORT).show()
-                                                return@PrimaryButton
-                                            }
-                                            if (!ConnectivityUtil.isOnline(context)) {
-                                                Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
-                                                return@PrimaryButton
-                                            }
-                                            try {
-                                                authViewModel.signupWithEmail(
-                                                    email.trim(),
-                                                    name.ifBlank { email.trim().substringBefore("@") },
-                                                    phone.trim(),
-                                                    password
-                                                )
-                                            } catch (_: Exception) {
-                                                Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
-                                            }
-                                            }
+                                            onClick = { submitSignup() }
                                         )
                                     } else {
                                         AuthTextField(
                                             value = email,
-                                            onValueChange = { email = it },
+                                            onValueChange = { email = it; validationError = null },
                                             placeholder = Localization.getString("login_hint", lang),
                                             leadingIcon = Icons.Outlined.Email,
                                             keyboardOptions = KeyboardOptions(
                                                 keyboardType = KeyboardType.Text,
                                                 imeAction = ImeAction.Next
-                                            )
+                                            ),
+                                            autofillType = if (email.contains('@')) {
+                                                androidx.compose.ui.autofill.AutofillType.Email
+                                            } else {
+                                                androidx.compose.ui.autofill.AutofillType.Phone
+                                            }
                                         )
                                         AuthTextField(
                                             value = password,
-                                            onValueChange = { password = it },
+                                            onValueChange = { password = it; validationError = null },
                                             placeholder = Localization.getString("password_hint", lang),
                                             leadingIcon = Icons.Outlined.Lock,
                                             trailingIcon = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                             onTrailingIconClick = { showPassword = !showPassword },
                                             isPassword = !showPassword,
-                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done)
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { submitLogin() }),
+                                            autofillType = androidx.compose.ui.autofill.AutofillType.Password
                                         )
                                         LoginErrorText(currentError)
                                         Row(
@@ -417,39 +518,7 @@ fun LoginScreen(
                                             isLoading = isLoading,
                                             icon = Icons.AutoMirrored.Filled.ArrowForward,
                                             modifier = Modifier.fillMaxWidth(),
-                                            onClick = {
-                                            if (!agreedToPolicy) {
-                                                Toast.makeText(context, Localization.getString("agree_terms_required", lang), Toast.LENGTH_SHORT).show()
-                                                return@PrimaryButton
-                                            }
-                                            val rawId = email.trim()
-                                            if (rawId.isBlank()) {
-                                                Toast.makeText(context, Localization.getString("error_identifier_required", lang).takeIf { it != "error_identifier_required" } ?: "أدخل البريد الإلكتروني أو رقم الهاتف", Toast.LENGTH_SHORT).show()
-                                                return@PrimaryButton
-                                            }
-                                            if (password.isBlank()) {
-                                                Toast.makeText(context, Localization.getString("error_password_required", lang).takeIf { it != "error_password_required" } ?: "أدخل كلمة المرور", Toast.LENGTH_SHORT).show()
-                                                return@PrimaryButton
-                                            }
-                                            if (!ConnectivityUtil.isOnline(context)) {
-                                                Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
-                                                return@PrimaryButton
-                                            }
-                                            try {
-                                                if (rawId.contains('@')) {
-                                                    authViewModel.loginWithEmail(rawId, password)
-                                                } else {
-                                                    val normalized = try {
-                                                        normalizeMoroccanPhone(rawId)
-                                                    } catch (_: Exception) {
-                                                        rawId
-                                                    }
-                                                    authViewModel.loginWithEmail(normalized.ifBlank { rawId }, password)
-                                                }
-                                            } catch (_: Exception) {
-                                                Toast.makeText(context, Localization.getString("error_network", lang), Toast.LENGTH_LONG).show()
-                                            }
-                                            }
+                                            onClick = { submitLogin() }
                                         )
                                     }
                                 }
@@ -460,7 +529,9 @@ fun LoginScreen(
                             Spacer(Modifier.height(14.dp))
                             SocialButtonsRow(
                                 onGoogleClick = { performGoogleSignIn() },
-                                onFacebookClick = { performFirebaseFacebookLogin() }
+                                onFacebookClick = { performFirebaseFacebookLogin() },
+                                googleLoading = googleLoading,
+                                facebookLoading = fbLoading
                             )
                             Spacer(Modifier.height(16.dp))
                             LanguageSelectorRow(
@@ -468,12 +539,38 @@ fun LoginScreen(
                                 onSelectLanguage = { authViewModel.setLanguage(it) }
                             )
                             Spacer(Modifier.height(14.dp))
-                            AgreementRow(
-                                lang = lang,
-                                agreed = agreedToPolicy,
-                                onAgreeChange = { agreedToPolicy = it },
-                                onOpenPolicy = { onOpenPrivacy() }
-                            )
+                            if (isSignupMode) {
+                                AgreementRow(
+                                    lang = lang,
+                                    agreed = agreedToPolicy,
+                                    onAgreeChange = { agreedToPolicy = it },
+                                    onOpenPolicy = { onOpenPrivacy() }
+                                )
+                            } else {
+                                // Login = implicit agreement: fine print with
+                                // a policy link instead of a blocking checkbox.
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = Localization.getString("agree_terms", lang),
+                                        color = Color.White.copy(alpha = 0.75f),
+                                        fontSize = 12.sp,
+                                        lineHeight = 17.sp
+                                    )
+                                    Text(
+                                        text = Localization.getString("terms_and_policy", lang),
+                                        color = Color(0xFF60A5FC),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = 17.sp,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
+                                            .clickable { onOpenPrivacy() }
+                                    )
+                                }
+                            }
                     }
                 }
                 }
@@ -583,7 +680,9 @@ private fun SocialDivider(lang: AppLanguage) {
 @Composable
 private fun SocialButtonsRow(
     onGoogleClick: () -> Unit,
-    onFacebookClick: () -> Unit
+    onFacebookClick: () -> Unit,
+    googleLoading: Boolean = false,
+    facebookLoading: Boolean = false
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
@@ -593,12 +692,16 @@ private fun SocialButtonsRow(
             iconRes = R.drawable.ic_google,
             text = "Google",
             modifier = Modifier.weight(1f),
+            enabled = !facebookLoading,
+            isLoading = googleLoading,
             onClick = onGoogleClick
         )
         SocialCardButton(
             iconRes = R.drawable.ic_facebook,
             text = "Facebook",
             modifier = Modifier.weight(1f),
+            enabled = !googleLoading,
+            isLoading = facebookLoading,
             onClick = onFacebookClick
         )
     }
@@ -608,31 +711,40 @@ private fun SocialCardButton(
     iconRes: Int,
     text: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isLoading: Boolean = false,
     onClick: () -> Unit = {}
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .height(64.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color.White.copy(alpha = 0.12f))
+            .background(Color.White.copy(alpha = if (enabled) 0.12f else 0.05f))
             .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
-            .clickable(interactionSource, null) { onClick() },
+            .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Image(
-                painter = painterResource(id = iconRes),
-                contentDescription = text,
-                modifier = Modifier.size(24.dp)
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(24.dp)
+                )
+            } else {
+                Image(
+                    painter = painterResource(id = iconRes),
+                    contentDescription = text,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Text(
                 text = text,
-                color = Color.White,
+                color = Color.White.copy(alpha = if (enabled) 1f else 0.5f),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -645,15 +757,19 @@ private fun LanguageSelectorRow(
     onSelectLanguage: (AppLanguage) -> Unit
 ) {
     val languages = AppLanguage.entries
+    val scrollable = languages.size > 3
+    val languageScrollState = androidx.compose.foundation.rememberScrollState()
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (scrollable) Modifier.horizontalScroll(languageScrollState) else Modifier),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         languages.forEach { appLang ->
             val isSelected = appLang == currentLang
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .then(if (scrollable) Modifier.widthIn(min = 76.dp) else Modifier.weight(1f))
                     .clip(RoundedCornerShape(14.dp))
                     .background(
                         if (isSelected)
@@ -702,7 +818,12 @@ private fun AgreementRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(12.dp))
+            .semantics {
+                role = androidx.compose.ui.semantics.Role.Checkbox
+                selected = agreed
+            }
             .clickable { onAgreeChange(!agreed) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -765,14 +886,21 @@ private fun AuthTextField(
     trailingIcon: ImageVector? = null,
     onTrailingIconClick: (() -> Unit)? = null,
     isPassword: Boolean = false,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
+    autofillType: androidx.compose.ui.autofill.AutofillType? = null
 ) {
+    val autofill = autofillType
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = Modifier
             .fillMaxWidth()
-            .height(56.dp),
+            .height(56.dp)
+            .semantics {
+                contentDescription = placeholder
+                if (autofill != null) autofillType = autofill
+            },
         placeholder = {
             Text(
                 text = placeholder,
@@ -803,6 +931,7 @@ private fun AuthTextField(
         singleLine = true,
         visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = PurpleLight,
             unfocusedBorderColor = Color.White.copy(alpha = 0.28f),

@@ -24,7 +24,10 @@ inline size_t utf8SafeCut(const std::string& s, size_t maxBytes) {
         } else if ((c & 0xF0) == 0xE0) {
             len = 3;
             cp = c & 0x0F;
-        } else if ((c & 0xF8) == 0xF0) {
+        } else if ((c & 0xF0) == 0xF0 && c < 0xF5) {
+            // 4-byte lead is 11110xxx (0xF0..0xF7 by mask); 0xF5..0xF7 encode
+            // code points above U+10FFFF and are rejected up front instead of
+            // relying on the range check below catching them after the fact.
             len = 4;
             cp = c & 0x07;
         } else {

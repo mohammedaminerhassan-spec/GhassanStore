@@ -14,7 +14,10 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -37,7 +40,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 fun BarcodeDetailScreen(
     productId: String,
     productViewModel: ProductViewModel = hiltViewModel(),
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenProduct: (String) -> Unit = {}
 ) {
     val products by productViewModel.products.collectAsStateWithLifecycle()
     // The list is a bounded snapshot, so a product that is not in it is not
@@ -53,7 +57,8 @@ fun BarcodeDetailScreen(
         loading = false
     }
     val product = products.find { it.id == productId } ?: fetched
-    var showInfo by remember { mutableStateOf(false) }
+    var showInfo by rememberSaveable { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
     Scaffold(
         containerColor = LocalAppColors.current.background,
         topBar = {
@@ -125,11 +130,28 @@ fun BarcodeDetailScreen(
                 }
             }
             PrimaryButton(
-                text = if (showInfo) "إخفاء البيانات" else "مسح / عرض بيانات المنتج",
+                text = if (showInfo) "إخفاء البيانات" else "عرض بيانات المنتج",
                 icon = Icons.Default.QrCodeScanner,
                 onClick = { showInfo = !showInfo },
                 modifier = Modifier.fillMaxWidth()
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onOpenProduct(product.id) },
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    shape = RoundedCornerShape(16.dp)
+                ) { Text("فتح المنتج") }
+                if (product.barcodeValue.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { clipboardManager.setText(AnnotatedString(product.barcodeValue)) },
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text("نسخ الباركود") }
+                }
+            }
             AnimatedVisibility(
                 visible = showInfo,
                 enter = fadeIn() + expandVertically()
@@ -154,15 +176,18 @@ fun BarcodeDetailScreen(
                     InfoRow("الكمية", "${product.quantity}")
                     if (product.barcodeValue.isNotBlank()) {
                         InfoRow("الباركود", product.barcodeValue)
-                        InfoRow("النوع", product.barcodeType.ifBlank { if (product.barcodeValue.matches(Regex("^[0-9]+$"))) "CODE_128" else "QR_CODE" })
+                        // Only show the type when the server recorded one;
+                        // guessing CODE_128 for every numeric code mislabels
+                        // EAN/UPC barcodes.
+                        InfoRow("النوع", product.barcodeType.ifBlank { "غير محدد" })
                     }
                     if (product.description.isNotBlank()) {
                         Text(product.description, color = LocalAppColors.current.onSurface, fontSize = 13.sp, lineHeight = 18.sp)
                     }
                     Text(
                         // Plain product view — no scanning happened here, so
-                        // do not claim a successful scan.
-                        "بيانات موثقة من متجر البائع",
+                        // do not claim a successful scan or verification.
+                        "بيانات المنتج كما أدخلها البائع",
                         color = Success,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,

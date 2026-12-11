@@ -76,17 +76,54 @@ fun ProfessionalModeScreen(
     val scrollState = rememberScrollState()
     val nameFocusRequester = androidx.compose.ui.focus.FocusRequester()
 
-    var storeName by remember(user?.id) { mutableStateOf(user?.name.orEmpty()) }
-    var storeDescription by remember(user?.id) { mutableStateOf(user?.storeDescription.orEmpty()) }
-    var storeAddress by remember(user?.id) { mutableStateOf(user?.storeAddress.orEmpty()) }
-    var avatarUri by remember(user?.id) { mutableStateOf(user?.avatarUri.orEmpty()) }
-    var coverUri by remember(user?.id) { mutableStateOf(user?.coverUri.orEmpty()) }
+    var storeName by androidx.compose.runtime.saveable.rememberSaveable(user?.id) { mutableStateOf(user?.name.orEmpty()) }
+    var storeDescription by androidx.compose.runtime.saveable.rememberSaveable(user?.id) { mutableStateOf(user?.storeDescription.orEmpty()) }
+    var storeAddress by androidx.compose.runtime.saveable.rememberSaveable(user?.id) { mutableStateOf(user?.storeAddress.orEmpty()) }
+    var avatarUri by androidx.compose.runtime.saveable.rememberSaveable(user?.id) { mutableStateOf(user?.avatarUri.orEmpty()) }
+    var coverUri by androidx.compose.runtime.saveable.rememberSaveable(user?.id) { mutableStateOf(user?.coverUri.orEmpty()) }
+    var formEdited by remember(user?.id) { mutableStateOf(false) }
+    LaunchedEffect(user) {
+        val u = user ?: return@LaunchedEffect
+        if (!formEdited) {
+            storeName = u.name.orEmpty()
+            storeDescription = u.storeDescription.orEmpty()
+            storeAddress = u.storeAddress.orEmpty()
+            avatarUri = u.avatarUri.orEmpty()
+            coverUri = u.coverUri.orEmpty()
+        }
+    }
+    var showSubmitLeaveConfirm by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = isSubmitting) {
+        showSubmitLeaveConfirm = true
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) avatarUri = uri.toString()
+        if (uri != null) {
+            avatarUri = uri.toString()
+            formEdited = true
+        }
     }
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) coverUri = uri.toString()
+        if (uri != null) {
+            coverUri = uri.toString()
+            formEdited = true
+        }
+    }
+    if (showSubmitLeaveConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSubmitLeaveConfirm = false },
+            title = { Text(Localization.getString("pro_mode_title", lang)) },
+            text = { Text("التفعيل جارٍ الآن. الخروج قد يوقف العملية قبل اكتمالها.") },
+            confirmButton = {
+                Button(onClick = {
+                    showSubmitLeaveConfirm = false
+                    onBack()
+                }) { Text("الخروج") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSubmitLeaveConfirm = false }) { Text("الانتظار") }
+            }
+        )
     }
 
     val alreadyPro = user?.isProfessional == true
@@ -184,11 +221,16 @@ fun ProfessionalModeScreen(
             isSubmitting = false
             result.fold(
                 onSuccess = { showWelcomeDialog = true },
-                onFailure = {
+                onFailure = { error ->
+                    // Specific failure instead of blaming the network for
+                    // validation/auth/server rejections.
                     Toast.makeText(
                         context,
-                        Localization.getString("error_network", lang),
-                        Toast.LENGTH_SHORT
+                        com.example.ui.state.userErrorString(
+                            error,
+                            Localization.getString("error_network", lang)
+                        ),
+                        Toast.LENGTH_LONG
                     ).show()
                 }
             )
@@ -345,6 +387,16 @@ fun ProfessionalModeScreen(
                         title = Localization.getString("pro_feat_store_title", lang),
                         subtitle = Localization.getString("pro_feat_store_desc", lang)
                     )
+                    // The activation endpoint (AuthController
+                    // activateProfessionalMode) only flips account_type and
+                    // store fields — no payment/charge path exists there.
+                    Text(
+                        text = Localization.getString("pro_mode_free_note", lang),
+                        color = LocalAppColors.current.onSurfaceMuted,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Spacer(modifier = Modifier.height(24.dp))
                 }
             }
@@ -425,7 +477,7 @@ fun ProfessionalModeScreen(
 
                         OutlinedTextField(
                             value = storeName,
-                            onValueChange = { storeName = it; nameError = null },
+                            onValueChange = { storeName = it; nameError = null; formEdited = true },
                             label = { Text(Localization.getString("pro_store_name_label", lang)) },
                             singleLine = true,
                             isError = nameError != null,
@@ -447,7 +499,7 @@ fun ProfessionalModeScreen(
 
                         OutlinedTextField(
                             value = storeDescription,
-                            onValueChange = { storeDescription = it },
+                            onValueChange = { storeDescription = it; formEdited = true },
                             label = { Text(Localization.getString("pro_store_desc_label", lang)) },
                             minLines = 2,
                             maxLines = 4,
@@ -467,7 +519,7 @@ fun ProfessionalModeScreen(
 
                         OutlinedTextField(
                             value = storeAddress,
-                            onValueChange = { storeAddress = it },
+                            onValueChange = { storeAddress = it; formEdited = true },
                             label = { Text(Localization.getString("pro_store_location_label", lang)) },
                             leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null, tint = BrandLight) },
                             singleLine = true,

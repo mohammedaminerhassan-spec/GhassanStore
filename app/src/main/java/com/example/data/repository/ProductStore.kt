@@ -18,6 +18,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.withLock
 /**
  * Number of products fetched per request.
  *
@@ -50,6 +55,10 @@ class ProductStore(
     // concurrent calls with the same stored cursor; without this each one
     // refetched the same page (and hammered a shedding backend, H1).
     private val loadMoreInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    // G-15: one mutex for the shared stored cursor across sync + loadMore.
+    private val feedMutex = kotlinx.coroutines.sync.Mutex()
+    // G-12: reject a second concurrent purchase of the same product.
+    private val purchasesInFlight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     fun getRecentProducts(limit: Int = 300): Flow<List<ProductEntity>> =
         shopDao.getRecentProducts(limit.coerceIn(1, 500))
     fun getPagedProducts(category: String, query: String = ""): Flow<PagingData<ProductEntity>> =
@@ -144,13 +153,29 @@ class ProductStore(
         var serverModerationStatus = "pending"
         var activeProductId = productId
         try {
-            val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+            val token = com.example.core.security.TokenStore.getToken()
+                ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
             if (!token.isNullOrEmpty()) {
-                val remoteLogo = if (persistentLogoUri.isNotBlank()) media.uploadToCdn(persistentLogoUri) else ""
+                // G-41-adjacent: gallery uploads run in parallel (bounded).
                 val sourceImages = persistentImages.split(",").filter { it.isNotBlank() }
-                val uploadedImages = sourceImages.map { media.uploadToCdn(it) }
+                val uploadSemaphore = kotlinx.coroutines.sync.Semaphore(3)
+                val (remoteLogo, uploadedImages, remoteBarcode) = kotlinx.coroutines.coroutineScope {
+                    val logoDeferred = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                        uploadSemaphore.withPermit { if (persistentLogoUri.isNotBlank()) media.uploadToCdn(persistentLogoUri) else "" }
+                    }
+                    val imagesDeferred = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                        sourceImages.map { uri ->
+                            kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                                uploadSemaphore.withPermit { media.uploadToCdn(uri) }
+                            }
+                        }.let { kotlinx.coroutines.awaitAll(it) }
+                    }
+                    val barcodeDeferred = kotlinx.coroutines.async(kotlinx.coroutines.Dispatchers.IO) {
+                        uploadSemaphore.withPermit { if (persistentBarcodeUri.isNotBlank()) media.uploadToCdn(persistentBarcodeUri) else "" }
+                    }
+                    Triple(logoDeferred.await(), imagesDeferred.await(), barcodeDeferred.await())
+                }
                 val remoteImages = uploadedImages.joinToString(",")
-                val remoteBarcode = if (persistentBarcodeUri.isNotBlank()) media.uploadToCdn(persistentBarcodeUri) else ""
                 fun isServerUrl(u: String): Boolean {
                     if (u.isBlank()) return false
                     // Keep this in sync with MediaCleanup::isAllowedPublicMediaUrl:
@@ -213,6 +238,7 @@ class ProductStore(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) { }
+        var savedLocally = confirmed
         if (!confirmed) {
             val pendingId = "local_" + productId
             try {
@@ -221,13 +247,19 @@ class ProductStore(
                     isVisible = false,
                     moderationStatus = "pending"
                 ))
+                savedLocally = true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (_: Exception) { }
+            } catch (e: Exception) {
+                // G-44: never claim savedLocally when the insert failed.
+                android.util.Log.w("ProductStore", "pending product insert failed", e)
+                savedLocally = false
+            }
         }
         activeProductId = if (confirmed) productId else "local_$productId"
+        // Atomic counter (M-08) + session mirror.
+        runCatching { shopDao.incrementMerchantProducts(user.id) }
         val updatedUser = user.copy(productsCount = user.productsCount + 1)
-        shopDao.insertMerchant(updatedUser)
         session.setCurrentUser(updatedUser)
         if (persistentReelsUri.isNotEmpty()) {
             val reelId = java.util.UUID.randomUUID().toString()
@@ -257,15 +289,15 @@ class ProductStore(
                 )
             )
             SyncManager(context).enqueueReelUpload(reelId)
+            runCatching { shopDao.incrementMerchantReels(user.id) }
             val finalUser = updatedUser.copy(reelsCount = updatedUser.reelsCount + 1)
-            shopDao.insertMerchant(finalUser)
             session.setCurrentUser(finalUser)
         }
         ProductAddResult(
             acceptedByServer = confirmed,
             isVisible = confirmed && serverVisible,
             moderationStatus = if (confirmed) serverModerationStatus else "pending",
-            savedLocally = !confirmed
+            savedLocally = savedLocally
         )
     }
     suspend fun updateProduct(product: ProductEntity): Boolean = withContext(Dispatchers.IO) {
@@ -273,8 +305,21 @@ class ProductStore(
         // the API with a "local_" id always failed. Keep the edit in Room; the
         // pending upload syncs the current row.
         if (product.id.startsWith("local_")) {
+            // G-28: copy picked media to persistent storage first — a raw
+            // content:// grant may be revoked before the offline flush runs.
+            fun persistent(uri: String, tag: String): String =
+                if (uri.startsWith("content://") || uri.startsWith("file://")) {
+                    MediaStorage.copyUriToPersistent(context, Uri.parse(uri), tag)
+                } else uri
+            val persistentProduct = product.copy(
+                logoUri = persistent(product.logoUri, "product_logo"),
+                imagesUris = product.imagesUris.split(",").filter { it.isNotBlank() }
+                    .joinToString(",") { persistent(it.trim(), "product_img") },
+                reelsUri = persistent(product.reelsUri, "product_reel"),
+                barcodeImageUri = persistent(product.barcodeImageUri, "product_barcode")
+            )
             return@withContext try {
-                shopDao.insertProduct(product)
+                shopDao.insertProduct(persistentProduct)
                 true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -343,16 +388,31 @@ class ProductStore(
             ).resolved())
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            android.util.Log.w("ProductStore", "updateProduct local insert failed", e)
+            return@withContext false
+        }
         true
     }
     suspend fun purchaseProduct(id: String, count: Int): Boolean {
         if (id.isBlank() || count < 1) return false
+        // G-12: one in-flight purchase per product (double-tap guard), and a
+        // per-buy-session retry token so OrdersRepository can dedupe a retry
+        // of THIS purchase instead of minting a second server order.
+        if (!purchasesInFlight.add(id)) return false
+        try {
+            return purchaseProductLocked(id, count)
+        } finally {
+            purchasesInFlight.remove(id)
+        }
+    }
+    private suspend fun purchaseProductLocked(id: String, count: Int): Boolean {
         return try {
-            // Route all purchases through the persisted order record so an
-            // ambiguous timeout reuses the same server idempotency key.
             val product = shopDao.getProductById(id) ?: fetchProductById(id) ?: return false
-            val submitted = orders.submitOrder(product, count, requireServer = true)
+            val submitted = orders.submitOrder(
+                product, count, requireServer = true,
+                retryToken = java.util.UUID.randomUUID().toString()
+            )
             if (submitted.isFailure) return false
             try {
                 val resp = aiApiService.getProductById(id)
@@ -408,6 +468,10 @@ class ProductStore(
         // detail endpoint returns the complete text, therefore it is always
         // consulted first and the local copy is only the offline fallback.
         val local = shopDao.getProductById(productId)
+        // local_ rows never existed server-side: asking the API for one only
+        // buys a guaranteed 404 (seen in nginx logs) and delays the offline
+        // copy. Serve the local row directly.
+        if (productId.startsWith("local_")) return local
         return try {
             val response = aiApiService.getProductById(productId)
             if (!response.isSuccessful) {
@@ -416,7 +480,9 @@ class ProductStore(
                 // local ghost instead of serving it forever. local_ rows
                 // never existed server-side, so they are exempt.
                 if (response.code() == 404 && !productId.startsWith("local_")) {
-                    try { shopDao.deleteProductById(productId) } catch (_: Exception) {}
+                    // G-29: cascade — its reels/outbox/comments must not outlive it.
+                    cancelProductReelUploads(productId)
+                    try { shopDao.deleteProductCascade(productId) } catch (_: Exception) {}
                     return null
                 }
                 return local
@@ -459,37 +525,57 @@ class ProductStore(
             throw e
         } catch (_: Exception) { local }
     }
+    private suspend fun cancelProductReelUploads(productId: String) {
+        try {
+            val manager = SyncManager(context)
+            shopDao.getReelsByProductId(productId).forEach { manager.cancelReelUpload(it.id) }
+        } catch (_: Exception) {}
+    }
     suspend fun deleteProduct(id: String): Boolean {
         val user = session.currentUserValue()
         if (id.startsWith("local_")) {
             // Never reached the server (offline-created): a server DELETE
             // would 404 forever and the row could never be removed.
-            shopDao.deleteProductById(id)
+            cancelProductReelUploads(id)
+            shopDao.deleteProductCascade(id)
             if (user != null) {
+                runCatching { shopDao.decrementMerchantProducts(user.id) }
                 val updated = user.copy(productsCount = (user.productsCount - 1).coerceAtLeast(0))
-                shopDao.insertMerchant(updated)
                 session.setCurrentUser(updated)
             }
             return true
         }
-        val deletedOnServer = try {
-            aiApiService.deleteProductOnServer(id).isSuccessful
+        val deleteResponse = try {
+            aiApiService.deleteProductOnServer(id)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) { false }
+        } catch (_: Exception) { null }
+        val deletedOnServer = deleteResponse?.isSuccessful == true
         if (!deletedOnServer) {
+            // G-29: a definitive 404 still reconciles the local ghost.
+            if (deleteResponse?.code() == 404) {
+                cancelProductReelUploads(id)
+                shopDao.deleteProductCascade(id)
+                return true
+            }
             // Offline / server error: keep the local row so the user can retry.
             return false
         }
-        shopDao.deleteProductById(id)
+        cancelProductReelUploads(id)
+        shopDao.deleteProductCascade(id)
         if (user != null) {
+            runCatching { shopDao.decrementMerchantProducts(user.id) }
             val updated = user.copy(productsCount = (user.productsCount - 1).coerceAtLeast(0))
-            shopDao.insertMerchant(updated)
             session.setCurrentUser(updated)
         }
         return true
     }
     suspend fun syncProductsFromServer(
+        maxPages: Int = 1,
+        preserveCursor: Boolean = false
+    ): Boolean = feedMutex.withLock { syncProductsLocked(maxPages, preserveCursor) }
+
+    private suspend fun syncProductsLocked(
         maxPages: Int = 1,
         preserveCursor: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
@@ -504,6 +590,7 @@ class ProductStore(
             // server actually returned + the oldest fetched dateAdded bound.
             val fetchedIds = mutableListOf<String>()
             var minFetchedDateAdded = Long.MAX_VALUE
+            var maxFetchedDateAdded = 0L
             while (hasMore && pageCount++ < maxPages) {
                 val response = try {
                     aiApiService.getProducts(page = null, limit = PRODUCT_PAGE_SIZE, cursor = cursor)
@@ -524,6 +611,7 @@ class ProductStore(
                     fetchedIds.addAll(serverProducts.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } })
                     serverProducts.forEach { dto ->
                         if (dto.dateAdded in 1 until minFetchedDateAdded) minFetchedDateAdded = dto.dateAdded
+                        if (dto.dateAdded > maxFetchedDateAdded) maxFetchedDateAdded = dto.dateAdded
                     }
                 }
                 val (nextCursor, more) = parseCursorHeaders(response.headers())
@@ -533,14 +621,12 @@ class ProductStore(
                 if (!hasMore) break
                 kotlinx.coroutines.delay(50)
             }
-            // H3: reconcile server-side deletions. Only on the fresh
-            // (non-preserved) path: the fetched window is authoritative for
-            // rows at/older than the oldest fetched item. Background
-            // preserve-cursor syncs never delete (their page-1 window may
-            // legitimately not contain rows the user already paged in).
-            if (!preserveExistingCursor && fetchedIds.isNotEmpty() && minFetchedDateAdded != Long.MAX_VALUE) {
+            // G-05: reconcile ONLY rows inside the fetched date window —
+            // rows older than the window were never compared to the server
+            // (paged-in history must survive a fresh page-1 refresh).
+            if (!preserveExistingCursor && fetchedIds.isNotEmpty() && minFetchedDateAdded != Long.MAX_VALUE && maxFetchedDateAdded >= minFetchedDateAdded) {
                 try {
-                    shopDao.deleteGhostProducts(fetchedIds.distinct(), minFetchedDateAdded)
+                    shopDao.deleteGhostProductsInWindow(fetchedIds.distinct(), minFetchedDateAdded, maxFetchedDateAdded)
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                   catch (_: Exception) { }
             }
@@ -561,7 +647,9 @@ class ProductStore(
      * the same moment.
      */
     fun hasMoreProductsPages(): Boolean = session.getStoredCursor("products") != null
-    suspend fun loadMoreProducts(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun loadMoreProducts(): Boolean = feedMutex.withLock { loadMoreProductsLocked() }
+
+    private suspend fun loadMoreProductsLocked(): Boolean = withContext(Dispatchers.IO) {
         if (!loadMoreInFlight.compareAndSet(false, true)) return@withContext false
         try {
         val cursor = session.getStoredCursor("products") ?: return@withContext false
@@ -653,6 +741,8 @@ class ProductStore(
                         logoUri = dto.logoUri.ifBlank { existing.logoUri },
                         imagesUris = dto.imagesUris.ifBlank { existing.imagesUris },
                         reelsUri = dto.reelsUri.ifBlank { existing.reelsUri },
+                        // M-15: merchant identity is server-authoritative.
+                        merchantId = dto.merchantId.takeIf { it.isNotBlank() } ?: existing.merchantId,
                         merchantName = dto.merchantName.ifBlank { existing.merchantName },
                         merchantPhone = dto.merchantPhone.ifBlank { existing.merchantPhone },
                         likes = dto.likes, rating = dto.rating,
@@ -674,11 +764,24 @@ class ProductStore(
         }
     }
 
+    // Legacy signature kept for existing callers (M-14): errors collapse to
+    // empty+null. New callers should use fetchCatalogProductsDetailed.
     suspend fun fetchCatalogProducts(
         category: String?,
         search: String?,
         cursor: String? = null
-    ): Pair<List<com.example.data.database.ProductEntity>, String?> = withContext(Dispatchers.IO) {
+    ): Pair<List<com.example.data.database.ProductEntity>, String?> =
+        fetchCatalogProductsDetailed(category, search, cursor)
+            .getOrElse { e ->
+                android.util.Log.w("ProductStore", "fetchCatalogProducts failed", e)
+                emptyList<com.example.data.database.ProductEntity>() to null
+            }
+
+    suspend fun fetchCatalogProductsDetailed(
+        category: String?,
+        search: String?,
+        cursor: String? = null
+    ): Result<Pair<List<com.example.data.database.ProductEntity>, String?>> = withContext(Dispatchers.IO) {
         try {
             val cleanCat = category?.trim()?.takeIf { it.isNotEmpty() && it != "الكل" }
             val cleanSearch = search?.trim()?.takeIf { it.isNotEmpty() }
@@ -689,8 +792,13 @@ class ProductStore(
                 category = cleanCat,
                 search = cleanSearch
             )
-            if (!response.isSuccessful) return@withContext emptyList<com.example.data.database.ProductEntity>() to null
-            val dtos = response.body() ?: return@withContext emptyList<com.example.data.database.ProductEntity>() to null
+            if (!response.isSuccessful) {
+                val retryAfter = parseRetryAfterSeconds(response.headers())
+                return@withContext Result.failure(
+                    IllegalStateException("HTTP ${response.code()}" + if (retryAfter != null) " retry-after=${retryAfter}s" else "")
+                )
+            }
+            val dtos = response.body() ?: return@withContext Result.failure(IllegalStateException("HTTP empty body"))
             val (nextCursor, more) = parseCursorHeaders(response.headers())
             upsertProductPage(dtos)
             val entities = dtos.map { dto ->
@@ -725,11 +833,11 @@ class ProductStore(
                     moderationStatus = dto.moderationStatus ?: "unknown"
                 ).resolved()
             }
-            entities to (if (more) nextCursor else null)
+            Result.success(entities to (if (more) nextCursor else null))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) {
-            emptyList<com.example.data.database.ProductEntity>() to null
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 }

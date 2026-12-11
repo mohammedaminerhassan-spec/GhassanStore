@@ -16,23 +16,48 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
-class VoiceRecorder(private val context: Context) {
+class VoiceRecorder(
+    context: Context,
+    // M-18: hard cap enforced by the ticker (a forgotten press-and-hold
+    // recording otherwise runs until storage/disk guards stop it).
+    private val maxDurationSeconds: Int = 120
+) {
+    // M-18: never retain an Activity context for the recorder's lifetime
+    // (ChatScreen creates this in composition with the activity context).
+    private val context: Context = context.applicationContext
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
     private var outputFile: File? = null
-    private val tickerScope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var tickerScope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var tickerJob: Job? = null
+    // M-18: release() cancels the scope; recreate lazily so a recorder
+    // instance reused after release() (or after stopTicker races) does
+    // not launch its ticker into a dead scope.
+    private fun activeTickerScope(): kotlinx.coroutines.CoroutineScope {
+        val job = tickerScope.coroutineContext[Job]
+        if (job == null || job.isCancelled || !job.isActive) {
+            tickerScope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        }
+        return tickerScope
+    }
     private fun startTicker() {
         tickerJob?.cancel()
         _duration.value = 0
-        tickerJob = tickerScope.launch {
+        tickerJob = activeTickerScope().launch {
             val startedAt = System.currentTimeMillis()
             while (isActive) {
                 delay(250)
-                _duration.value = ((System.currentTimeMillis() - startedAt) / 1000L).toInt()
+                val elapsedSec = ((System.currentTimeMillis() - startedAt) / 1000L).toInt()
+                _duration.value = elapsedSec
                 // Live amplitude (was declared but never written — the ticker
                 // only updated duration, so `amplitude` was permanently 0).
                 _amplitude.value = try { recorder?.maxAmplitude ?: 0 } catch (_: Exception) { 0 }
+                // M-18: enforce the cap here — the only periodic hook.
+                if (elapsedSec >= maxDurationSeconds) {
+                    Log.w("VoiceRecorder", "max duration ${maxDurationSeconds}s reached, stopping")
+                    stopRecording()
+                    break
+                }
             }
         }
     }
@@ -57,6 +82,12 @@ class VoiceRecorder(private val context: Context) {
         }
     }
     fun startRecording(): File? {
+        // M-18: stop any active recording first instead of overwriting
+        // `recorder` and leaking the previous MediaRecorder/native sink.
+        if (_isRecording.value) {
+            try { stopRecording()?.delete() } catch (_: Exception) {}
+        }
+        stopPlaying()
         val destFile = File(context.cacheDir, "voice_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.m4a")
         outputFile = destFile
         val destPath = destFile.absolutePath
@@ -77,7 +108,9 @@ class VoiceRecorder(private val context: Context) {
             outputFile
         } catch (e: Exception) {
             Log.e("VoiceRecorder", "Start recording failed: ${e.message}")
-            try { recorder?.reset(); recorder?.release() } catch (_: Exception) {}
+            // M-17: separate tries — a throwing reset() must not skip release().
+            try { recorder?.reset() } catch (_: Exception) {}
+            try { recorder?.release() } catch (_: Exception) {}
             recorder = null
             try {
                 recorder = newRecorder().apply {
@@ -94,7 +127,8 @@ class VoiceRecorder(private val context: Context) {
                 startTicker()
                 outputFile
             } catch (_: Exception) {
-                try { recorder?.reset(); recorder?.release() } catch (_: Exception) {}
+                try { recorder?.reset() } catch (_: Exception) {}
+                try { recorder?.release() } catch (_: Exception) {}
                 recorder = null
                 null
             }
@@ -102,21 +136,27 @@ class VoiceRecorder(private val context: Context) {
     }
     fun stopRecording(): File? {
         stopTicker()
-        return try {
-            recorder?.apply {
-                stop()
-                release()
+        // M-17: stop() and release() each in their own try — stop() throws
+        // for a too-short recording, and the old combined try caught that
+        // only via the outer catch (release then ran, but a throwing
+        // release inside apply{stop();release()} could mask state). Now
+        // release always runs, independently.
+        val rec = recorder
+        recorder = null
+        var stoppedOk = true
+        if (rec != null) {
+            try { rec.stop() } catch (e: Exception) {
+                stoppedOk = false
+                Log.e("VoiceRecorder", "Stop failed: ${e.message}")
             }
-            recorder = null
-            _isRecording.value = false
+            try { rec.release() } catch (_: Exception) {}
+        }
+        _isRecording.value = false
+        return if (stoppedOk) {
             outputFile?.also { outputFile = null }
-        } catch (e: Exception) {
-            Log.e("VoiceRecorder", "Stop recording failed: ${e.message}")
-            try { recorder?.release() } catch (_: Exception) {}
-            recorder = null
+        } else {
             try { outputFile?.delete() } catch (_: Exception) {}
             outputFile = null
-            _isRecording.value = false
             null
         }
     }
@@ -185,11 +225,15 @@ class VoiceRecorder(private val context: Context) {
         }
     }
     fun stopPlaying() {
-        try {
-            player?.stop()
-            player?.release()
-        } catch (_: Exception) {}
+        // M-17: separate tries — stop() throws when the player is in an
+        // error/prepared state, which previously skipped release() and
+        // leaked the native player.
+        val p = player
         player = null
+        if (p != null) {
+            try { p.stop() } catch (_: Exception) {}
+            try { p.release() } catch (_: Exception) {}
+        }
         _isPlaying.value = false
     }
     fun release() {
@@ -197,8 +241,8 @@ class VoiceRecorder(private val context: Context) {
         try { stopRecording()?.delete() } catch (_: Exception) {}
         stopPlaying()
         stopTicker()
-        // Cancel the whole scope: a cancelled child job alone left the scope
-        // alive and every later startTicker() ran in a cancelled scope.
+        // Cancel the whole scope. M-18: activeTickerScope() recreates it
+        // lazily on the next startTicker(), so reuse after release() works.
         tickerScope.cancel()
     }
 }

@@ -42,7 +42,13 @@ class MediaStore(
         mimeType: String,
         privateMedia: Boolean = false,
         onProgress: ((Float) -> Unit)? = null,
-        kind: String = "product"
+        kind: String = "product",
+        // G-27 resume: a previously presigned object (persisted by the caller
+        // in its outbox row BEFORE the PUT) is completed first instead of
+        // re-uploading all bytes; onPresigned persists each new presign.
+        existingPresignKey: String = "",
+        existingPresignSize: Long = 0L,
+        onPresigned: ((objectKey: String, sizeBytes: Long) -> Unit)? = null
     ): String? = withContext(Dispatchers.IO) {
         var tempPath: String? = null
         fun discardTemp() {
@@ -56,7 +62,7 @@ class MediaStore(
             // which is what keeps a reel from costing the backend 16 MB of
             // memory and 32 MB of disk.
             if (!privateMedia) {
-                when (val direct = uploadDirect(fileUri, mimeType, onProgress, kind)) {
+                when (val direct = uploadDirect(fileUri, mimeType, onProgress, kind, existingPresignKey, existingPresignSize, onPresigned)) {
                     is DirectOutcome.Done -> return@withContext direct.url
                     is DirectOutcome.Failed -> {
                         android.util.Log.w(TAG, "direct upload failed: ${direct.reason}")
@@ -109,8 +115,31 @@ class MediaStore(
         sourceUri: String,
         mimeType: String,
         onProgress: ((Float) -> Unit)?,
-        kind: String
+        kind: String,
+        existingPresignKey: String = "",
+        existingPresignSize: Long = 0L,
+        onPresigned: ((objectKey: String, sizeBytes: Long) -> Unit)? = null
     ): DirectOutcome {
+        // G-27: a previous attempt already PUT the bytes — complete that
+        // exact object first instead of uploading them again.
+        if (existingPresignKey.isNotBlank() && existingPresignSize > 0L) {
+            val prior = try {
+                aiApiService.completeMedia(
+                    CompleteMediaRequestDto(objectKey = existingPresignKey, sizeBytes = existingPresignSize)
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Error) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (prior?.isSuccessful == true) {
+                val url = prior.body()?.cdnUrl?.takeIf { it.isNotBlank() }
+                if (url != null) return DirectOutcome.Done(url)
+            }
+            // Prior object missing/expired: fall through to a fresh presign.
+        }
         // The size is needed for the signature. A content:// URI that the
         // resolver can measure is streamed straight from the provider,
         // without the temporary copy the old path made.
@@ -148,6 +177,9 @@ class MediaStore(
         } catch (e: kotlinx.coroutines.CancellationException) {
             discardTemp()
             throw e
+        } catch (e: Error) {
+            discardTemp()
+            throw e
         } catch (t: Throwable) {
             discardTemp()
             return DirectOutcome.NotAvailable
@@ -178,6 +210,8 @@ class MediaStore(
             discardTemp()
             return DirectOutcome.Failed("file is larger than the signed limit (${signed.maxBytes})")
         }
+        // Persist BEFORE the PUT so a crash/retry completes this same object.
+        runCatching { onPresigned?.invoke(signed.objectKey, size) }
         val contentType = signed.contentType.ifBlank { mimeType }
         val baseBody: okhttp3.RequestBody = if (streamUri != null) {
             StreamingUriRequestBody(context, streamUri, contentType, size)
@@ -207,6 +241,9 @@ class MediaStore(
                 }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
+            discardTemp()
+            throw e
+        } catch (e: Error) {
             discardTemp()
             throw e
         } catch (t: Throwable) {
@@ -279,7 +316,14 @@ class MediaStore(
     } catch (t: Throwable) {
         null
     }
-    suspend fun uploadToCdn(localUri: String, kind: String = "product", onProgress: ((Float) -> Unit)? = null): String {
+    suspend fun uploadToCdn(
+        localUri: String,
+        kind: String = "product",
+        onProgress: ((Float) -> Unit)? = null,
+        existingPresignKey: String = "",
+        existingPresignSize: Long = 0L,
+        onPresigned: ((objectKey: String, sizeBytes: Long) -> Unit)? = null
+    ): String {
         if (localUri.isBlank()) return ""
         if (isRemoteUri(localUri)) return localUri
         val mime = detectMimeType(localUri)
@@ -287,7 +331,11 @@ class MediaStore(
             android.util.Log.w(TAG, "unsupported media, refusing to upload: $localUri")
             return ""
         }
-        return uploadMedia(localUri, mime, privateMedia = false, onProgress = onProgress, kind = kind)
+        return uploadMedia(
+            localUri, mime, privateMedia = false, onProgress = onProgress, kind = kind,
+            existingPresignKey = existingPresignKey, existingPresignSize = existingPresignSize,
+            onPresigned = onPresigned
+        )
             ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/uploads/") }
             ?: ""
     }
@@ -348,11 +396,44 @@ class MediaStore(
             else -> ""
         }
         if (byExtension.isNotEmpty()) return byExtension
+        // M-21: extension-less content URIs (".tmp" cache files from some
+        // providers) sniffed by magic bytes before giving up — otherwise
+        // SyncStore loops forever on an undetectable mime.
+        sniffMagicMimeType(uri)?.let { return it }
         if (!uri.startsWith("content://")) return ""
         val resolved = runCatching {
             context.contentResolver.getType(Uri.parse(uri))
         }.getOrNull().orEmpty()
         return if (resolved.isBlank() || resolved == "application/octet-stream") "" else resolved
+    }
+    private fun sniffMagicMimeType(uri: String): String? = try {
+        val stream: java.io.InputStream? = when {
+            uri.startsWith("content://") -> context.contentResolver.openInputStream(Uri.parse(uri))
+            uri.startsWith("file://") -> java.io.File(Uri.parse(uri).path ?: return null).inputStream()
+            uri.startsWith("/") -> java.io.File(uri).inputStream()
+            else -> null
+        }
+        stream?.use { input ->
+            val header = ByteArray(16)
+            val read = input.read(header)
+            if (read < 4) return@use null
+            fun ascii(offset: Int, len: Int): String =
+                String(header, offset, minOf(len, read - offset), Charsets.US_ASCII)
+            when {
+                read >= 12 && ascii(4, 4) == "ftyp" -> "video/mp4"
+                header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() -> "image/jpeg"
+                read >= 8 && header[0] == 0x89.toByte() && ascii(1, 3) == "PNG" -> "image/png"
+                ascii(0, 4) == "GIF8" -> "image/gif"
+                read >= 12 && ascii(0, 4) == "RIFF" && ascii(8, 4) == "WEBP" -> "image/webp"
+                ascii(0, 3) == "ID3" -> "audio/mpeg"
+                ascii(0, 4) == "OggS" -> "audio/ogg"
+                else -> null
+            }
+        }
+    } catch (e: Error) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
     suspend fun createReelOnServer(
         reelId: String,

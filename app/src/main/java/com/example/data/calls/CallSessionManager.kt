@@ -25,13 +25,15 @@ object CallSessionManager {
         val autoAccept: Boolean = false
     )
     sealed interface CallSignalEvent {
-        data class IncomingCall(val session: Session) : CallSignalEvent
+        // M-7: IncomingCall and AuthExpired deleted — no screen ever
+        // collected them (grep: only this file referenced them; screens
+        // observe `session`/`state` for incoming calls and ChatWsEvent
+        // carries auth expiry). Incoming delivery is via session state.
         data class PeerAccepted(val callId: Long, val channel: String) : CallSignalEvent
         data class PeerDeclined(val callId: Long) : CallSignalEvent
         data class PeerEnded(val callId: Long) : CallSignalEvent
         data class PeerMissed(val callId: Long) : CallSignalEvent
         data class CallFailed(val callId: Long, val reason: String) : CallSignalEvent
-        object AuthExpired : CallSignalEvent
     }
     private val _session = MutableStateFlow<Session?>(null)
     val session: StateFlow<Session?> = _session.asStateFlow()
@@ -43,18 +45,41 @@ object CallSessionManager {
     // the UI thread concurrently; the check-then-set in startIncoming raced
     // (double-ring / lost clear). All session+state mutations take this lock.
     private val lock = Any()
-    fun startOutgoing(session: Session) {
-        synchronized(lock) {
-            _session.value = session.copy(isOutgoing = true)
-            _state.value = State.RINGING
-            armRingingTimeout(session.callId)
+    /**
+     * H-2: returns false (busy-reject) when a different call is already
+     * ringing/connected, instead of silently overwriting that session.
+     * Re-starting the *same* callId is idempotent and returns true.
+     * Boolean return is safe for existing statement-position callers.
+     */
+    fun startOutgoing(session: Session): Boolean = synchronized(lock) {
+        val current = _session.value
+        if (_state.value != State.IDLE && current != null && current.callId != session.callId) {
+            postEvent(CallSignalEvent.CallFailed(session.callId, "busy"))
+            return false
         }
+        if (current != null && current.callId == session.callId &&
+            (_state.value == State.RINGING || _state.value == State.CONNECTED)
+        ) {
+            return true
+        }
+        _session.value = session.copy(isOutgoing = true)
+        _state.value = State.RINGING
+        armRingingTimeout(session.callId)
+        true
     }
     /** Returns false when another call is already in progress (busy). */
     fun startIncoming(session: Session): Boolean = synchronized(lock) {
         val current = _session.value
         if (_state.value != State.IDLE && current != null && current.callId != session.callId) {
             postEvent(CallSignalEvent.CallFailed(session.callId, "busy"))
+            // H-2 (manager side): auto-decline the busy incoming call on the
+            // backend so the caller stops ringing instead of waiting for a
+            // timeout nobody answers. The FCM receiver (G file) must not
+            // also respond; backend callee-busy is B's file — this only
+            // sends the normal decline for the rejected callId.
+            scope.launch {
+                try { CallRepository.respond(session.callId, false) } catch (_: Exception) {}
+            }
             return false
         }
         if (current != null && current.callId == session.callId &&
@@ -66,18 +91,38 @@ object CallSessionManager {
             // duplicate carries autoAccept (the user's accept tap).
             if (!current.autoAccept && session.autoAccept && _state.value == State.RINGING) {
                 _session.value = session.copy(isOutgoing = false)
-                postEvent(CallSignalEvent.IncomingCall(session.copy(isOutgoing = false)))
             }
             return true
         }
         _session.value = session.copy(isOutgoing = false)
         _state.value = State.RINGING
         armRingingTimeout(session.callId)
-        postEvent(CallSignalEvent.IncomingCall(session.copy(isOutgoing = false)))
         return true
     }
+    /**
+     * M-7: guarded connect — a stale/duplicate channel-join callback for an
+     * old call must not resurrect CONNECTED after that call was cleared or
+     * replaced. No-op when the session is gone, a different callId, or the
+     * state has already moved past RINGING for this call.
+     */
+    fun markConnected(callId: Long) {
+        synchronized(lock) {
+            if (_session.value?.callId != callId) return
+            if (_state.value != State.RINGING) return
+            ringingTimeout?.cancel()
+            ringingTimeout = null
+            _state.value = State.CONNECTED
+        }
+    }
+
+    /**
+     * Legacy unguarded entry kept for J screens (Voice/Video call sites
+     * still call this). Now at least refuses to conjure CONNECTED with no
+     * session at all; J should migrate to [markConnected]`(callId)`.
+     */
     fun markConnected() {
         synchronized(lock) {
+            if (_session.value == null) return
             ringingTimeout?.cancel()
             ringingTimeout = null
             _state.value = State.CONNECTED
@@ -111,7 +156,14 @@ object CallSessionManager {
         ringingTimeout = scope.launch {
             delay(60_000L)
             if (_state.value == State.RINGING && _session.value?.callId == callId) {
-                postEvent(CallSignalEvent.PeerEnded(callId))
+                // M-7: an *incoming* ring that expires unanswered is a missed
+                // call, not a peer hang-up. Outgoing expiry keeps PeerEnded
+                // (screens already handle it as "peer didn't answer").
+                if (_session.value?.isOutgoing == false) {
+                    postEvent(CallSignalEvent.PeerMissed(callId))
+                } else {
+                    postEvent(CallSignalEvent.PeerEnded(callId))
+                }
                 clear()
             }
         }

@@ -146,7 +146,7 @@ inline void appendInteger(std::string &out, T v)
 // Streaming JSON writer: builds the response body directly into one string
 // with no intermediate value tree (no per-field std::string copies, no map nodes).
 // This is the write-side counterpart of the simdjson request parser
-// (JsonIn/FastDoc): simdjson itself is parse-only, so outbound JSON is
+// (JsonIn): simdjson itself is parse-only, so outbound JSON is
 // produced here with the same table-driven escaping + to_chars numbers as
 // appendAny above. Usage:
 //   JsonBuilder b;

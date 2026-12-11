@@ -55,19 +55,36 @@ fun MerchantsScreen(
     val allMerchants by viewModel.allMerchants.collectAsStateWithLifecycle()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableIntStateOf(0) }
-    val filteredMerchants = remember(allMerchants, searchQuery, selectedTab, currentUser?.id) {
-        val list = allMerchants
-            .filter { it.id != currentUser?.id }
-            .filter { searchQuery.isEmpty() || it.name.contains(searchQuery, ignoreCase = true) }
-        when (selectedTab) {
-            1 -> list.sortedByDescending { it.followersCount }
-            2 -> list.reversed()
-            else -> list
+    var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
+    // Filter/sort off the main thread (produceState on Default): was a
+    // composition-time remember over the whole merchant list. (Paging to a
+    // MerchantStore-backed source remains a note for the data shard — the
+    // local list is already windowed below via visibleMerchantLimit.)
+    val filteredMerchants by produceState(
+        initialValue = emptyList<com.example.data.database.MerchantEntity>(),
+        allMerchants, searchQuery, selectedTab, currentUser?.id
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val list = allMerchants
+                .filter { it.id != currentUser?.id }
+                .filter { searchQuery.isEmpty() || it.name.contains(searchQuery, ignoreCase = true) }
+            when (selectedTab) {
+                1 -> list.sortedByDescending { it.followersCount }
+                2 -> list.reversed()
+                else -> list
+            }
         }
     }
-    val listState = rememberLazyListState()
+    var merchantsLoaded by remember { mutableStateOf(false) }
+    LaunchedEffect(allMerchants) { if (allMerchants.isNotEmpty()) merchantsLoaded = true }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(900)
+        merchantsLoaded = true
+    }
+    val listState = androidx.compose.runtime.saveable.rememberSaveable(saver = androidx.compose.foundation.lazy.LazyListState.Saver) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
     var visibleMerchantLimit by remember(searchQuery, selectedTab) { mutableIntStateOf(40) }
     var lastPrefetchKey by remember(searchQuery, selectedTab) { mutableStateOf("") }
     val displayedMerchants = remember(filteredMerchants, visibleMerchantLimit) {
@@ -84,7 +101,10 @@ fun MerchantsScreen(
                         if (visibleMerchantLimit <= filteredMerchants.size) {
                             visibleMerchantLimit += 40
                         }
-                        viewModel.loadMoreMerchants()
+                        // While searching, filter locally only — pulling
+                        // more server pages mid-search re-sorts the visible
+                        // window under the user.
+                        if (searchQuery.isBlank()) viewModel.loadMoreMerchants()
                     }
                 }
             }
@@ -150,6 +170,18 @@ fun MerchantsScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = { Text("ابحث عن متجر...", fontSize = 14.sp, color = LocalAppColors.current.onSurfaceMuted) },
                     singleLine = true,
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(48.dp)) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "مسح البحث",
+                                    tint = LocalAppColors.current.onSurfaceMuted,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    },
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedBorderColor = Color.Transparent,
                         focusedBorderColor = Color.Transparent,
@@ -170,6 +202,7 @@ fun MerchantsScreen(
                 val isSelected = selectedTab == index
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(AppRadius.pill))
                         .background(
                             if (isSelected) Brush.linearGradient(listOf(Purple1, Purple2))
@@ -179,7 +212,8 @@ fun MerchantsScreen(
                             ))
                         )
                         .clickable { selectedTab = index }
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
                         label,
@@ -196,6 +230,19 @@ fun MerchantsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (filteredMerchants.isEmpty() && !merchantsLoaded) {
+                items(4) {
+                    com.example.ui.components.ShimmerEffectHost {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(150.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .shimmerEffect()
+                        )
+                    }
+                }
+            }
             items(displayedMerchants, key = { it.id }) { merchant ->
                 MerchantCard(
                     merchant = merchant,
@@ -206,7 +253,7 @@ fun MerchantsScreen(
                     onClick = { onMerchantClick(merchant.id) }
                 )
             }
-            if (filteredMerchants.isEmpty()) {
+            if (filteredMerchants.isEmpty() && merchantsLoaded) {
                 item {
                     Box(
                         modifier = Modifier
@@ -269,7 +316,8 @@ private fun MerchantCard(
             ) {
                 if (coverUrl.isNotBlank()) {
                     AsyncImage(
-                        model = rememberThumbRequest(coverUrl, 720),
+                        // Non-square cover request (was square thumb crop).
+                        model = rememberPosterRequest(coverUrl, 720, 280),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

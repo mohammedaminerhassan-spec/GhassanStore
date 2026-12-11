@@ -97,6 +97,13 @@ private val PLANS = listOf(
     )
 )
 
+/** Standard Context→Activity unwrap (no shared helper exists in ui/). */
+private tailrec fun Context.findActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubscriptionScreen(
@@ -111,29 +118,56 @@ fun SubscriptionScreen(
     val scope = rememberCoroutineScope()
     var selectedPlan by remember { mutableStateOf<Plan?>(null) }
     var confirmCancel by remember { mutableStateOf(false) }
+    var paymentInFlight by remember { mutableStateOf(false) }
+    // Entitlement/plans are indeterminate until the server answers: the old
+    // code flashed the free plan (and purchasable fallback prices) at
+    // paying users on every entry.
+    var statusResolved by remember { mutableStateOf(false) }
+    var plansLoaded by remember { mutableStateOf(false) }
+    var plansTimedOut by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        viewModel.checkSubscriptionStatus()
+        viewModel.checkSubscriptionStatus(
+            onSuccess = { statusResolved = true },
+            onError = { statusResolved = true }
+        )
         viewModel.loadSubscriptionPlans()
+        kotlinx.coroutines.delay(6_000)
+        if (!statusResolved) statusResolved = true
+        if (!plansLoaded) plansTimedOut = true
     }
     val serverPlans by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
-    val displayPlans = serverPlans.mapNotNull { sp ->
-        val local = PLANS.firstOrNull { it.id == sp.id }
-        Plan(
-            id = sp.id,
-            title = sp.name.ifBlank { local?.title ?: sp.id },
-            subtitle = local?.subtitle ?: "",
-            price = if (sp.price % 1.0 == 0.0) sp.price.toInt().toString() else sp.price.toString(),
-            period = when (sp.interval) {
-                "month" -> "MAD / شهر"
-                "year" -> "MAD / سنة"
-                else -> local?.period ?: ""
-            },
-            badge = local?.badge,
-            features = sp.features.ifEmpty { local?.features ?: emptyList() },
-            recommended = sp.id == "premium_monthly"
-        )
-    }.ifEmpty { PLANS }
+    LaunchedEffect(serverPlans) {
+        if (serverPlans.isNotEmpty()) {
+            plansLoaded = true
+            plansTimedOut = false
+        }
+    }
+    val displayPlans = remember(serverPlans) {
+        val monthly = serverPlans.firstOrNull { it.interval == "month" }
+        val yearly = serverPlans.firstOrNull { it.interval == "year" }
+        val yearlySaves = monthly != null && yearly != null && monthly.price * MONTHS_PER_YEAR > yearly.price
+        val recommendedId = if (yearlySaves) yearly?.id else monthly?.id
+        serverPlans.mapNotNull { sp ->
+            val local = PLANS.firstOrNull { it.id == sp.id }
+            Plan(
+                id = sp.id,
+                title = sp.name.ifBlank { local?.title ?: sp.id },
+                subtitle = local?.subtitle ?: "",
+                price = if (sp.price % 1.0 == 0.0) sp.price.toInt().toString() else sp.price.toString(),
+                period = when (sp.interval) {
+                    "month" -> "${sp.currency} / شهر"
+                    "year" -> "${sp.currency} / سنة"
+                    else -> local?.period ?: ""
+                },
+                badge = local?.badge,
+                features = sp.features.ifEmpty { local?.features ?: emptyList() },
+                recommended = sp.id == recommendedId
+            )
+        }
+        // No fabricated fallback catalogue: until the server plan list
+        // arrives, purchasable cards are not rendered at all.
+    }
 
     // A payment needs the server. Show the shared offline banner (the same
     // behaviour as dashboard/chat) and keep the action disabled while offline.
@@ -178,7 +212,13 @@ fun SubscriptionScreen(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
         ) {
             OfflineBanner(isOffline = isOffline, onRetry = {
-                viewModel.checkSubscriptionStatus()
+                statusResolved = false
+                plansTimedOut = false
+                viewModel.checkSubscriptionStatus(
+                    onSuccess = { statusResolved = true },
+                    onError = { statusResolved = true }
+                )
+                viewModel.loadSubscriptionPlans()
             })
 
             Column(
@@ -215,7 +255,18 @@ fun SubscriptionScreen(
                 )
             }
 
-            if (isPremium) {
+            if (!statusResolved) {
+                GsCard {
+                    Row(
+                        Modifier.padding(AppSpacing.lg),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Text("جاري التحقق من حالة اشتراكك…")
+                    }
+                }
+            } else if (isPremium) {
                 ActiveSubscriptionCard(planId = subscriptionPlan, onCancel = { confirmCancel = true })
             } else {
                 FreePlanCard()
@@ -228,13 +279,49 @@ fun SubscriptionScreen(
                 modifier = Modifier.padding(top = AppSpacing.sm)
             )
 
-            displayPlans.forEach { plan ->
-                PlanCard(
-                    plan = plan,
-                    isCurrent = isPremium && subscriptionPlan == plan.id,
-                    isOffline = isOffline,
-                    onSubscribe = { selectedPlan = plan }
-                )
+            if (!plansLoaded && !plansTimedOut) {
+                repeat(2) {
+                    GsCard {
+                        Column(
+                            Modifier.padding(AppSpacing.lg),
+                            verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                        ) {
+                            Box(Modifier.fillMaxWidth().height(18.dp).background(MaterialTheme.colorScheme.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(6.dp)))
+                            Box(Modifier.fillMaxWidth(0.6f).height(34.dp).background(MaterialTheme.colorScheme.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(6.dp)))
+                            repeat(3) {
+                                Box(Modifier.fillMaxWidth(0.85f).height(14.dp).background(MaterialTheme.colorScheme.surfaceVariant, androidx.compose.foundation.shape.RoundedCornerShape(6.dp)))
+                            }
+                        }
+                    }
+                }
+            } else if (displayPlans.isEmpty()) {
+                GsCard {
+                    Column(
+                        Modifier.padding(AppSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+                    ) {
+                        Text("تعذر تحميل خطط الاشتراك", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "تحقق من الاتصال وحاول مرة أخرى — لن تعرض أسعاراً مؤقتة قد تكون غير صحيحة.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(onClick = {
+                            plansTimedOut = false
+                            viewModel.loadSubscriptionPlans()
+                        }) { Text("إعادة المحاولة") }
+                    }
+                }
+            } else {
+                displayPlans.forEach { plan ->
+                    PlanCard(
+                        plan = plan,
+                        isCurrent = isPremium && subscriptionPlan == plan.id,
+                        isOffline = isOffline,
+                        actionsEnabled = statusResolved,
+                        onSubscribe = { selectedPlan = plan }
+                    )
+                }
             }
 
             SecurityNote()
@@ -245,13 +332,37 @@ fun SubscriptionScreen(
     selectedPlan?.let { plan ->
         PaymentConfirmationDialog(
             plan = plan,
+            isInFlight = paymentInFlight,
             onDismiss = { selectedPlan = null },
             onConfirm = {
+                if (paymentInFlight) return@PaymentConfirmationDialog
+                paymentInFlight = true
+                // Watchdog: the controller is single-flight and returns
+                // silently (no callbacks) if an order is already being
+                // created elsewhere — never leave the dialog locked forever.
+                scope.launch {
+                    kotlinx.coroutines.delay(10_000)
+                    if (paymentInFlight) paymentInFlight = false
+                }
+                val activity = context.findActivity()
+                if (activity == null) {
+                    paymentInFlight = false
+                    scope.launch { snackbar.showSnackbar("تعذر فتح PayPal من هذه الشاشة") }
+                    return@PaymentConfirmationDialog
+                }
                 viewModel.initiatePayPalPayment(
-                    context = context,
+                    activity = activity,
                     planId = plan.id,
-                    onSuccess = { selectedPlan = null },
+                    onSuccess = {
+                        paymentInFlight = false
+                        selectedPlan = null
+                    },
                     onError = { msg ->
+                        // Release the screen lock on error too; the
+                        // controller only clears its pending order after a
+                        // confirmed-active capture, so a failed create can
+                        // be retried from this same dialog.
+                        paymentInFlight = false
                         selectedPlan = null
                         scope.launch { snackbar.showSnackbar(msg) }
                     }
@@ -264,7 +375,7 @@ fun SubscriptionScreen(
         AlertDialog(
             onDismissRequest = { confirmCancel = false },
             title = { Text("إلغاء الاشتراك", style = MaterialTheme.typography.titleMedium) },
-            text = { Text("هل تريد فعلاً إلغاء اشتراكك؟ ستفقد مزايا الخطة الاحترافية.", style = MaterialTheme.typography.bodyMedium) },
+            text = { Text("هل تريد فعلاً إلغاء اشتراكك؟ يمكنك إلغاء التجديد في أي وقت من هذه الشاشة، وستتوقف مزايا الخطة الاحترافية وفق حالة حسابك على الخادم.", style = MaterialTheme.typography.bodyMedium) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmCancel = false
@@ -306,7 +417,10 @@ private fun ActiveSubscriptionCard(planId: String, onCancel: () -> Unit) {
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Text(
-                        "يتم تجديد الفوترة تلقائياً • يمكنك الإلغاء في أي وقت",
+                        // No next-billing date is exposed by the VM yet
+                        // (cross-note: I to surface currentPeriodEnd), so
+                        // nothing about renewal timing is claimed here.
+                        "يمكنك إلغاء الاشتراك في أي وقت",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                     )
@@ -336,7 +450,7 @@ private fun FreePlanCard() {
 }
 
 @Composable
-private fun PlanCard(plan: Plan, isCurrent: Boolean, isOffline: Boolean, onSubscribe: () -> Unit) {
+private fun PlanCard(plan: Plan, isCurrent: Boolean, isOffline: Boolean, actionsEnabled: Boolean = true, onSubscribe: () -> Unit) {
     GsCard(
         containerColor = if (plan.recommended) MaterialTheme.colorScheme.surfaceVariant
         else MaterialTheme.colorScheme.surface
@@ -356,7 +470,17 @@ private fun PlanCard(plan: Plan, isCurrent: Boolean, isOffline: Boolean, onSubsc
                     )
                 }
                 plan.badge?.let {
-                    AssistChip(onClick = {}, label = { Text(it, style = MaterialTheme.typography.labelSmall) })
+                    // Passive badge, not a chip: chips imply a tap action.
+                    Surface(
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(AppRadius.pill),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = AppSpacing.sm, vertical = 4.dp)
+                        )
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
@@ -388,9 +512,13 @@ private fun PlanCard(plan: Plan, isCurrent: Boolean, isOffline: Boolean, onSubsc
                 }
             } else {
                 PrimaryButton(
-                    text = if (isOffline) "الاشتراك يتطلب اتصالاً بالإنترنت" else "الاشتراك عبر PayPal — دفع آمن",
+                    text = when {
+                        isOffline -> "الاشتراك يتطلب اتصالاً بالإنترنت"
+                        !actionsEnabled -> "جاري التحقق من حالة اشتراكك…"
+                        else -> "الاشتراك عبر PayPal — دفع آمن"
+                    },
                     onClick = onSubscribe,
-                    enabled = !isOffline,
+                    enabled = !isOffline && actionsEnabled,
                     icon = Icons.Default.Lock
                 )
             }
@@ -447,10 +575,12 @@ private fun SecurityNote() {
 }
 
 @Composable
-private fun PaymentConfirmationDialog(plan: Plan, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+private fun PaymentConfirmationDialog(plan: Plan, isInFlight: Boolean = false, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     var agreed by remember { mutableStateOf(false) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        // Not dismissible while a PayPal order is being created/handed off:
+        // backing out mid-flight orphaned the pending order flow.
+        onDismissRequest = { if (!isInFlight) onDismiss() },
         icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null) },
         title = { Text("تأكيد الدفع — PayPal", style = MaterialTheme.typography.titleMedium) },
         text = {
@@ -484,13 +614,23 @@ private fun PaymentConfirmationDialog(plan: Plan, onDismiss: () -> Unit, onConfi
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm, enabled = agreed) {
-                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+            Button(onClick = onConfirm, enabled = agreed && !isInFlight) {
+                if (isInFlight) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
                 Spacer(Modifier.width(AppSpacing.sm))
-                Text("تأكيد وادفع — ${plan.price} ${plan.period}")
+                Text(if (isInFlight) "جاري إنشاء طلب PayPal…" else "تأكيد وادفع — ${plan.price} ${plan.period}")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء") } }
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isInFlight) { Text("إلغاء") }
+        }
     )
 }
 

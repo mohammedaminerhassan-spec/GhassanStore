@@ -1,15 +1,14 @@
 package com.example.core.util
-fun isEmailIdentifier(input: String): Boolean = input.trim().contains('@')
-fun isPhoneIdentifier(input: String): Boolean {
-    val t = input.trim()
-    return t.isNotEmpty() && !t.contains('@')
-}
+// F-58: hoisted — previously recompiled on every invocation.
+private val PHONE_STRIP_REGEX = Regex("[\\s\\-()]+")
 fun normalizeMoroccanPhone(raw: String): String {
-    var p = raw.trim().replace(Regex("[\\s\\-()]+"), "")
+    var p = raw.trim().replace(PHONE_STRIP_REGEX, "")
     if (p.isEmpty()) return p
     if (p.startsWith("+212")) return p
     if (p.startsWith("00212")) return "+" + p.removePrefix("00")
-    if (p.startsWith("212") && p.length in 12..13) return "+$p"
+    // F-58: tightened — "212" + 10-digit local number (leading 0) previously
+    // produced "+2120…"; require the 9-digit national number form.
+    if (p.startsWith("212") && p.length == 12 && (p[3] == '6' || p[3] == '7')) return "+$p"
     if ((p.startsWith("06") || p.startsWith("07")) && p.length == 10) {
         return "+212" + p.substring(1)
     }

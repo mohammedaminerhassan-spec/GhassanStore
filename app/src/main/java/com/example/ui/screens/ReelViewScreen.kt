@@ -32,6 +32,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.ui.viewmodel.ShopViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.async
 @Composable
 fun ReelViewScreen(
     reelId: String,
@@ -49,8 +50,9 @@ fun ReelViewScreen(
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val followingIds by viewModel.followingIds.collectAsStateWithLifecycle()
-    var showComments by remember { mutableStateOf(false) }
+    var showComments by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var isLoadingReel by remember(reelId) { mutableStateOf(currentReel == null) }
+    var retryKey by remember(reelId) { mutableIntStateOf(0) }
     val context = LocalContext.current
     // Sharing is a pure, stateless action: everything comes from the observed
     // reel. Only the chooser is local, and a missing target must never crash.
@@ -58,17 +60,11 @@ fun ReelViewScreen(
         {
             val target = currentReel
             if (target != null) {
-                val mediaUrl = com.example.core.util.MediaUtils.resolveMediaUrl(target.videoUri)
                 val caption = buildString {
                     append("شاهد هذا الريلز")
                     if (target.merchantName.isNotBlank()) append(" من ${target.merchantName}")
                     if (target.description.isNotBlank()) append(": ${target.description.take(160)}")
                     append("\n\nرابط الريلز: https://ghassanstore.ma/reel/${target.id}")
-                    // Only share public links; local content/file URIs are meaningless
-                    // outside this device.
-                    if (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://")) {
-                        append("\nالفيديو: $mediaUrl")
-                    }
                 }
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
@@ -81,21 +77,31 @@ fun ReelViewScreen(
             }
         }
     }
-    LaunchedEffect(reelId) {
+    LaunchedEffect(reelId, retryKey) {
         // No outer "reel == null" guard: when the ReelView destination is
         // reused with new arguments (launchSingleTop) the captured reel is the
         // PREVIOUS one, so the fetch was skipped and an uncached reel showed
         // "not available". first{} with a timeout handles both cases.
         isLoadingReel = true
         try {
-            // Let Room's first query resolve before hitting the network. A reel
-            // already cached on-device should open without another server request.
-            val cached = kotlinx.coroutines.withTimeoutOrNull(1_500L) {
-                reelFlow.first { it != null }
+            // Race the Room cache against the network fetch instead of
+            // serialising them: cold deep-links used to wait the full 1.5s
+            // cache timeout before the request even started. A fast cache
+            // hit cancels the fetch; a miss awaits it.
+            val cacheDeferred = async {
+                kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                    reelFlow.first { it != null }
+                }
             }
+            val fetchDeferred = async {
+                viewModel.fetchReelById(reelId)
+            }
+            val cached = cacheDeferred.await()
             if (cached == null) {
-                val fetched = viewModel.fetchReelById(reelId)
+                val fetched = fetchDeferred.await()
                 if (!fetched) android.util.Log.w("ReelViewScreen", "could not fetch reel=$reelId")
+            } else {
+                fetchDeferred.cancel()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -138,7 +144,10 @@ fun ReelViewScreen(
                     "قد يكون قيد المراجعة أو لم تتم مزامنته بعد",
                     color = Color.White.copy(alpha = 0.7f)
                 )
-                Button(onClick = onBack, modifier = Modifier.padding(top = 16.dp)) {
+                Button(onClick = { retryKey++ }, modifier = Modifier.padding(top = 16.dp)) {
+                    Text("إعادة المحاولة")
+                }
+                Button(onClick = onBack) {
                     Text("رجوع")
                 }
             }
@@ -147,7 +156,8 @@ fun ReelViewScreen(
             onClick = onBack,
             modifier = Modifier
                 .align(Alignment.TopStart)
-                .padding(top = 40.dp, start = 16.dp)
+                .statusBarsPadding()
+                .padding(top = 8.dp, start = 16.dp)
                 .size(48.dp)
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f), CircleShape)
         ) {
@@ -162,7 +172,8 @@ fun ReelViewScreen(
             enabled = currentReel != null,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 40.dp, end = 16.dp)
+                .statusBarsPadding()
+                .padding(top = 8.dp, end = 16.dp)
                 .size(48.dp)
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f), CircleShape)
         ) {

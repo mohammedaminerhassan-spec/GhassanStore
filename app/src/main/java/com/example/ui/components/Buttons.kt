@@ -110,6 +110,7 @@ fun SelectableChip(
             borderColor = unselectedBorderColor,
             selectedBorderColor = selectedBorderColor
         ),
-        modifier = modifier
+        // 48dp minimum touch target (FilterChip default height is ~32dp).
+        modifier = modifier.heightIn(min = 48.dp)
     )
 }

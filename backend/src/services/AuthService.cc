@@ -55,6 +55,7 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
     // Uniform user schema (same fields as /me's appendUserJson), serialized
     // once here with JsonBuilder -- no value tree crosses to controllers.
     std::string name = user.name;
+    std::string phone = user.phone;
     std::string avatar = user.avatarUri;
     std::string cover;
     std::string accountType = "personal";
@@ -67,7 +68,7 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
     try {
         if (db_) {
             auto meta = db_->execSqlSync(
-                "SELECT name, COALESCE(avatar_uri,'') AS avatar_uri, COALESCE(cover_uri,'') AS cover_uri, "
+                "SELECT name, COALESCE(phone,'') AS phone, COALESCE(avatar_uri,'') AS avatar_uri, COALESCE(cover_uri,'') AS cover_uri, "
                 "COALESCE(is_verified,false) AS is_verified, COALESCE(has_subscription,false) AS has_subscription, "
                 "COALESCE(is_banned,false) AS is_banned, COALESCE(is_google_account,false) AS is_google_account, "
                 "COALESCE(account_type,'personal') AS account_type, "
@@ -80,19 +81,15 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
                     try { return f.isNull() ? fb : f.template as<std::string>(); } catch (...) { return fb; }
                 };
                 const auto boolOr = [](const auto& f, bool fb) {
-                    if (f.isNull()) return fb;
-                    // libpq reports booleans as text ("t"/"f") and as<bool>()
-                    // may not parse that (throwing, or returning false for
-                    // "t"): consult both forms, explicit text wins.
-                    try {
-                        const std::string s = f.template as<std::string>();
-                        if (s == "t" || s == "true" || s == "1") return true;
-                        if (s == "f" || s == "false" || s == "0") return false;
-                    } catch (...) {}
-                    try { return f.template as<bool>(); } catch (...) {}
-                    return fb;
+                    // Single canonical parser (AuthGuard.h): string-first,
+                    // fail-visible via `known`. Never Field::as<bool>() first.
+                    bool known = false;
+                    const bool v = ::utils::parsePgBool(f, known);
+                    return known ? v : fb;
                 };
                 const std::string dbName = strOr(row["name"], "");
+                const std::string dbPhone = strOr(row["phone"], "");
+                if (!dbPhone.empty()) phone = dbPhone;
                 const std::string dbAvatar = strOr(row["avatar_uri"], "");
                 const std::string dbCover = strOr(row["cover_uri"], "");
                 const std::string acctType = strOr(row["account_type"], "personal");
@@ -114,7 +111,7 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
     {
         ::utils::JsonBuilder u;
         u.beginObj().strField("id", userId).strField("email", user.email).strField("name", name)
-         .strField("phone", user.phone).strField("avatar_uri", avatar).strField("avatar_url", avatar)
+         .strField("phone", phone).strField("avatar_uri", avatar).strField("avatar_url", avatar)
          .strField("cover_uri", cover)
          .boolField("is_verified", isVerified).boolField("has_subscription", hasSub)
          .boolField("is_banned", isBanned).boolField("is_google_account", isGoogle)
@@ -129,12 +126,14 @@ AuthResult AuthService::buildSuccess(const std::string& userId, const UserFields
     if (r.accessToken.empty() || r.refreshToken.empty()) {
         return {false,"","","","session_persistence_failed",{}};
     }
-    // A transient DB failure while storing the refresh token must not turn a
-    // successful login into "invalid credentials". The access token is still
-    // valid; refresh will simply be unavailable until the next login.
+    // A DB failure while storing the refresh token FAILS the login: issuing
+    // an access token whose paired refresh token was never persisted would
+    // strand the client at access-token expiry with no way to rotate (and
+    // would silently desync the token family). Callers map this to a 503.
     if (!storeRefreshToken(userId, r.refreshToken)) {
         LOG_WARN << "auth: refresh-token persistence failed for user=" << userId
-                 << "; issuing access token without offline refresh";
+                 << "; failing login instead of issuing an unpaired access token";
+        return {false,"","","","session_persistence_failed",{},{}};
     }
     r.ok = true;
     return r;
@@ -162,6 +161,28 @@ static BanState accountBanState(const std::shared_ptr<drogon::orm::DbClient>& db
 }
 static inline std::string normalizePhoneAuth(const std::string& in) {
     return ::utils::normalizePhone(in);
+}
+// OAuth avatar allowlist for Facebook/Firebase picture claims: the general
+// public-media allowlist (MediaCleanup) OR a known OAuth CDN host, https
+// only, no userinfo. Anything else is dropped by callers, never stored.
+static bool isAllowedOAuthAvatar(const std::string& url) {
+    if (url.empty()) return true;
+    if (::utils::MediaCleanup::isAllowedPublicMediaReference(url, false)) return true;
+    if (url.rfind("https://", 0) != 0) return false;
+    std::string host = url.substr(8);
+    const auto end = host.find_first_of("/?#");
+    if (end != std::string::npos) host = host.substr(0, end);
+    if (host.empty() || host.find('@') != std::string::npos) return false;
+    const auto colon = host.find(':');
+    if (colon != std::string::npos) host = host.substr(0, colon);
+    for (auto& c : host) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto endsWith = [&host](const char* suffix) {
+        const std::string s(suffix);
+        return host.size() > s.size() && host.compare(host.size() - s.size(), s.size(), s) == 0 &&
+               host[host.size() - s.size() - 1] == '.';
+    };
+    return host == "graph.facebook.com" || host == "platform-lookaside.fbsbx.com" ||
+           endsWith(".fbcdn.net") || endsWith(".facebook.com") || endsWith(".googleusercontent.com");
 }
 AuthResult AuthService::loginNormal(const std::string& identifier, const std::string& password) {
     try {
@@ -250,14 +271,23 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
         normalizedEmail.erase(normalizedEmail.find_last_not_of(" \t\n\r") + 1);
         for (auto &c : normalizedEmail) c = std::tolower((unsigned char)c);
         const std::string normalizedPhone = normalizePhoneAuth(phone);
-        std::string storedHash;
-        if (!services::PasswordService::hash(password, storedHash)) {
-            return {false,"","","","Password hashing failure",{}};
-        }
+        // Duplicate check BEFORE the (expensive) Argon2id hash: a repeat
+        // signup must not burn a full KDF derivation just to be rejected.
+        // The INSERT ... ON CONFLICT DO NOTHING below stays the race guard.
         try {
             auto dup = db_->execSqlSync("SELECT 1 FROM merchants WHERE lower(email)=$1", normalizedEmail);
             if (!dup.empty()) return {false,"","","","email_already_exists",{}};
         } catch (...) {}
+        try {
+            if (!normalizedPhone.empty()) {
+                auto dupPhone = db_->execSqlSync("SELECT 1 FROM merchants WHERE phone=$1 LIMIT 1", normalizedPhone);
+                if (!dupPhone.empty()) return {false,"","","","phone_in_use",{}};
+            }
+        } catch (...) {}
+        std::string storedHash;
+        if (!services::PasswordService::hash(password, storedHash)) {
+            return {false,"","","","Password hashing failure",{}};
+        }
         const std::string id = drogon::utils::getUuid();
         try {
             const std::string phoneToStore = normalizedPhone.empty() ? phone : normalizedPhone;
@@ -266,6 +296,18 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
                 "VALUES ($1,$2,$3,$4,'','',$5) ON CONFLICT DO NOTHING RETURNING id",
                 id, name, phoneToStore, normalizedEmail, storedHash);
             if (res.empty()) {
+                // Race guard fired: distinguish email vs phone conflict by
+                // re-selecting (pre-checks passed moments ago, so this is a
+                // concurrent signup winning one of the unique keys).
+                bool emailTaken = false, phoneTaken = false;
+                try {
+                    emailTaken = !db_->execSqlSync("SELECT 1 FROM merchants WHERE lower(email)=$1 LIMIT 1", normalizedEmail).empty();
+                    if (!emailTaken && !normalizedPhone.empty())
+                        phoneTaken = !db_->execSqlSync("SELECT 1 FROM merchants WHERE phone=$1 LIMIT 1", normalizedPhone).empty();
+                } catch (...) {}
+                if (phoneTaken && !emailTaken) return {false,"","","","phone_in_use",{}};
+                if (!emailTaken && !phoneTaken)
+                    LOG_WARN << "signupNormal: insert conflicted but neither email nor phone re-select matched (concurrent delete?)";
                 return {false,"","","","email_already_exists",{}};
             }
             std::string newId = res[0]["id"].as<std::string>();
@@ -274,6 +316,15 @@ AuthResult AuthService::signupNormal(const std::string& email, const std::string
         } catch (const std::exception& e) {
             std::string msg = e.what();
             if (msg.find("duplicate") != std::string::npos || msg.find("unique") != std::string::npos) {
+                bool emailTaken = false, phoneTaken = false;
+                try {
+                    emailTaken = !db_->execSqlSync("SELECT 1 FROM merchants WHERE lower(email)=$1 LIMIT 1", normalizedEmail).empty();
+                    if (!emailTaken && !normalizedPhone.empty())
+                        phoneTaken = !db_->execSqlSync("SELECT 1 FROM merchants WHERE phone=$1 LIMIT 1", normalizedPhone).empty();
+                } catch (...) {}
+                if (phoneTaken && !emailTaken) return {false,"","","","phone_in_use",{}};
+                if (!emailTaken && !phoneTaken)
+                    LOG_WARN << "signupNormal: unique-violation conflict but neither email nor phone re-select matched";
                 return {false,"","","","email_already_exists",{}};
             }
             return {false,"","","","internal_error",{}};
@@ -355,8 +406,11 @@ AuthResult AuthService::loginGoogle(const std::string& idToken, const std::strin
                         if (linked.empty()) return {false,"","","","account_exists",{}};
                     } catch (...) { return {false,"","","","internal_error",{}}; }
                 }
-                if (accountBanState(db_, id) == BanState::Banned)
-                    return {false,"","","","Account suspended",{}};
+                {
+                    const BanState pre = accountBanState(db_, id);
+                    if (pre != BanState::Ok)
+                        return {false,"","","", pre == BanState::Banned ? "Account suspended" : "service_unavailable",{}};
+                }
                 try {
                     db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3 AND COALESCE(account_type,'personal')='personal'", effName, effAvatar, id);
                 } catch (...) {}
@@ -390,9 +444,17 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
     }
     static ::utils::CircuitBreaker fbBreaker(5, std::chrono::seconds(30));
     if (!fbBreaker.allow()) return {false,"","","","Facebook service unavailable",{}};
+    // Single terminal breaker note per login: the flow makes up to three
+    // Graph calls, and noting each outcome let a later 200 erase an earlier
+    // failure (and vice versa) while leaking the HalfOpen probe slot. The
+    // ProbeGuard is dismissed by the first terminal note; if no call reaches
+    // a terminal state the guard destructor simply frees the probe slot.
+    ::utils::CircuitBreaker::ProbeGuard probeGuard(fbBreaker);
+    bool fbNoted = false;
     auto noteFbResult = [&](long code) {
-        if (code == 200) fbBreaker.onSuccess();
-        else if (code == 0 || code >= 500) fbBreaker.onFailure();
+        if (fbNoted) return;
+        if (code == 200) { fbBreaker.onSuccess(); fbNoted = true; probeGuard.dismiss(); }
+        else if (code == 0 || code >= 500 || code == 401 || code == 403) { fbBreaker.onFailure(); fbNoted = true; probeGuard.dismiss(); }
     };
     try {
         ::utils::HttpClient hc;
@@ -475,6 +537,7 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
         if (email.empty() || email.size() > 200) return {false,"","","","Invalid Facebook token",{}};
         if (fbName.size() > 200) return {false,"","","","Invalid Facebook profile",{}};
         if (fbAvatar.size() > 2048) return {false,"","","","Invalid Facebook profile",{}};
+        if (!fbAvatar.empty() && !isAllowedOAuthAvatar(fbAvatar)) fbAvatar.clear();
         std::string name = fbName.empty() ? email.substr(0, email.find('@')) : fbName;
         std::string id;
         try {
@@ -545,8 +608,11 @@ AuthResult AuthService::loginFacebook(const std::string& accessToken) {
                         if (linked.empty()) return {false,"","","","account_exists",{}};
                     } catch (...) { return {false,"","","","internal_error",{}}; }
                 }
-                if (accountBanState(db_, id) == BanState::Banned)
-                    return {false,"","","","Account suspended",{}};
+                {
+                    const BanState pre = accountBanState(db_, id);
+                    if (pre != BanState::Ok)
+                        return {false,"","","", pre == BanState::Banned ? "Account suspended" : "service_unavailable",{}};
+                }
                 try {
                     db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3 AND COALESCE(account_type,'personal')='personal'", name, fbAvatar, id);
                 } catch (...) {}
@@ -676,7 +742,8 @@ static std::string fetchGoogleCerts(bool forceRefresh) {
             if (v3.code == 200 && !v3.body.empty()) {
                 fetched = v3.body;
                 ok = true;
-            } else if (v1.code == 0 || v1.code >= 500 || v3.code == 0 || v3.code >= 500) {
+            } else if (v1.code == 0 || v1.code >= 500 || v1.code == 401 || v1.code == 403 ||
+                       v3.code == 0 || v3.code >= 500 || v3.code == 401 || v3.code == 403) {
                 breaker.onFailure();
             }
         }
@@ -744,7 +811,7 @@ static std::string fetchFirebaseCerts(bool forceRefresh) {
             ok = true;
         } else {
             LOG_WARN << "firebase-verify: cert fetch code=" << r.code;
-            if (r.code == 0 || r.code >= 500) breaker.onFailure();
+            if (r.code == 0 || r.code >= 500 || r.code == 401 || r.code == 403) breaker.onFailure();
         }
     } catch (...) {
         breaker.onFailure();
@@ -793,6 +860,8 @@ bool AuthService::verifyFirebaseIdToken(const std::string& idToken, std::string&
         if (sub.empty()) { LOG_WARN << "firebase-verify: missing sub"; return false; }
         long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         if (j.get("exp",0).asInt64() < now) { LOG_WARN << "firebase-verify: expired"; return false; }
+        if (j.isMember("iat") && j["iat"].isNumeric() && j.get("iat",0).asInt64() > now + 60) { LOG_WARN << "firebase-verify: iat in future"; return false; }
+        if (j.isMember("nbf") && j["nbf"].isNumeric() && j.get("nbf",0).asInt64() > now + 60) { LOG_WARN << "firebase-verify: nbf in future"; return false; }
         // Firebase phone-only accounts have no email/email_verified claim.
         // Rejecting them made "sign in with Google/phone" fail randomly
         // depending on which provider the Firebase account used.
@@ -853,6 +922,7 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
     std::string phoneClaim;
     if (!verifyFirebaseIdToken(idToken, email, name, avatar, nullptr, &sub, &phoneClaim)) return {false,"","","","Invalid Firebase token",{}};
     if (name.size() > 200 || avatar.size() > 2048 || email.size() > 200) return {false,"","","","Invalid Firebase token",{}};
+    if (!avatar.empty() && !isAllowedOAuthAvatar(avatar)) avatar.clear();
     try {
         if (sub.empty()) return {false,"","","","Invalid Firebase token",{}};
         std::string id;
@@ -888,8 +958,11 @@ AuthResult AuthService::loginFirebase(const std::string& idToken) {
                     auto lk = db_->execSqlSync("SELECT 1 FROM auth_identities WHERE user_id=$1 LIMIT 1", id);
                     if (lk.empty()) return {false,"","","","account_exists",{}};
                 }
-                if (accountBanState(db_, id) == BanState::Banned)
-                    return {false,"","","","Account suspended",{}};
+                {
+                    const BanState pre = accountBanState(db_, id);
+                    if (pre != BanState::Ok)
+                        return {false,"","","", pre == BanState::Banned ? "Account suspended" : "service_unavailable",{}};
+                }
                 try { db_->execSqlSync("UPDATE merchants SET name=$1, avatar_uri=$2 WHERE id=$3 AND COALESCE(account_type,'personal')='personal'", name, avatar, id); } catch (...) {}
             }
         } else {
@@ -1054,8 +1127,9 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
         }
         std::string email = res[0]["email"].as<std::string>();
         std::string jti = jtiOf(refreshToken);
+        std::shared_ptr<drogon::orm::Transaction> trx;
         try {
-            auto trx = db_->newTransaction();
+            trx = db_->newTransaction();
             if (!trx) return out;
             try { trx->execSqlSync("SET LOCAL statement_timeout='10s'"); } catch (...) {}
             // Advisory lock under a savepoint: a swallowed failure here would
@@ -1128,10 +1202,57 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
                         // token within seconds. Revoking the family there logs
                         // the user out everywhere; keep the family for a short
                         // grace window and revoke only a later replay.
-                        constexpr long long kReuseGraceSec = 60;
+                        constexpr long long kReuseGraceSec = 15;
                         if (consumedAgeSec >= 0 && consumedAgeSec <= kReuseGraceSec) {
                             LOG_WARN << "Refresh reuse within grace window (" << consumedAgeSec
-                                     << "s) - not revoking family for user " << userId;
+                                     << "s) for user " << userId << " - rotating within family";
+                            // Grace rotation: the presented token was already
+                            // consumed; its successor may have been lost when
+                            // the client crashed before persisting it. A
+                            // plain failure here made the client retry the
+                            // dead token until the window lapsed and the
+                            // whole family was revoked (observed live).
+                            // Instead tombstone the family's current token
+                            // and issue a fresh pair in the same family; the
+                            // successor's holder receives the same grace
+                            // treatment on its next refresh.
+                            if (!famId.empty() && famId.size() <= 128 && hasRefreshFamilyColumn()) {
+                                std::shared_ptr<drogon::orm::Transaction> gtrx;
+                                try {
+                                    gtrx = db_->newTransaction();
+                                    if (gtrx) {
+                                        gtrx->execSqlSync("SET LOCAL statement_timeout='10s'");
+                                        gtrx->execSqlSync(
+                                            "INSERT INTO refresh_token_reuse(token_hash, user_id, family_id, consumed_at) "
+                                            "SELECT token_hash, user_id, family_id, NOW() FROM refresh_tokens "
+                                            "WHERE user_id=$1 AND family_id=$2 ON CONFLICT DO NOTHING",
+                                            userId, famId);
+                                        gtrx->execSqlSync(
+                                            "DELETE FROM refresh_tokens WHERE user_id=$1 AND family_id=$2",
+                                            userId, famId);
+                                        std::string graceRefresh = jwt_->generateRefreshToken(userId);
+                                        std::string graceAccess = graceRefresh.empty()
+                                            ? std::string{} : jwt_->generateAccessToken(userId, email);
+                                        if (!graceRefresh.empty() && !graceAccess.empty()) {
+                                            gtrx->execSqlSync(
+                                                "INSERT INTO refresh_tokens (id,user_id,token_hash,expires_at,family_id) VALUES ($1,$2,$3,NOW() + INTERVAL '" + std::to_string(refreshTokenTtlDays()) + " days',$4)",
+                                                drogon::utils::getUuid(), userId, sha256Hex(graceRefresh), famId);
+                                            if (commitAndWait(gtrx)) {
+                                                out.accessToken = graceAccess;
+                                                out.refreshToken = graceRefresh;
+                                                out.userId = userId;
+                                                out.ok = true;
+                                                return out;
+                                            }
+                                        } else {
+                                            try { gtrx->rollback(); } catch (...) {}
+                                        }
+                                    }
+                                } catch (...) {
+                                    if (gtrx) { try { gtrx->rollback(); } catch (...) {} }
+                                }
+                            }
+                            return out;  // grace failure must not revoke the family
                         } else if (!famId.empty() && famId.size() <= 128) {
                             db_->execSqlSync(
                                 "DELETE FROM refresh_tokens WHERE user_id=$1 AND family_id=$2",
@@ -1231,6 +1352,12 @@ AuthService::RefreshResult AuthService::refreshAccessRotating(const std::string&
             out.ok = true;
             return out;
         } catch (...) {
+            // Explicit rollback: mid-rotation the old token row may already
+            // be deleted inside this transaction; rolling back restores it
+            // so the client can retry the same refresh token. (Relying on
+            // the destructor alone leaves an aborted transaction to async
+            // cleanup while the caller immediately retries.)
+            if (trx) { try { trx->rollback(); } catch (...) {} }
             return out;
         }
     } catch (...) { return out; }
@@ -1266,6 +1393,7 @@ bool AuthService::verifyGoogleIdToken(const std::string& idToken, std::string& o
         if (exp <= 0 || exp < now) { LOG_WARN << "google-verify: expired/missing exp"; return false; }
         long iat = j.get("iat", 0).asInt64();
         if (iat > 0 && iat > now + 60) { LOG_WARN << "google-verify: iat in future"; return false; }
+        if (j.isMember("nbf") && j["nbf"].isNumeric() && j.get("nbf",0).asInt64() > now + 60) { LOG_WARN << "google-verify: nbf in future"; return false; }
         std::string aud = j.get("aud","").asString();
         if (aud.empty()) return false;
         const char* expectedAud = std::getenv("GOOGLE_CLIENT_ID");

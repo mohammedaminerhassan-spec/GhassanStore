@@ -1,10 +1,9 @@
 package com.example.ui.viewmodel
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.example.core.domain.Result
 import com.example.core.security.StorageKeys
-import com.example.domain.repository.PayPalRepository
+import com.example.data.ai.repository.PayPalRepositoryImpl
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -16,7 +15,7 @@ import kotlinx.coroutines.launch
 class ShopPayPalController(
     private val scope: CoroutineScope,
     private val secureStorage: com.example.core.security.SecureStorage,
-    private val payPalRepository: PayPalRepository
+    private val payPalRepository: PayPalRepositoryImpl
 ) {
     private val _isPremium = MutableStateFlow(false)
     val isPremium: StateFlow<Boolean> = _isPremium.asStateFlow()
@@ -46,7 +45,7 @@ class ShopPayPalController(
     private val _isCapturingOrder = MutableStateFlow(false)
     val isCapturingOrder: StateFlow<Boolean> = _isCapturingOrder.asStateFlow()
     fun initiatePayPalPayment(
-        context: Context,
+        activity: android.app.Activity,
         planId: String,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
@@ -62,14 +61,13 @@ class ShopPayPalController(
                         secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, pendingPayPalOrderId)
                         secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, pendingPlanId)
                         try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.data.approvalUrl)))
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.data.approvalUrl)))
                             onSuccess()
                         } catch (_: Exception) {
                             onError("تعذر فتح صفحة PayPal")
                         }
                     }
                     is Result.Error -> onError("تعذر إنشاء طلب PayPal")
-                    is Result.Loading -> {}
                 }
             } finally {
                 _isCreatingOrder.value = false
@@ -87,21 +85,20 @@ class ShopPayPalController(
             try {
                 when (val result = payPalRepository.captureOrder(orderId)) {
                     is Result.Success -> {
-                        pendingPayPalOrderId = ""
-                        pendingPlanId = ""
-                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "")
-                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "")
-                        checkSubscriptionStatus(onSuccess)
+                        // Pending is cleared only AFTER the status check
+                        // confirms (see checkSubscriptionStatus): if the
+                        // status call fails, the pending order stays so the
+                        // deep-link capture can be retried.
+                        checkSubscriptionStatus(onSuccess, onError)
                     }
                     is Result.Error -> onError("تعذر تأكيد الدفع")
-                    is Result.Loading -> {}
                 }
             } finally {
                 _isCapturingOrder.value = false
             }
         }
     }
-    fun checkSubscriptionStatus(onSuccess: (() -> Unit)? = null) {
+    fun checkSubscriptionStatus(onSuccess: (() -> Unit)? = null, onError: ((String) -> Unit)? = null) {
         scope.launch {
             when (val result = payPalRepository.getSubscriptionStatus()) {
                 is Result.Success -> {
@@ -111,13 +108,24 @@ class ShopPayPalController(
                     secureStorage.putBoolean(StorageKeys.IS_PREMIUM, sub.active)
                     secureStorage.putString(StorageKeys.SUBSCRIPTION_PLAN, sub.planId)
                     if (sub.active) secureStorage.putLong(StorageKeys.PREMIUM_SINCE, System.currentTimeMillis())
+                    // Confirm-then-clear: only drop the pending order once the
+                    // server confirms an ACTIVE subscription (a failed or
+                    // still-inactive status keeps it retryable via the
+                    // deep-link capture path).
+                    if (sub.active) {
+                        pendingPayPalOrderId = ""
+                        pendingPlanId = ""
+                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "")
+                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "")
+                    }
                     onSuccess?.invoke()
                 }
                 is Result.Error -> {
-                    // A failed status check is not a success: do not invoke
-                    // onSuccess (capturePayPalOrder forwards it to the user).
+                    // Surface the failure instead of silently swallowing it:
+                    // capturePayPalOrder's caller needs to know the payment
+                    // could not be confirmed (pending order is kept).
+                    onError?.invoke("تعذر تأكيد حالة الاشتراك")
                 }
-                is Result.Loading -> {}
             }
         }
     }
@@ -144,7 +152,6 @@ class ShopPayPalController(
                     onDone?.invoke(true)
                 }
                 is Result.Error -> onDone?.invoke(false)
-                is Result.Loading -> {}
             }
         }
     }

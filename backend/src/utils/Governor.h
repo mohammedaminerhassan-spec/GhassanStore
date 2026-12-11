@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include "Config.h"  // strictEnvInt: the single strict env parser (H-8/H-10)
 
 namespace utils
 {
@@ -66,9 +67,21 @@ class Governor
 
     // Built-in defaults must match the GOVERNOR_*_LIMIT defaults in
     // docker-compose.yml so env-less runs and compose runs cannot diverge.
+    //
+    // Light = 192 retained-slot math (M-1): DB-backed Light endpoints (feeds
+    // on the read pool) can retain at most queue+threads slots
+    // (READ_QUEUE_CAPACITY 128 queued + 8 running = 136 in WorkerPools
+    // defaults). The old 1024 admitted ~890 requests past retention that
+    // were then queue-rejected 503 anyway — class assignment theatre.
+    // 192 = 136 retained + margin for the genuinely cheap in-memory
+    // cache-hit path, which should not be throttled to exactly 136.
+    // Beyond 192, DB-backed Light requests shed at the Governor (with
+    // class-aware Retry-After, RequestOffload H-7) instead of piling into
+    // worker queues. Env override (GOVERNOR_LIGHT_LIMIT) still wins;
+    // compose parity requires docker-compose.yml :-1024 -> :-192.
     struct Limits
     {
-        int light{1024};
+        int light{192};
         int normal{64};
         int heavy{12};
         int bulk{1};
@@ -162,6 +175,11 @@ class Governor
         {
             return held_;
         }
+        // Admission class, for class-aware Retry-After on rejection (H-7).
+        Class cls() const
+        {
+            return class_;
+        }
 
       private:
         Class class_;
@@ -173,26 +191,20 @@ class Governor
     // admit(), so it must never be reconfigured at runtime.
     void configureFromEnv()
     {
+        // Startup-only invariant: limits_ is read lock-free by admit(), so
+        // this (the only writer) must run once before workers start and
+        // never again (see declaration comment above).
         Limits l = limits_;
-        if (const char* e = std::getenv("GOVERNOR_LIGHT_LIMIT")) {
-            try { int v = std::stoi(e); if (v > 0) l.light = std::min(v, 100000); } catch (...) {}
-        }
-        if (const char* e = std::getenv("GOVERNOR_NORMAL_LIMIT")) {
-            try { int v = std::stoi(e); if (v > 0) l.normal = std::min(v, 10000); } catch (...) {}
-        }
-        if (const char* e = std::getenv("GOVERNOR_HEAVY_LIMIT")) {
-            try { int v = std::stoi(e); if (v > 0) l.heavy = std::min(v, 1000); } catch (...) {}
-        }
-        if (const char* e = std::getenv("GOVERNOR_BULK_LIMIT")) {
-            try { int v = std::stoi(e); if (v > 0) l.bulk = std::min(v, 100); } catch (...) {}
-        }
+        l.light = static_cast<int>(strictEnvInt("GOVERNOR_LIGHT_LIMIT", l.light, 1, 100000));
+        l.normal = static_cast<int>(strictEnvInt("GOVERNOR_NORMAL_LIMIT", l.normal, 1, 10000));
+        l.heavy = static_cast<int>(strictEnvInt("GOVERNOR_HEAVY_LIMIT", l.heavy, 1, 1000));
+        l.bulk = static_cast<int>(strictEnvInt("GOVERNOR_BULK_LIMIT", l.bulk, 1, 100));
         limits_ = l;
+        LOG_INFO << "[Governor] effective limits light=" << l.light << " normal=" << l.normal
+                 << " heavy=" << l.heavy << " bulk=" << l.bulk;
     }
-
-    Limits limits() const
-    {
-        return limits_;
-    }
+    // limits() accessor deleted (H-8 dead symbol, zero callers): effective
+    // values are logged by configureFromEnv() above.
 
     Stats stats() const
     {

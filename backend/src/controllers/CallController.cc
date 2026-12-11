@@ -85,29 +85,40 @@ void CallController::expireStaleRingingCalls() noexcept {
     try {
         auto db = g_db ? g_db : drogon::app().getDbClient();
         if (!db) return;
-        auto stale = db->execSqlSync(
-            "UPDATE calls SET status='missed' "
-            "WHERE status='ringing' AND ring_expires_at IS NOT NULL AND ring_expires_at < NOW() "
-            "RETURNING id, caller_id, callee_id"
-        );
-        for (auto& row : stale) {
-            long long callId = 0;
-            std::string callerId, calleeId;
-            try { callId = row["id"].as<long long>(); } catch (...) {}
-            try { callerId = row["caller_id"].as<std::string>(); } catch (...) {}
-            try { calleeId = row["callee_id"].as<std::string>(); } catch (...) {}
-            ::utils::JsonBuilder wsB;
-            wsB.beginObj().strField("type", "call_missed").intField("call_id", callId).endObj();
-            const std::string ws = wsB.take();
-            if (!callerId.empty()) ChatWsController::sendToUser(callerId, ws);
-            if (!calleeId.empty() && calleeId != callerId)
-                ChatWsController::sendToUser(calleeId, ws);
-            LOG_INFO << "call_missed: expired call id=" << callId;
+        // Batch-capped: a single unbounded UPDATE over a large stale backlog
+        // holds row locks on every expired call at once. Expire in bounded
+        // batches (200/batch, ≤10 batches per sweep; the 30 s cadence in
+        // main drains any remainder promptly).
+        std::size_t expiredTotal = 0;
+        for (int batch = 0; batch < 10; ++batch) {
+            auto part = db->execSqlSync(
+                "UPDATE calls SET status='missed' WHERE ctid IN ("
+                "  SELECT ctid FROM calls WHERE status='ringing' "
+                "  AND ring_expires_at IS NOT NULL AND ring_expires_at < NOW() "
+                "  ORDER BY ring_expires_at ASC LIMIT 200) "
+                "RETURNING id, caller_id, callee_id");
+            const std::size_t partSize = part.size();
+            expiredTotal += partSize;
+            for (auto& row : part) {
+                long long callId = 0;
+                std::string callerId, calleeId;
+                try { callId = row["id"].as<long long>(); } catch (...) {}
+                try { callerId = row["caller_id"].as<std::string>(); } catch (...) {}
+                try { calleeId = row["callee_id"].as<std::string>(); } catch (...) {}
+                ::utils::JsonBuilder wsB;
+                wsB.beginObj().strField("type", "call_missed").intField("call_id", callId).endObj();
+                const std::string ws = wsB.take();
+                if (!callerId.empty()) ChatWsController::sendToUser(callerId, ws);
+                if (!calleeId.empty() && calleeId != callerId)
+                    ChatWsController::sendToUser(calleeId, ws);
+                LOG_INFO << "call_missed: expired call id=" << callId;
+            }
+            if (partSize < 200) break;
         }
-        if (!stale.empty()) {
+        if (expiredTotal > 0) {
             int current = s_activeRingingCalls.load(std::memory_order_relaxed);
             while (current > 0) {
-                const int next = std::max(0, current - static_cast<int>(stale.size()));
+                const int next = std::max(0, current - static_cast<int>(expiredTotal));
                 if (s_activeRingingCalls.compare_exchange_weak(current, next,
                         std::memory_order_relaxed, std::memory_order_relaxed)) break;
             }
@@ -178,6 +189,20 @@ void CallController::createBlocking(const HttpRequestPtr& req, std::function<voi
             auto calleeOnly = db->execSqlSync("SELECT 1 FROM merchants WHERE id=$1 AND is_banned=false", calleeId);
             if (calleeOnly.empty()) { auto r = ::utils::jsonError("callee not found"); r->setStatusCode(k404NotFound); cb(r); return; }
             auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return;
+        }
+        // Callee-busy gate (mirrors the Agora-token participant predicates:
+        // status IN ('ringing','accepted')): a callee already ringing
+        // (unexpired) or in an accepted call — in either participant role —
+        // rejects new initiations instead of stacking ringing calls.
+        {
+            auto busy = db->execSqlSync(
+                "SELECT 1 FROM calls WHERE (caller_id=$1 OR callee_id=$1) "
+                "AND (status='accepted' OR (status='ringing' "
+                "AND (ring_expires_at IS NULL OR ring_expires_at > NOW()))) LIMIT 1",
+                calleeId);
+            if (!busy.empty()) {
+                auto r = ::utils::jsonError("call_busy"); r->setStatusCode(k409Conflict); cb(r); return;
+            }
         }
         std::string callerName = parties[0]["caller_name"].isNull() ? std::string("Caller") : parties[0]["caller_name"].as<std::string>();
         if (callerName.empty()) callerName = "Caller";
@@ -272,9 +297,11 @@ void CallController::respondBlocking(const HttpRequestPtr& req, std::function<vo
             auto r = ::utils::jsonError("forbidden"); r->setStatusCode(k403Forbidden); cb(r); return;
         }
         std::string status = (action=="accept" ? "accepted" : "declined");
+        // ring_expires_at is authoritative even if the 30 s sweep has not
+        // run yet: an expired ringing call can no longer be accepted.
         auto changed = action == "accept"
-            ? db->execSqlSync("UPDATE calls SET status='accepted', accepted_at=COALESCE(accepted_at,NOW()) WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' RETURNING id", std::to_string(callId), userId)
-            : db->execSqlSync("UPDATE calls SET status='declined' WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' RETURNING id", std::to_string(callId), userId);
+            ? db->execSqlSync("UPDATE calls SET status='accepted', accepted_at=COALESCE(accepted_at,NOW()) WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' AND (ring_expires_at IS NULL OR ring_expires_at > NOW()) RETURNING id", std::to_string(callId), userId)
+            : db->execSqlSync("UPDATE calls SET status='declined' WHERE id=$1::bigint AND callee_id=$2 AND status='ringing' AND (ring_expires_at IS NULL OR ring_expires_at > NOW()) RETURNING id", std::to_string(callId), userId);
         if (changed.empty()) { auto r = ::utils::jsonError("call_not_ringing"); r->setStatusCode(k409Conflict); cb(r); return; }
         decActiveRinging();
         std::string callerId = chk[0]["caller_id"].as<std::string>();

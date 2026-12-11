@@ -91,6 +91,10 @@ data class PushRegisterRequestDto(
 data class AgoraTokenRequestDto(
     @Json(name = "channel") val channel: String = "",
     @Json(name = "channel_name") val channel_name: String = "",
+    // M-8: DEPRECATED wire field. The backend derives the RTC uid from
+    // the authenticated user and ignores this value; kept only for wire
+    // compatibility (CallRepository always sends 0). Do not read it back
+    // as the join uid — AgoraTokenResponseDto.uid is authoritative.
     @Json(name = "uid") val uid: Long = 0
 ) {
     constructor(channelName: String, uid: Long = 0) : this(channel = channelName, channel_name = channelName, uid = uid)

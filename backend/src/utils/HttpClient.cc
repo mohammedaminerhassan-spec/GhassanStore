@@ -1,42 +1,49 @@
 #include "HttpClient.h"
 
-#include <drogon/HttpClient.h>
-#include <drogon/HttpRequest.h>
-#include <drogon/HttpResponse.h>
-#include <drogon/utils/Utilities.h>
-#include <trantor/net/EventLoopThreadPool.h>
+#include <curl/curl.h>
 
 #include <arpa/inet.h>
 #include <sys/socket.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cctype>
 #include <charconv>
-#include <chrono>
-#include <future>
-#include <memory>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <string_view>
-#include <thread>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace utils {
 namespace {
 
-constexpr std::size_t kMaxResponseBodyBytes = 16ULL * 1024ULL * 1024ULL;
-// Redirect policy (accepted): redirects are NOT followed. A 3xx response is
-// returned to the caller as-is and treated as failure (code != 200) by every
-// caller. Do not add implicit following: provider/media endpoints here are
-// fixed or allowlisted, and silent following would widen the SSRF surface.
-constexpr std::size_t kMaxClientLoops = 4;
-inline std::size_t clientLoopCount() {
-    unsigned hc = std::thread::hardware_concurrency();
-    if (hc == 0) hc = 2;
-    return std::clamp<std::size_t>(hc, 2, kMaxClientLoops);
+// C-2 streaming byte caps, enforced DURING transfer (write callback aborts
+// past the limit; the over-cap body is never assigned to the response):
+//   probes (getRange / HEAD) ...... 4KB range window
+//   JSON/provider calls ........... 2MB
+//   video-ish GET/POST URLs ....... 10MB
+// Redirect policy (accepted): redirects are NOT followed (same as the old
+// Drogon transport). A 3xx is returned as-is; callers treat code != 200 as
+// failure. Concurrency is bounded by the caller worker pools, which
+// WorkerPools sizes from the cgroup CPU quota (utils::cgroupCpuQuota) —
+// the old Drogon loop pool is gone, so no separate loop count remains (M-8).
+constexpr std::size_t kProbeMaxBodyBytes = 4096;
+constexpr std::size_t kDefaultMaxBodyBytes = 2ULL * 1024ULL * 1024ULL;
+constexpr std::size_t kVideoMaxBodyBytes = 10ULL * 1024ULL * 1024ULL;
+
+bool looksLikeVideoUrl(std::string_view url) {
+    const auto q = url.find_first_of("?#");
+    const std::string_view path = q == std::string_view::npos ? url : url.substr(0, q);
+    const auto dot = path.rfind('.');
+    if (dot == std::string_view::npos) return false;
+    std::string ext(path.substr(dot));
+    for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".mp4" || ext == ".mov" || ext == ".webm" || ext == ".mkv" ||
+           ext == ".m4v" || ext == ".3gp" || ext == ".3g2";
+}
+std::size_t bodyLimitFor(const std::string& url) {
+    return looksLikeVideoUrl(url) ? kVideoMaxBodyBytes : kDefaultMaxBodyBytes;
 }
 
 struct ParsedUrl {
@@ -51,7 +58,6 @@ struct ParsedUrl {
 // callers pass provider/CDN/allowlisted-media URLs, and literal-target
 // watering holes are the concrete exposure).
 bool isBlockedLiteralHost(std::string host) {
-    // Strip port and IPv6 brackets for the literal checks.
     if (!host.empty() && host.front() == '[') {
         const auto rb = host.find(']');
         if (rb == std::string::npos) return true;
@@ -74,22 +80,21 @@ bool isBlockedLiteralHost(std::string host) {
         if (b[0] == 169 && b[1] == 254) return true;
         if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;
         if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) return true;
-        if (b[0] >= 224) return true;  // multicast + reserved
+        if (b[0] >= 224) return true;
         return false;
     }
     if (inet_pton(AF_INET6, host.c_str(), b) == 1) {
         bool allZero = true;
         for (int i = 0; i < 16; ++i)
             if (b[i] != 0) { allZero = false; break; }
-        if (allZero) return true;  // :: unspecified
+        if (allZero) return true;
         bool loopback = true;
         for (int i = 0; i < 15; ++i)
             if (b[i] != 0) { loopback = false; break; }
-        if (loopback && b[15] == 1) return true;  // ::1
-        if ((b[0] & 0xFE) == 0xFC) return true;   // fc00::/7 unique-local
-        if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true;  // fe80::/10 link-local
-        if (b[0] == 0xFF) return true;            // multicast
-        // IPv4-mapped: classify by embedded IPv4.
+        if (loopback && b[15] == 1) return true;
+        if ((b[0] & 0xFE) == 0xFC) return true;
+        if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return true;
+        if (b[0] == 0xFF) return true;
         bool mapped = true;
         for (int i = 0; i < 10; ++i)
             if (b[i] != 0) { mapped = false; break; }
@@ -110,35 +115,27 @@ ParsedUrl parseUrl(std::string_view url) {
     ParsedUrl out;
     const auto schemeEnd = url.find("://");
     if (schemeEnd == std::string_view::npos) return out;
-
     std::string scheme(url.substr(0, schemeEnd));
-    for (char& c : scheme) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
+    for (char& c : scheme) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     if (scheme != "http" && scheme != "https") return out;
-
     const auto hostStart = schemeEnd + 3;
     if (hostStart >= url.size()) return out;
-
     const auto pathStart = url.find_first_of("/?#", hostStart);
     const std::size_t hostEnd = pathStart == std::string_view::npos ? url.size() : pathStart;
     std::string hostPart(url.substr(hostStart, hostEnd - hostStart));
-    // Userinfo in the authority is rejected: credentials in a fetch URL are
-    // either a leak or a host-parse confusion vector, never legitimate here.
     if (hostPart.empty() || hostPart.find('@') != std::string::npos) return out;
     for (char& c : hostPart) {
         if (c != ':' && c != '[' && c != ']')
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     if (isBlockedLiteralHost(hostPart)) return out;
-
     out.baseUrl = scheme + "://" + hostPart;
     if (pathStart == std::string_view::npos) {
         out.pathAndQuery = "/";
     } else {
         std::size_t pathEnd = url.size();
         if (url[pathStart] == '#') {
-            pathEnd = pathStart;  // fragment-only: no path
+            pathEnd = pathStart;
             out.pathAndQuery = "/";
         } else {
             const auto frag = url.find('#', pathStart);
@@ -152,189 +149,179 @@ ParsedUrl parseUrl(std::string_view url) {
     return out;
 }
 
-std::string reqResultToString(drogon::ReqResult r) {
-    switch (r) {
-        case drogon::ReqResult::Ok: return {};
-        case drogon::ReqResult::BadResponse: return "bad response from peer";
-        case drogon::ReqResult::NetworkFailure: return "network failure";
-        case drogon::ReqResult::BadServerAddress: return "bad server address";
-        case drogon::ReqResult::Timeout: return "request timed out";
-        case drogon::ReqResult::HandshakeError: return "TLS handshake error";
-        case drogon::ReqResult::InvalidCertificate: return "invalid TLS certificate";
-        case drogon::ReqResult::EncryptionFailure: return "TLS encryption failure";
-        default: return "http client error";
-    }
-}
-
-void applyHeaderLines(const drogon::HttpRequestPtr& req, const std::vector<std::string>& headers) {
+// Validates caller header lines (same CR/LF smuggling rules as before) and
+// returns clean "Key: Value" lines for CURLOPT_HTTPHEADER.
+std::vector<std::string> sanitizeHeaderLines(const std::vector<std::string>& headers) {
+    std::vector<std::string> out;
+    out.reserve(headers.size());
     for (const auto& line : headers) {
         const auto colon = line.find(':');
         if (colon == std::string::npos || colon == 0) continue;
         std::string key = line.substr(0, colon);
         while (!key.empty() && (key.back() == ' ' || key.back() == '\t')) key.pop_back();
         std::size_t valStart = colon + 1;
-        while (valStart < line.size() && (line[valStart] == ' ' || line[valStart] == '\t')) {
-            ++valStart;
-        }
+        while (valStart < line.size() && (line[valStart] == ' ' || line[valStart] == '\t')) ++valStart;
         std::string val = line.substr(valStart);
         while (!val.empty() && (val.back() == '\r' || val.back() == '\n')) val.pop_back();
-        // Interior CR/LF or whitespace/control in the key would smuggle a
-        // second header line; drop the header instead of forwarding it.
         if (key.find_first_of(" \t\r\n") != std::string::npos ||
             val.find_first_of("\r\n") != std::string::npos) continue;
-
-        std::string lowerKey = key;
-        for (char& c : lowerKey) {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
-        if (lowerKey == "content-type") {
-            req->setContentTypeString(val);
-        } else {
-            req->addHeader(std::move(key), std::move(val));
-        }
+        out.push_back(key + ": " + val);
     }
+    return out;
 }
 
-class ClientPool {
-public:
-    static ClientPool& instance() {
-        static ClientPool pool;
-        return pool;
+struct Sink {
+    std::string body;
+    std::size_t maxBody{0};
+    bool overflow{false};
+    long long contentLength{-1};
+    std::string contentType;
+    bool captureContentType{false};
+    bool expectBody{true};
+};
+std::size_t writeCb(void* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
+    Sink* s = static_cast<Sink*>(userdata);
+    const std::size_t n = size * nmemb;
+    if (s->overflow) return 0;
+    if (s->expectBody && s->body.size() + n > s->maxBody) {
+        s->overflow = true;
+        return 0;  // abort transfer; body is never assigned over-cap
     }
-
-    drogon::HttpClientPtr acquire(const std::string& baseUrl) {
-        // Round-robin across loops: hash affinity pinned every request to a
-        // host (e.g. all Gemini calls) onto ONE event-loop thread, so one
-        // slow callback stalled all of that host's traffic. Round-robin
-        // accepts per-loop keep-alive pools (one client per host per loop)
-        // in exchange for spreading callback work across all loops.
-        const std::size_t idx = rr_.fetch_add(1, std::memory_order_relaxed) % loopCount_;
-        trantor::EventLoop* loop = loops_.getLoop(idx);
-        std::lock_guard<std::mutex> lock(mu_[idx]);
-        auto& map = clients_[idx];
-        auto it = map.find(baseUrl);
-        if (it != map.end()) return it->second;
-
-        // Bound distinct-host growth (caller-supplied URLs): evict an
-        // arbitrary idle entry; in-flight requests hold their own shared_ptr.
-        if (map.size() >= 64) map.erase(map.begin());
-        auto client = drogon::HttpClient::newHttpClient(baseUrl, loop);
-        map.emplace(baseUrl, client);
-        return client;
+    if (s->expectBody) s->body.append(static_cast<const char*>(ptr), n);
+    return n;
+}
+std::size_t headerCb(void* ptr, std::size_t size, std::size_t nmemb, void* userdata) {
+    Sink* s = static_cast<Sink*>(userdata);
+    const std::size_t n = size * nmemb;
+    const char* data = static_cast<const char*>(ptr);
+    // Header lines end CRLF; match case-insensitively on the name.
+    std::string_view line(data, n);
+    const auto colon = line.find(':');
+    if (colon != std::string_view::npos) {
+        std::string_view name = line.substr(0, colon);
+        std::string_view value = line.substr(colon + 1);
+        while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+        while (!value.empty() && (value.back() == ' ' || value.back() == '\t' ||
+                                  value.back() == '\r' || value.back() == '\n'))
+            value.remove_suffix(1);
+        std::string lower(name);
+        for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (lower == "content-length") {
+            long long v = -1;
+            const auto res = std::from_chars(value.data(), value.data() + value.size(), v);
+            if (res.ec == std::errc() && res.ptr == value.data() + value.size() && v >= 0) {
+                s->contentLength = v;
+                // Pre-check: declared length over the cap aborts before body.
+                if (s->expectBody && static_cast<unsigned long long>(v) > s->maxBody) {
+                    s->overflow = true;
+                    return 0;
+                }
+            }
+        } else if (lower == "content-type" && s->captureContentType) {
+            s->contentType.assign(value.data(), value.size());
+        }
     }
+    return n;
+}
 
-private:
-    ClientPool() : loopCount_(clientLoopCount()), loops_(loopCount_, "HttpClientLoop") {
-        loops_.start();
-    }
-
-    const std::size_t loopCount_;
-    trantor::EventLoopThreadPool loops_;
-    std::atomic<std::size_t> rr_{0};
-    std::mutex mu_[kMaxClientLoops];
-    std::unordered_map<std::string, drogon::HttpClientPtr> clients_[kMaxClientLoops];
+struct CurlRequest {
+    std::string method;  // GET/HEAD/POST/DELETE
+    std::vector<std::string> headers;
+    std::string body;
+    bool captureContentType{false};
+    std::size_t maxBody{kDefaultMaxBodyBytes};
+    bool expectBody{true};
 };
 
-HttpClient::Response executeRequest(const std::string& url,
-                                    const drogon::HttpRequestPtr& req,
-                                    long timeoutSec,
-                                    bool captureContentType = false) {
+HttpClient::Response executeRequest(const std::string& url, const CurlRequest& spec, long timeoutSec) {
     HttpClient::Response out;
     const ParsedUrl parsed = parseUrl(url);
     if (!parsed.valid) {
         out.error = "invalid url";
         return out;
     }
+    static const bool globalInit = [] { return curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK; }();
+    (void)globalInit;
 
-    req->setPath(parsed.pathAndQuery);
-    auto client = ClientPool::instance().acquire(parsed.baseUrl);
-    if (!client) {
+    CURL* curl = curl_easy_init();
+    if (!curl) {
         out.error = "http client init failed";
         return out;
     }
+    struct CurlGuard {
+        CURL* c;
+        ~CurlGuard() { if (c) curl_easy_cleanup(c); }
+    } guard{curl};
 
-    auto promise = std::make_shared<std::promise<HttpClient::Response>>();
-    auto future = promise->get_future();
-    // The Drogon response is handed to the calling thread through this
-    // holder and its body is copied THERE, not inside the callback: the
-    // callback runs on a shared client event loop, and copying up to 16MB
-    // of body on it stalls every other host pinned to that loop. Written
-    // by the callback before set_value, read after future readiness
-    // (happens-before via the promise), so no extra synchronization.
-    auto captured = std::make_shared<drogon::HttpResponsePtr>();
-    const double timeout = timeoutSec > 0 ? static_cast<double>(timeoutSec) : 8.0;
+    const std::string fullUrl = parsed.baseUrl + parsed.pathAndQuery;
+    const long timeout = timeoutSec > 0 ? timeoutSec : 8L;
+    Sink sink;
+    sink.maxBody = spec.maxBody;
+    sink.expectBody = spec.expectBody;
+    sink.captureContentType = spec.captureContentType;
 
-    try {
-    client->sendRequest(
-        req,
-        [promise, captured](drogon::ReqResult result, const drogon::HttpResponsePtr& resp) {
-            HttpClient::Response res;
-            if (result != drogon::ReqResult::Ok || !resp) {
-                res.code = 0;
-                res.error = reqResultToString(result);
-                promise->set_value(std::move(res));
-                return;
-            }
+    curl_slist* headerList = nullptr;
+    for (const auto& h : spec.headers) headerList = curl_slist_append(headerList, h.c_str());
+    struct SlistGuard {
+        curl_slist* l;
+        ~SlistGuard() { if (l) curl_slist_free_all(l); }
+    } slistGuard{headerList};
 
-            // Hand the response to the calling thread; body copy, size cap
-            // and header parsing happen there (see `captured` above).
-            *captured = resp;
-            res.code = static_cast<long>(resp->statusCode());
-            promise->set_value(std::move(res));
-        },
-        timeout);
-    } catch (...) {
-        // A synchronous throw from sendRequest must not strand the future:
-        // complete it with an error instead of hanging the caller forever.
-        try {
-            HttpClient::Response res;
-            res.code = 0;
-            res.error = "http client failure";
-            promise->set_value(std::move(res));
-        } catch (...) {
-        }
+    curl_easy_setopt(curl, CURLOPT_URL, fullUrl.c_str());
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, std::min<long>(timeout, 5L));
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headerList);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &writeCb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, &headerCb);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &sink);
+    if (spec.method == "HEAD") {
+        curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    } else if (spec.method == "POST") {
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, spec.body.data());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(spec.body.size()));
+    } else if (spec.method == "DELETE") {
+        curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
+    } else {
+        curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
     }
-    // Bounded wait: drogon enforces its own timeout, but never block the
-    // calling (pool) thread past it if the callback is somehow lost.
-    const auto waitSec = static_cast<long long>(timeoutSec > 0 ? timeoutSec : 8) + 5;
-    if (future.wait_for(std::chrono::seconds(waitSec)) != std::future_status::ready) {
-        out.error = "http client timeout";
+
+    const CURLcode rc = curl_easy_perform(curl);
+    long httpCode = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+    if (sink.overflow) {
+        out.code = 0;
+        out.error = "response body exceeded " + std::to_string(spec.maxBody) + " byte limit";
         return out;
     }
-    HttpClient::Response res = future.get();
-    if (res.code != 0 && captured && *captured) {
-        const drogon::HttpResponsePtr& resp = *captured;
-        const std::string_view body = resp->body();
-        if (body.size() > kMaxResponseBodyBytes) {
-            res.code = 0;
-            res.error = "response body exceeded 16MB limit";
-            return res;
-        }
-        res.body.assign(body.data(), body.size());
-        const std::string& cl = resp->getHeader("content-length");
-        if (!cl.empty()) {
-            long long parsedLen = -1;
-            auto [ptr, ec] = std::from_chars(cl.data(), cl.data() + cl.size(), parsedLen);
-            if (ec == std::errc() && ptr == cl.data() + cl.size() && parsedLen >= 0) {
-                res.contentLength = parsedLen;
-            }
-        }
-        if (res.contentLength < 0 && !res.body.empty()) {
-            res.contentLength = static_cast<long long>(res.body.size());
-        }
-        if (captureContentType) {
-            res.contentType = resp->getHeader("content-type");
-        }
+    if (rc != CURLE_OK) {
+        out.code = 0;
+        out.error = curl_easy_strerror(rc);
+        return out;
     }
-    return res;
+    out.code = httpCode;
+    out.body = std::move(sink.body);
+    out.contentLength = sink.contentLength;
+    if (out.contentLength < 0 && !out.body.empty())
+        out.contentLength = static_cast<long long>(out.body.size());
+    if (spec.captureContentType) out.contentType = std::move(sink.contentType);
+    return out;
 }
 
 }  // namespace
 
 HttpClient::Response HttpClient::head(const std::string& url, long timeoutSec) {
-    auto req = drogon::HttpRequest::newHttpRequest();
-    req->setMethod(drogon::Head);
-    return executeRequest(url, req, timeoutSec, true);
+    CurlRequest spec;
+    spec.method = "HEAD";
+    spec.captureContentType = true;
+    spec.maxBody = 0;
+    spec.expectBody = false;  // HEAD has no body; Content-Length stays informational
+    return executeRequest(url, spec, timeoutSec);
 }
 
 HttpClient::Response HttpClient::getRange(const std::string& url, long long start, long long end, long timeoutSec) {
@@ -343,40 +330,49 @@ HttpClient::Response HttpClient::getRange(const std::string& url, long long star
         res.error = "invalid range";
         return res;
     }
-    auto req = drogon::HttpRequest::newHttpRequest();
-    req->setMethod(drogon::Get);
-    req->addHeader("Range", "bytes=" + std::to_string(start) + "-" + std::to_string(end));
-    return executeRequest(url, req, timeoutSec);
+    CurlRequest spec;
+    spec.method = "GET";
+    spec.headers.push_back("Range: bytes=" + std::to_string(start) + "-" + std::to_string(end));
+    spec.maxBody = kProbeMaxBodyBytes;
+    Response res = executeRequest(url, spec, timeoutSec);
+    // Require 206: a 200 means the server ignored Range and the bytes are
+    // not a probe window (discard them rather than validating wrong data).
+    if (res.code != 206) {
+        if (res.error.empty()) res.error = "range request not honored (expected 206)";
+        res.body.clear();
+    }
+    return res;
 }
 
 HttpClient::Response HttpClient::deleteObject(const std::string& url, long timeoutSec) {
-    auto req = drogon::HttpRequest::newHttpRequest();
-    req->setMethod(drogon::Delete);
-    return executeRequest(url, req, timeoutSec);
+    CurlRequest spec;
+    spec.method = "DELETE";
+    spec.maxBody = bodyLimitFor(url);
+    return executeRequest(url, spec, timeoutSec);
 }
 
 HttpClient::Response HttpClient::postJson(const std::string& url, const std::string& jsonBody,
                                           const std::string& bearerOrKey, bool isBearer, long timeoutSec) {
-    auto req = drogon::HttpRequest::newHttpRequest();
-    req->setMethod(drogon::Post);
-    req->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-    if (isBearer) {
-        req->addHeader("Authorization", "Bearer " + bearerOrKey);
-    } else {
-        req->addHeader("x-goog-api-key", bearerOrKey);
-    }
-    req->setBody(jsonBody);
-    return executeRequest(url, req, timeoutSec);
+    CurlRequest spec;
+    spec.method = "POST";
+    spec.body = jsonBody;
+    spec.maxBody = bodyLimitFor(url);
+    spec.headers.push_back("Content-Type: application/json");
+    if (isBearer) spec.headers.push_back("Authorization: Bearer " + bearerOrKey);
+    else spec.headers.push_back("x-goog-api-key: " + bearerOrKey);
+    return executeRequest(url, spec, timeoutSec);
 }
 
 HttpClient::Response HttpClient::postJsonWithHeaders(const std::string& url, const std::string& jsonBody,
                                                      const std::vector<std::string>& headers, long timeoutSec) {
-    auto req = drogon::HttpRequest::newHttpRequest();
-    req->setMethod(drogon::Post);
-    req->setContentTypeCode(drogon::CT_APPLICATION_JSON);
-    applyHeaderLines(req, headers);
-    req->setBody(jsonBody);
-    return executeRequest(url, req, timeoutSec);
+    CurlRequest spec;
+    spec.method = "POST";
+    spec.body = jsonBody;
+    spec.maxBody = bodyLimitFor(url);
+    spec.headers.push_back("Content-Type: application/json");
+    auto clean = sanitizeHeaderLines(headers);
+    spec.headers.insert(spec.headers.end(), clean.begin(), clean.end());
+    return executeRequest(url, spec, timeoutSec);
 }
 
 HttpClient::Response HttpClient::get(const std::string& url, const std::string& bearer, long timeoutSec) {
@@ -387,10 +383,11 @@ HttpClient::Response HttpClient::get(const std::string& url, const std::string& 
 
 HttpClient::Response HttpClient::getWithHeaders(const std::string& url, const std::vector<std::string>& headers,
                                                 long timeoutSec) {
-    auto req = drogon::HttpRequest::newHttpRequest();
-    req->setMethod(drogon::Get);
-    applyHeaderLines(req, headers);
-    return executeRequest(url, req, timeoutSec);
+    CurlRequest spec;
+    spec.method = "GET";
+    spec.maxBody = bodyLimitFor(url);
+    spec.headers = sanitizeHeaderLines(headers);
+    return executeRequest(url, spec, timeoutSec);
 }
 
 }  // namespace utils

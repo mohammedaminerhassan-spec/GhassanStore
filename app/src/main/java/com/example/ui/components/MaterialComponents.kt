@@ -43,60 +43,8 @@ fun GsCard(
         content = content
     )
 }
-@Composable
-fun GsButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    text: String,
-    icon: ImageVector? = null,
-    colors: ButtonColors = ButtonDefaults.buttonColors(containerColor = Brand, contentColor = Color.White),
-    enabled: Boolean = true,
-    shape: Shape = RoundedCornerShape(AppRadius.md)
-) {
-    Button(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth().height(52.dp),
-        colors = colors,
-        enabled = enabled,
-        shape = shape
-    ) {
-        Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            icon?.let {
-                Icon(imageVector = it, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(text = text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-        }
-    }
-}
-@Composable
-fun GsOutlinedButton(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    text: String,
-    icon: ImageVector? = null,
-    colors: ButtonColors = ButtonDefaults.buttonColors(containerColor = Color.Transparent, contentColor = Brand),
-    enabled: Boolean = true,
-    borderColor: Color = Brand,
-    shape: Shape = RoundedCornerShape(AppRadius.md)
-) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = modifier.fillMaxWidth().height(52.dp),
-        colors = colors,
-        enabled = enabled,
-        shape = shape,
-        border = BorderStroke(1.5.dp, borderColor)
-    ) {
-        Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            icon?.let {
-                Icon(imageVector = it, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(text = text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-        }
-    }
-}
+// GsButton/GsOutlinedButton deleted: grep-zero callers (PrimaryButton/
+// SecondaryButton in Buttons.kt are the live design-system buttons).
 /**
  * Shared text-field colour scheme, extracted from GsTextField so raw
  * OutlinedTextField usages (AddProductScreen, ContentManagementScreen) match the
@@ -162,8 +110,15 @@ fun GsTextField(
         placeholder = placeholder?.let { { Text(text = it, color = LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.6f)) } },
         leadingIcon = leadingIcon?.let { { Icon(imageVector = it, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted) } },
         trailingIcon = trailingIcon?.let { {
-            Icon(imageVector = it, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted,
-                modifier = Modifier.fillMaxSize().clickable { trailingIconOnClick?.invoke() })
+            // 48dp touch target when tappable (was a raw fillMaxSize icon
+            // with a clickable modifier — no minimumTargetSize).
+            if (trailingIconOnClick != null) {
+                IconButton(onClick = { trailingIconOnClick.invoke() }, modifier = Modifier.size(48.dp)) {
+                    Icon(imageVector = it, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted)
+                }
+            } else {
+                Icon(imageVector = it, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted)
+            }
         } },
         isError = isError,
         singleLine = singleLine,
@@ -177,26 +132,7 @@ fun GsTextField(
         shape = RoundedCornerShape(AppRadius.md)
     )
 }
-@Composable
-fun GsChip(
-    text: String,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
-    selected: Boolean = false,
-    icon: ImageVector? = null,
-    closable: Boolean = false
-) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick ?: {},
-        // 48dp minimum touch target (was a fixed 36dp, below Material guidance)
-        modifier = modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp),
-        label = { Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.Medium) },
-        leadingIcon = icon?.let { { Icon(imageVector = it, contentDescription = null, modifier = Modifier.size(18.dp)) } },
-        trailingIcon = if (closable) {{ Icon(imageVector = Icons.Default.Close, contentDescription = "إزالة", modifier = Modifier.size(18.dp)) }} else null,
-        shape = RoundedCornerShape(50)
-    )
-}
+// GsChip deleted: grep-zero callers (SelectableChip in Buttons.kt is live).
 @Composable
 fun GsDivider(
     modifier: Modifier = Modifier,
@@ -246,31 +182,6 @@ fun GsIconButton(
         }
     }
 }
-@OptIn(ExperimentalMaterial3Api::class)
-/**
- * Themed bottom sheet.
- *
- * The `onDismissRequest` was hard-coded to `{}`, which meant the sheet could
- * not be closed by a swipe-down or by the back gesture. It is now a required
- * parameter, exactly like the other GsBottomSheet in Layouts.kt.
- */
-@Composable
-fun GsBottomSheet(
-    onDismissRequest: () -> Unit,
-    sheetState: SheetState,
-    modifier: Modifier = Modifier,
-    containerColor: Color = LocalAppColors.current.surface,
-    contentColor: Color = LocalAppColors.current.onSurface,
-    shape: Shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-    content: @Composable ColumnScope.() -> Unit
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
-        sheetState = sheetState,
-        containerColor = containerColor,
-        contentColor = contentColor,
-        shape = shape,
-        modifier = modifier,
-        content = content
-    )
-}
+// MaterialComponents GsBottomSheet deleted: duplicate of the Layouts.kt
+// GsBottomSheet (also deleted — grep-zero callers for both; screens use
+// ModalBottomSheet directly).

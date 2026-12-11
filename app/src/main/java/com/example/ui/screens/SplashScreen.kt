@@ -1,27 +1,16 @@
 package com.example.ui.screens
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 @Composable
 fun SplashScreen(
@@ -49,6 +38,15 @@ fun SplashScreen(
             .background(Color.Black),
         contentAlignment = Alignment.Center
     ) {
+        // Poster frame behind the video: until the decoder produces its first
+        // frame the screen showed pure black. The lockup asset exists in
+        // drawable-nodpi (ic_launcher_lockup.png).
+        Image(
+            painter = painterResource(id = com.example.R.drawable.ic_launcher_lockup),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().padding(48.dp)
+        )
         var videoViewRef by remember { mutableStateOf<android.widget.VideoView?>(null) }
         androidx.compose.ui.viewinterop.AndroidView(
             factory = { ctx ->
@@ -80,7 +78,9 @@ fun SplashScreen(
             onClick = { if (!dismissed) { dismissed = true; onLoginClick() } },
             modifier = Modifier
                 .align(Alignment.TopEnd)
+                .statusBarsPadding()
                 .padding(16.dp)
+                .defaultMinSize(minHeight = 48.dp)
         ) {
             Text("تخطي", color = Color.White)
         }

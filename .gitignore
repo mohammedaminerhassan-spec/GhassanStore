@@ -78,10 +78,18 @@ backend/logs/
 *.log
 *.exe
 *.md
+!/backend/database/MIGRATIONS_INDEX.md
 !/README.md
 !/.github/*.md
 !/.github/**/*.md
 *.tar
+# Production dumps contain full PII -- backups now default outside the repo
+# (/var/backups/ghassanstore, see migrate-prod.sh/backup-prod.sh), but keep
+# the patterns as a backstop if BACKUP_DIR is ever pointed into the tree.
+backup-pre-migrate-*.sql
+db-*.dump
+database/backups/
+**/backups/
 
 # The forensic audit of the 2026-10-21 recordings stays on the disk only.
 audit-output/
