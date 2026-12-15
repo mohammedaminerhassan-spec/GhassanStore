@@ -28,7 +28,7 @@ firebaseBom = "33.7.0"
 firebaseCrashlyticsPlugin = "3.0.3"
 googleServices = "4.4.2"
 credentials = "1.6.0"
-googleId = "1.2.0"
+googleId = "1.2.1"
 coroutinesPlayServices = "1.10.2"
 
 hilt = "2.60.1"
