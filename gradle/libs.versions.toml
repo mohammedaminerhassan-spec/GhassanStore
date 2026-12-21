@@ -25,7 +25,7 @@ coil = "3.0.4"
 coroutines = "1.10.2"
 
 firebaseBom = "33.7.0"
-firebaseCrashlyticsPlugin = "3.0.3"
+firebaseCrashlyticsPlugin = "3.0.8"
 googleServices = "4.4.2"
 credentials = "1.6.0"
 googleId = "1.2.0"
