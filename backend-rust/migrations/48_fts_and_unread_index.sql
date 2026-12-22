@@ -1,5 +1,3 @@
-BEGIN;
-
 CREATE OR REPLACE FUNCTION products_search_trigger() RETURNS trigger AS $$
 BEGIN
   NEW.search_vector := to_tsvector('simple', COALESCE(NEW.title,'') || ' ' || COALESCE(NEW.description,'') || ' ' || COALESCE(NEW.category,''));
@@ -14,8 +12,6 @@ CREATE TRIGGER trg_products_search
 
 INSERT INTO schema_migrations (version) VALUES (48)
 ON CONFLICT (version) DO NOTHING;
-
-COMMIT;
 
 CREATE INDEX IF NOT EXISTS idx_messages_unread
     ON messages(conversation_id, conversation_seq)

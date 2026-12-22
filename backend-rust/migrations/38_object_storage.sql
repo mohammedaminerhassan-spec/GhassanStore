@@ -13,7 +13,7 @@ BEGIN
 END
 $$;
 DROP INDEX IF EXISTS ux_media_assets_identity;
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_media_assets_identity
+CREATE UNIQUE INDEX IF NOT EXISTS ux_media_assets_identity
     ON media_assets(storage_kind, local_path, remote_public_id, ref_table, ref_id, object_key);
 CREATE INDEX IF NOT EXISTS idx_media_assets_object_key
     ON media_assets(object_key) WHERE object_key <> '';

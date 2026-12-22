@@ -186,7 +186,7 @@ async fn find_or_create_social(
     };
     sqlx::query(
         "INSERT INTO auth_identities (user_id, provider, provider_subject, email) \
-         VALUES ($1,$2,$3,$4) ON CONFLICT (provider, provider_subject) DO NOTHING",
+         VALUES ($1,$2,$3,$4) ON CONFLICT (provider, lower(provider_subject)) DO NOTHING",
     )
     .bind(&user_id)
     .bind(provider)
@@ -451,7 +451,7 @@ pub async fn refresh(
     let mut tx = state.db.begin().await?;
     use sqlx::Row;
     let row = sqlx::query(
-        "SELECT family_id, used_at, expires_at, user_id FROM refresh_tokens \
+        "SELECT family_id, expires_at, user_id FROM refresh_tokens \
          WHERE token_hash = $1 FOR UPDATE",
     )
     .bind(&token_hash)
@@ -460,29 +460,40 @@ pub async fn refresh(
 
     let Some(row) = row else {
         // Maybe a recently consumed token (grace replay) or theft.
-        let tombstone: Option<(String, chrono::DateTime<Utc>)> = sqlx::query_as(
-            "SELECT user_id, consumed_at FROM refresh_token_reuse WHERE token_hash = $1",
+        let tombstone: Option<(String, chrono::DateTime<Utc>, Option<String>)> = sqlx::query_as(
+            "SELECT user_id, consumed_at, family_id FROM refresh_token_reuse WHERE token_hash = $1",
         )
         .bind(&token_hash)
         .fetch_optional(&mut *tx)
         .await?;
         return match tombstone {
-            Some((uid, consumed_at)) if Utc::now() - consumed_at <= chrono::Duration::seconds(15) => {
+            Some((uid, consumed_at, family))
+                if Utc::now() - consumed_at <= chrono::Duration::seconds(15) =>
+            {
                 let email: String = sqlx::query_scalar("SELECT email FROM merchants WHERE id = $1")
                     .bind(&uid)
                     .fetch_optional(&mut *tx)
                     .await?
                     .unwrap_or_default();
-                let pair = issue_token_pair(&state, &uid, &email, None).await?;
+                let pair = issue_token_pair(&state, &uid, &email, family.as_deref()).await?;
                 tx.commit().await?;
                 Ok(HttpResponse::Ok().json(refresh_response(&pair.access_token, &pair.refresh_token)))
             }
-            _ => Err(invalid()),
+            Some((_, _, family)) => {
+                // Theft signal: revoke the whole family.
+                if let Some(family) = family {
+                    let _ = sqlx::query("DELETE FROM refresh_tokens WHERE family_id = $1")
+                        .bind(family)
+                        .execute(&mut *tx)
+                        .await;
+                }
+                Err(invalid())
+            }
+            None => Err(invalid()),
         };
     };
 
     let family_id: Option<String> = row.try_get("family_id").ok().flatten();
-    let used_at: Option<chrono::DateTime<Utc>> = row.try_get("used_at").ok().flatten();
     let expires_at: chrono::DateTime<Utc> = row.try_get("expires_at")?;
     let owner: String = row.try_get("user_id")?;
     if owner != user_id || expires_at <= Utc::now() {
@@ -495,49 +506,20 @@ pub async fn refresh(
         .await?
         .unwrap_or_default();
 
-    if used_at.is_some() {
-        // Replay of a consumed token.
-        let consumed_recently = used_at
-            .map(|t| Utc::now() - t <= chrono::Duration::seconds(15))
-            .unwrap_or(false);
-        if consumed_recently {
-            if let Some(family) = &family_id {
-                let _ = sqlx::query(
-                    "DELETE FROM refresh_tokens WHERE family_id = $1 AND used_at IS NOT NULL",
-                )
-                .bind(family)
-                .execute(&mut *tx)
-                .await;
-            }
-            let pair = issue_token_pair(&state, &user_id, &email, family_id.as_deref()).await?;
-            tx.commit().await?;
-            return Ok(HttpResponse::Ok()
-                .json(refresh_response(&pair.access_token, &pair.refresh_token)));
-        }
-        // Theft signal: revoke the whole family.
-        if let Some(family) = &family_id {
-            sqlx::query("DELETE FROM refresh_tokens WHERE family_id = $1")
-                .bind(family)
-                .execute(&mut *tx)
-                .await?;
-        }
-        return Err(invalid());
-    }
-
+    // Final schema (migration 56 dropped used_at/replaced_by): rotation =
+    // delete the consumed row and keep a tombstone for replay detection.
     let pair = issue_token_pair(&state, &user_id, &email, family_id.as_deref()).await?;
+    sqlx::query("DELETE FROM refresh_tokens WHERE token_hash = $1")
+        .bind(&token_hash)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
-        "UPDATE refresh_tokens SET used_at = NOW(), replaced_by = $2 WHERE token_hash = $1",
-    )
-    .bind(&token_hash)
-    .bind(&pair.refresh_jti)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO refresh_token_reuse (token_hash, user_id) VALUES ($1,$2) \
+        "INSERT INTO refresh_token_reuse (token_hash, user_id, family_id) VALUES ($1,$2,$3) \
          ON CONFLICT (token_hash) DO NOTHING",
     )
     .bind(&token_hash)
     .bind(&user_id)
+    .bind(&family_id)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

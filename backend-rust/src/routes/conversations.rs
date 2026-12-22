@@ -255,16 +255,15 @@ pub async fn list(
     if has_more {
         items.truncate(limit as usize);
     }
-    let mut response = HttpResponse::Ok()
-        .insert_header(("X-Has-More", if has_more { "1" } else { "0" }.to_string()));
+    let mut response = HttpResponse::Ok();
+    response.insert_header(("X-Has-More", if has_more { "1" } else { "0" }.to_string()));
     if has_more {
         if let Some(last) = items.last() {
             if let (Some(ms), Some(id)) = (
                 last.get("last_message_at").and_then(Value::as_i64),
                 last.get("id").and_then(Value::as_str),
             ) {
-                response =
-                    response.insert_header(("X-Next-Cursor", encode_cursor_ms_id(ms, id)));
+                response.insert_header(("X-Next-Cursor", encode_cursor_ms_id(ms, id)));
             }
         }
     }

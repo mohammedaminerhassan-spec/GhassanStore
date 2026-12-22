@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 use actix_web::{web, HttpRequest, HttpResponse};
 
@@ -15,9 +15,13 @@ async fn ready(state: web::Data<AppState>) -> HttpResponse {
         .await
         .is_ok();
     let (redis_ok, redis_required) = match &state.redis {
-        Some(mut conn) => {
-            use redis::AsyncCommands;
-            (conn.ping().await.is_ok(), state.cfg.redis_required)
+        Some(conn) => {
+            let mut conn = conn.clone();
+            let ok: bool = redis::cmd("PING")
+                .query_async::<String>(&mut conn)
+                .await
+                .is_ok();
+            (ok, state.cfg.redis_required)
         }
         None => (true, state.cfg.redis_required),
     };
@@ -64,9 +68,12 @@ async fn metrics(req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
         .await
         .is_ok();
     let redis_ok = match &state.redis {
-        Some(mut conn) => {
-            use redis::AsyncCommands;
-            conn.ping().await.is_ok()
+        Some(conn) => {
+            let mut conn = conn.clone();
+            redis::cmd("PING")
+                .query_async::<String>(&mut conn)
+                .await
+                .is_ok()
         }
         None => true,
     };

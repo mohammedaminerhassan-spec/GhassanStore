@@ -124,7 +124,7 @@ pub async fn following(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    let has_more = offset + ids.len() as i64 < total;
+    let has_more = offset + (ids.len() as i64) < total;
     Ok(HttpResponse::Ok().json(json!({
         "following": ids,
         "count": total,
@@ -153,7 +153,7 @@ pub async fn notifications(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    let has_more = offset + rows.len() as i64 < total;
+    let has_more = offset + (rows.len() as i64) < total;
     Ok(HttpResponse::Ok().json(json!({
         "notifications": rows,
         "count": total,
@@ -225,7 +225,7 @@ pub async fn reel_comments(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    let has_more = offset + rows.len() as i64 < total;
+    let has_more = offset + (rows.len() as i64) < total;
     Ok(HttpResponse::Ok().json(json!({
         "comments": rows,
         "count": total,

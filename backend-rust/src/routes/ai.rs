@@ -112,10 +112,11 @@ pub async fn product_score(
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
     quota(&state, &auth.id).await?;
+    let product_id = path.into_inner();
     let row: Option<(String, i64, f32)> = sqlx::query_as(
         "SELECT merchant_id, likes, rating FROM products WHERE id = $1",
     )
-    .bind(&path.into_inner())
+    .bind(&product_id)
     .fetch_optional(&state.db)
     .await?;
     let Some((merchant_id, likes, rating)) = row else {
@@ -126,7 +127,7 @@ pub async fn product_score(
     }
     let score = (likes as f64 * 2.0 + rating as f64 * 20.0).round().clamp(0.0, 100.0);
     Ok(HttpResponse::Ok().json(json!({
-        "product_id": path.into_inner(),
+        "product_id": product_id,
         "score": score,
         "likes": likes,
         "rating": rating,
@@ -333,8 +334,7 @@ pub async fn search(
                 last.get("date_added").and_then(Value::as_i64),
                 last.get("id").and_then(Value::as_str),
             ) {
-                response = response
-                    .insert_header(("X-Next-Cursor", encode_cursor_ms_id(ms, id)));
+                response.insert_header(("X-Next-Cursor", encode_cursor_ms_id(ms, id)));
             }
         }
     }

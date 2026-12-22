@@ -1,4 +1,4 @@
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_messages_conversation_idempotency
+CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_conversation_idempotency
     ON messages(conversation_id, sender_id, idempotency_key)
     WHERE idempotency_key <> '';
 

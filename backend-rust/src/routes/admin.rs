@@ -153,7 +153,7 @@ pub async fn pending_products(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    let has_more = offset + rows.len() as i64 < total;
+    let has_more = offset + (rows.len() as i64) < total;
     Ok(HttpResponse::Ok().json(json!({
         "products": rows,
         "count": total,
@@ -185,7 +185,7 @@ pub async fn pending_reels(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    let has_more = offset + rows.len() as i64 < total;
+    let has_more = offset + (rows.len() as i64) < total;
     Ok(HttpResponse::Ok().json(json!({
         "reels": rows,
         "count": total,

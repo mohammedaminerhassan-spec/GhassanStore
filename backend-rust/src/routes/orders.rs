@@ -209,7 +209,8 @@ pub async fn list(
     .fetch_all(&state.db)
     .await?;
     let has_more = rows.len() as i64 == limit;
-    let mut response = HttpResponse::Ok().insert_header(("Deprecation", "true"));
+    let mut response = HttpResponse::Ok();
+    response.insert_header(("Deprecation", "true"));
     Ok(response.json(json!({"orders": rows, "hasMore": has_more})))
 }
 

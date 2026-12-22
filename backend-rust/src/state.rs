@@ -26,7 +26,7 @@ impl AppState {
         use redis::AsyncCommands;
         let value: i64 = conn.incr(key, 1).await.ok()?;
         if value == 1 {
-            let _ = conn.expire(key, ttl_secs as i64).await;
+            let _: Result<(), redis::RedisError> = conn.expire(key, ttl_secs as i64).await;
         }
         Some(value)
     }

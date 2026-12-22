@@ -111,12 +111,12 @@ pub async fn list(
         None
     };
 
-    let mut response = HttpResponse::Ok().insert_header(("X-Total-Count", total.to_string()));
-    response = response.insert_header(("X-Has-More", has_more.to_string()));
+    let mut response = HttpResponse::Ok();
+    response.insert_header(("X-Total-Count", total.to_string()));
+    response.insert_header(("X-Has-More", has_more.to_string()));
     if let Some(cursor) = &next_cursor {
-        response = response
-            .insert_header(("X-Next-Cursor", cursor.clone()))
-            .insert_header(("X-Prefetch-Next", cursor.clone()));
+        response.insert_header(("X-Next-Cursor", cursor.clone()));
+        response.insert_header(("X-Prefetch-Next", cursor.clone()));
     }
     Ok(response.json(items))
 }

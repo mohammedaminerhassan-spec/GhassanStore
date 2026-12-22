@@ -119,9 +119,12 @@ WITH ranked AS (
 )
 UPDATE subscriptions s SET status = 'expired' FROM dupes d WHERE s.ctid = d.ctid;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_one_active_subscription_per_user ON subscriptions(user_id) WHERE status = ''active'''
-WHERE NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_one_active_subscription_per_user')
-\gexec
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_one_active_subscription_per_user') THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS ux_one_active_subscription_per_user ON subscriptions(user_id) WHERE status = ''active''';
+    END IF;
+END $$;
 DO $$
 DECLARE
     v_dup_groups bigint := 0;
@@ -144,15 +147,12 @@ BEGIN
     END IF;
 END $$;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS payments_paypal_order_id_ux ON payments(paypal_order_id) WHERE paypal_order_id IS NOT NULL'
-WHERE NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_paypal_order_id_key')
-  AND NOT EXISTS (SELECT 1 FROM pg_index i
-                   JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-                  WHERE i.indrelid = 'payments'::regclass AND i.indisunique
-                    AND i.indnatts = 1 AND a.attname = 'paypal_order_id')
-  AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'payments_paypal_order_id_ux')
-\gexec
-BEGIN;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_paypal_order_id_key') AND NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) WHERE i.indrelid = 'payments'::regclass AND i.indisunique AND i.indnatts = 1 AND a.attname = 'paypal_order_id') AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'payments_paypal_order_id_ux') THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS payments_paypal_order_id_ux ON payments(paypal_order_id) WHERE paypal_order_id IS NOT NULL';
+    END IF;
+END $$;
 CREATE OR REPLACE FUNCTION sync_reel_comments_count() RETURNS trigger AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
@@ -432,4 +432,3 @@ BEGIN
     RAISE NOTICE '63_perf_counters_corrective: corrective pass complete';
 END $$;
 
-COMMIT;

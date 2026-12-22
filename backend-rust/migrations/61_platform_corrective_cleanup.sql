@@ -13,8 +13,6 @@ DROP INDEX IF EXISTS idx_reels_created;
 DROP INDEX IF EXISTS idx_products_moderation_status;
 DROP INDEX IF EXISTS idx_reels_moderation_status;
 
-BEGIN;
-
 ALTER TABLE payments DROP CONSTRAINT IF EXISTS chk_payments_amount;
 
 ALTER TABLE products VALIDATE CONSTRAINT chk_products_moderation_status;
@@ -73,4 +71,3 @@ BEGIN
     RAISE NOTICE '61_platform_corrective_cleanup: corrective cleanup complete';
 END $$;
 
-COMMIT;

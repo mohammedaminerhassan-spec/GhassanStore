@@ -341,6 +341,7 @@ async fn chat_socket(
                         }
                         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                         Some(Ok(Message::Nop)) => {}
+                        Some(Ok(Message::Continuation(_))) => {}
                     }
                 }
                 maybe_out = rx.recv() => {

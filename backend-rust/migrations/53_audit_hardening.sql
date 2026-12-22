@@ -14,7 +14,7 @@ BEGIN
         EXECUTE r.def;
     END LOOP;
 END $$;
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_media_assets_identity_v2
+CREATE UNIQUE INDEX IF NOT EXISTS ux_media_assets_identity_v2
     ON media_assets(storage_kind, local_path, remote_public_id, ref_table, ref_id, object_key);
 
 DO $$
@@ -46,7 +46,7 @@ ALTER TABLE products
 DELETE FROM refresh_tokens a USING refresh_tokens b
  WHERE a.token_hash = b.token_hash AND a.ctid > b.ctid;
 
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_refresh_tokens_token_hash
+CREATE UNIQUE INDEX IF NOT EXISTS ux_refresh_tokens_token_hash
     ON refresh_tokens(token_hash);
 
 UPDATE refresh_token_reuse r
@@ -62,7 +62,7 @@ DELETE FROM subscriptions a USING subscriptions b
    AND a.status = 'pending' AND b.status = 'pending'
    AND a.ctid < b.ctid;
 
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_subscriptions_one_pending
+CREATE UNIQUE INDEX IF NOT EXISTS ux_subscriptions_one_pending
     ON subscriptions(user_id) WHERE status = 'pending';
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,

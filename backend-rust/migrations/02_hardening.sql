@@ -82,7 +82,7 @@ END $$;
 DROP INDEX IF EXISTS idx_calls_caller;
 DROP INDEX IF EXISTS idx_calls_callee;
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+-- uuid-ossp removed: unused (gen_random_uuid() is core since PG13)
 CREATE TABLE IF NOT EXISTS email_verification_tokens (
   id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
   user_id TEXT NOT NULL REFERENCES merchants(id) ON DELETE CASCADE,

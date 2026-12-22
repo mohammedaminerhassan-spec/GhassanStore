@@ -89,10 +89,11 @@ pub async fn list(
         None
     };
 
-    let mut response = HttpResponse::Ok().insert_header(("X-Total-Count", total.to_string()));
-    response = response.insert_header(("X-Has-More", has_more.to_string()));
+    let mut response = HttpResponse::Ok();
+    response.insert_header(("X-Total-Count", total.to_string()));
+    response.insert_header(("X-Has-More", has_more.to_string()));
     if let Some(cursor) = &next_cursor {
-        response = response.insert_header(("X-Next-Cursor", cursor.clone()));
+        response.insert_header(("X-Next-Cursor", cursor.clone()));
     }
     Ok(response.json(items))
 }
@@ -302,12 +303,16 @@ pub async fn record_view(
     let _ = load_reel(&state, &id).await?;
     let mut counted = true;
     if let Some(mut conn) = state.redis.clone() {
-        use redis::AsyncCommands;
-        let acquired: bool = conn
-            .set_nx_ex(format!("view:{}:{}", auth.id, id), "1", 86_400)
+        let acquired: Option<String> = redis::cmd("SET")
+            .arg(format!("view:{}:{}", auth.id, id))
+            .arg("1")
+            .arg("NX")
+            .arg("EX")
+            .arg(86_400)
+            .query_async(&mut conn)
             .await
-            .unwrap_or(true);
-        counted = acquired;
+            .unwrap_or(None);
+        counted = acquired.is_some();
     }
     if counted {
         sqlx::query("UPDATE reels SET views_count = views_count + 1 WHERE id = $1")

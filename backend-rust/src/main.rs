@@ -91,14 +91,14 @@ async fn main() -> anyhow::Result<()> {
                 actix_web::http::header::AUTHORIZATION,
                 actix_web::http::header::CONTENT_TYPE,
                 actix_web::http::header::ACCEPT,
-                actix_web::http::HeaderName::from_static("x-request-id"),
-                actix_web::http::HeaderName::from_static("idempotency-key"),
+                actix_web::http::header::HeaderName::from_static("x-request-id"),
+                actix_web::http::header::HeaderName::from_static("idempotency-key"),
             ])
             .expose_headers(vec![
-                actix_web::http::HeaderName::from_static("x-next-cursor"),
-                actix_web::http::HeaderName::from_static("x-has-more"),
-                actix_web::http::HeaderName::from_static("x-total-count"),
-                actix_web::http::HeaderName::from_static("x-prefetch-next"),
+                actix_web::http::header::HeaderName::from_static("x-next-cursor"),
+                actix_web::http::header::HeaderName::from_static("x-has-more"),
+                actix_web::http::header::HeaderName::from_static("x-total-count"),
+                actix_web::http::header::HeaderName::from_static("x-prefetch-next"),
             ])
             .max_age(3600);
 

@@ -110,12 +110,11 @@ impl ResponseError for ApiError {
                 "internal".to_string()
             }
         };
-        let mut response = HttpResponse::build(self.status_code()).json(ErrorBody { error: token });
+        let mut builder = HttpResponse::build(self.status_code());
         if let Some(secs) = self.retry_after() {
-            response = response
-                .insert_header((actix_web::http::header::RETRY_AFTER, secs.to_string()));
+            builder.insert_header((actix_web::http::header::RETRY_AFTER, secs.to_string()));
         }
-        response
+        builder.json(ErrorBody { error: token })
     }
 }
 

@@ -1,7 +1,5 @@
 DROP INDEX IF EXISTS idx_payments_subscription;
 
-BEGIN;
-
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -66,4 +64,3 @@ BEGIN
     END IF;
 END $$;
 
-COMMIT;

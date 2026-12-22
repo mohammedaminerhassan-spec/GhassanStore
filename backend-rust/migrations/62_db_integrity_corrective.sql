@@ -12,18 +12,19 @@ UPDATE subscriptions s
          WHERE paypal_order_id IS NOT NULL
        ) r
  WHERE s.id = r.id AND r.rn > 1;
-SELECT 'DROP INDEX IF EXISTS ux_subscriptions_paypal_order'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'ux_subscriptions_paypal_order' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_subscriptions_paypal_order' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS ux_subscriptions_paypal_order';
+    END IF;
+END $$;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_subscriptions_paypal_order ON subscriptions(paypal_order_id) WHERE paypal_order_id IS NOT NULL'
- WHERE NOT EXISTS (SELECT 1 FROM pg_index i
-                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-                   WHERE i.indrelid = 'subscriptions'::regclass AND i.indisunique AND i.indnatts = 1
-                     AND a.attname = 'paypal_order_id')
-   AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_subscriptions_paypal_order');
-\gexec
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) WHERE i.indrelid = 'subscriptions'::regclass AND i.indisunique AND i.indnatts = 1 AND a.attname = 'paypal_order_id') AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_subscriptions_paypal_order') THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS ux_subscriptions_paypal_order ON subscriptions(paypal_order_id) WHERE paypal_order_id IS NOT NULL';
+    END IF;
+END $$;
 UPDATE payments p
    SET paypal_order_id = NULL
   FROM (
@@ -51,32 +52,32 @@ UPDATE payments p
        ) r
  WHERE p.id = r.id AND r.rn > 1;
 
-SELECT 'DROP INDEX IF EXISTS payments_paypal_order_id_ux'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'payments_paypal_order_id_ux' AND NOT i.indisvalid);
-\gexec
-SELECT 'DROP INDEX IF EXISTS payments_paypal_event_id_ux'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'payments_paypal_event_id_ux' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'payments_paypal_order_id_ux' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS payments_paypal_order_id_ux';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'payments_paypal_event_id_ux' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS payments_paypal_event_id_ux';
+    END IF;
+END $$;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS payments_paypal_order_id_ux ON payments(paypal_order_id) WHERE paypal_order_id IS NOT NULL'
- WHERE NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_paypal_order_id_key')
-   AND NOT EXISTS (SELECT 1 FROM pg_index i
-                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-                   WHERE i.indrelid = 'payments'::regclass AND i.indisunique AND i.indnatts = 1
-                     AND a.attname = 'paypal_order_id')
-   AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'payments_paypal_order_id_ux');
-\gexec
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_paypal_order_id_key') AND NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) WHERE i.indrelid = 'payments'::regclass AND i.indisunique AND i.indnatts = 1 AND a.attname = 'paypal_order_id') AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'payments_paypal_order_id_ux') THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS payments_paypal_order_id_ux ON payments(paypal_order_id) WHERE paypal_order_id IS NOT NULL';
+    END IF;
+END $$;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS payments_paypal_event_id_ux ON payments(paypal_event_id) WHERE paypal_event_id IS NOT NULL'
- WHERE NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_paypal_event_id_key')
-   AND NOT EXISTS (SELECT 1 FROM pg_index i
-                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
-                   WHERE i.indrelid = 'payments'::regclass AND i.indisunique AND i.indnatts = 1
-                     AND a.attname = 'paypal_event_id')
-   AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'payments_paypal_event_id_ux');
-\gexec
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'payments_paypal_event_id_key') AND NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) WHERE i.indrelid = 'payments'::regclass AND i.indisunique AND i.indnatts = 1 AND a.attname = 'paypal_event_id') AND NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'payments_paypal_event_id_ux') THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS payments_paypal_event_id_ux ON payments(paypal_event_id) WHERE paypal_event_id IS NOT NULL';
+    END IF;
+END $$;
 DO $$
 DECLARE
     r RECORD;
@@ -107,15 +108,19 @@ DELETE FROM messages m
        ) r
  WHERE m.id = r.id AND r.rn > 1;
 
-SELECT 'DROP INDEX IF EXISTS ux_messages_conversation_idempotency'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'ux_messages_conversation_idempotency' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_messages_conversation_idempotency' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS ux_messages_conversation_idempotency';
+    END IF;
+END $$;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_messages_conversation_idempotency ON messages(conversation_id, sender_id, idempotency_key) WHERE idempotency_key <> '''''
- WHERE NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                    WHERE c.relname = 'ux_messages_conversation_idempotency' AND i.indisvalid AND i.indisunique);
-\gexec
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_messages_conversation_idempotency' AND i.indisvalid AND i.indisunique) THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_conversation_idempotency ON messages(conversation_id, sender_id, idempotency_key) WHERE idempotency_key <> ''''';
+    END IF;
+END $$;
 ALTER TABLE merchants
     ADD COLUMN IF NOT EXISTS phone_normalized TEXT GENERATED ALWAYS AS (
         CASE
@@ -142,17 +147,19 @@ UPDATE merchants m
        ) r
  WHERE m.id = r.id AND r.rn > 1;
 
-SELECT 'DROP INDEX IF EXISTS ux_merchants_phone_normalized'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'ux_merchants_phone_normalized' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_merchants_phone_normalized' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS ux_merchants_phone_normalized';
+    END IF;
+END $$;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_merchants_phone_normalized ON merchants(phone_normalized) WHERE phone_normalized <> '''''
- WHERE NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                    WHERE c.relname = 'ux_merchants_phone_normalized' AND i.indisvalid AND i.indisunique);
-\gexec
-BEGIN;
-
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_merchants_phone_normalized' AND i.indisvalid AND i.indisunique) THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS ux_merchants_phone_normalized ON merchants(phone_normalized) WHERE phone_normalized <> ''''';
+    END IF;
+END $$;
 UPDATE merchants
    SET followers_count = GREATEST(COALESCE(followers_count, 0), 0),
        products_count  = GREATEST(COALESCE(products_count, 0), 0),
@@ -188,17 +195,19 @@ BEGIN
     ALTER TABLE products VALIDATE CONSTRAINT chk_products_likes_non_negative;
 END $$;
 
-COMMIT;
-SELECT 'DROP INDEX IF EXISTS ux_products_id_merchant'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'ux_products_id_merchant' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_products_id_merchant' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS ux_products_id_merchant';
+    END IF;
+END $$;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_products_id_merchant ON products(id, merchant_id)'
- WHERE NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_products_id_merchant');
-\gexec
-BEGIN;
-
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = 'ux_products_id_merchant') THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS ux_products_id_merchant ON products(id, merchant_id)';
+    END IF;
+END $$;
 CREATE OR REPLACE FUNCTION sync_reel_likes_count() RETURNS trigger AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
@@ -220,7 +229,6 @@ CREATE TRIGGER trg_sync_reel_likes_count
     AFTER INSERT OR DELETE OR UPDATE OF reel_id ON reel_likes
     FOR EACH ROW EXECUTE FUNCTION sync_reel_likes_count();
 
-COMMIT;
 UPDATE orders o
    SET total_price = o.unit_price * o.quantity
   FROM orders x
@@ -233,8 +241,6 @@ UPDATE orders o
   FROM products p
  WHERE p.id = o.product_id
    AND p.merchant_id <> o.merchant_id;
-
-BEGIN;
 
 DO $$
 DECLARE
@@ -290,7 +296,6 @@ BEGIN
     END;
 END $$;
 
-COMMIT;
 UPDATE email_verification_tokens t
    SET used_at = NOW()
   FROM (
@@ -311,26 +316,32 @@ UPDATE password_reset_tokens t
        ) r
  WHERE t.id = r.id AND r.rn > 1;
 
-SELECT 'DROP INDEX IF EXISTS ux_email_verification_one_live_user'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'ux_email_verification_one_live_user' AND NOT i.indisvalid);
-\gexec
-SELECT 'DROP INDEX IF EXISTS ux_password_reset_one_live_user'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'ux_password_reset_one_live_user' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_email_verification_one_live_user' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS ux_email_verification_one_live_user';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_password_reset_one_live_user' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS ux_password_reset_one_live_user';
+    END IF;
+END $$;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_email_verification_one_live_user ON email_verification_tokens(user_id) WHERE used_at IS NULL'
- WHERE NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                    WHERE c.relname = 'ux_email_verification_one_live_user' AND i.indisvalid AND i.indisunique);
-\gexec
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_email_verification_one_live_user' AND i.indisvalid AND i.indisunique) THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS ux_email_verification_one_live_user ON email_verification_tokens(user_id) WHERE used_at IS NULL';
+    END IF;
+END $$;
 
-SELECT 'CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_password_reset_one_live_user ON password_reset_tokens(user_id) WHERE used_at IS NULL'
- WHERE NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                    WHERE c.relname = 'ux_password_reset_one_live_user' AND i.indisvalid AND i.indisunique);
-\gexec
-BEGIN;
-
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_password_reset_one_live_user' AND i.indisvalid AND i.indisunique) THEN
+        EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS ux_password_reset_one_live_user ON password_reset_tokens(user_id) WHERE used_at IS NULL';
+    END IF;
+END $$;
 CREATE OR REPLACE FUNCTION set_call_ring_expires_at() RETURNS trigger AS $$
 BEGIN
     IF NEW.status = 'ringing' AND NEW.ring_expires_at IS NULL THEN
@@ -358,7 +369,6 @@ BEGIN
     END;
 END $$;
 
-COMMIT;
 UPDATE media_assets m
    SET deleted_at = NOW()
   FROM (
@@ -372,12 +382,14 @@ UPDATE media_assets m
        ) r
  WHERE m.id = r.id AND r.rn > 1;
 
-SELECT 'DROP INDEX IF EXISTS ux_media_assets_identity_v3'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'ux_media_assets_identity_v3' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_media_assets_identity_v3' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS ux_media_assets_identity_v3';
+    END IF;
+END $$;
 
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_media_assets_identity_v3
+CREATE UNIQUE INDEX IF NOT EXISTS ux_media_assets_identity_v3
     ON media_assets(storage_kind, local_path, remote_public_id, ref_table, ref_id, object_key)
     WHERE deleted_at IS NULL;
 
@@ -407,12 +419,14 @@ DELETE FROM auth_identities a
        ) r
  WHERE a.id = r.id AND r.rn > 1;
 
-SELECT 'DROP INDEX IF EXISTS ux_auth_identities_provider_subject_ci'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'ux_auth_identities_provider_subject_ci' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'ux_auth_identities_provider_subject_ci' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS ux_auth_identities_provider_subject_ci';
+    END IF;
+END $$;
 
-CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS ux_auth_identities_provider_subject_ci
+CREATE UNIQUE INDEX IF NOT EXISTS ux_auth_identities_provider_subject_ci
     ON auth_identities(provider, lower(provider_subject));
 
 DO $$
@@ -444,8 +458,6 @@ BEGIN
         RAISE NOTICE '62: dropped plain auth identity unique % (CI expression unique retained)', r.conname;
     END LOOP;
 END $$;
-BEGIN;
-
 DROP FUNCTION IF EXISTS reserve_upload_bytes(TEXT, BIGINT);
 
 CREATE OR REPLACE FUNCTION reserve_upload_bytes(p_user TEXT, p_bytes BIGINT, p_max_bytes BIGINT DEFAULT -1)
@@ -477,9 +489,6 @@ BEGIN
     RETURN v_total;
 END;
 $$ LANGUAGE plpgsql;
-
-COMMIT;
-BEGIN;
 
 UPDATE products
    SET rating = 0
@@ -566,9 +575,6 @@ BEGIN
     END IF;
     ALTER TABLE messages VALIDATE CONSTRAINT chk_messages_product_json_object;
 END $$;
-
-COMMIT;
-BEGIN;
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -674,4 +680,3 @@ BEGIN
     RAISE NOTICE '62_db_integrity_corrective: all arbiters valid, constraints validated (guarded self-row checks may warn above)';
 END $$;
 
-COMMIT;

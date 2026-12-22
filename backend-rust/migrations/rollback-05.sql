@@ -1,5 +1,3 @@
-BEGIN;
-
 DO $$
 BEGIN
   IF to_regclass('public.orders') IS NOT NULL THEN
@@ -25,4 +23,3 @@ BEGIN
   END IF;
 END $$;
 
-COMMIT;

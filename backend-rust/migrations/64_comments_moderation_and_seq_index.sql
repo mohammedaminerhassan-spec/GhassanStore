@@ -1,5 +1,3 @@
-BEGIN;
-
 ALTER TABLE comments
     ADD COLUMN IF NOT EXISTS moderation_status TEXT NOT NULL DEFAULT 'approved';
 
@@ -25,30 +23,32 @@ BEGIN
     ALTER TABLE comments VALIDATE CONSTRAINT chk_comments_moderation_status;
 END $$;
 
-COMMIT;
-SELECT 'DROP INDEX IF EXISTS idx_comments_pending_review'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'idx_comments_pending_review' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'idx_comments_pending_review' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS idx_comments_pending_review';
+    END IF;
+END $$;
 
-SELECT 'CREATE INDEX IF NOT EXISTS idx_comments_pending_review ON comments(created_at DESC, id DESC) WHERE moderation_status = ''pending'''
- WHERE NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                    WHERE c.relname = 'idx_comments_pending_review' AND i.indisvalid);
-\gexec
-SELECT 'DROP INDEX IF EXISTS idx_reels_views_last_batch_seq'
- WHERE EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'idx_reels_views_last_batch_seq' AND NOT i.indisvalid);
-\gexec
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'idx_comments_pending_review' AND i.indisvalid) THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_comments_pending_review ON comments(created_at DESC, id DESC) WHERE moderation_status = ''pending''';
+    END IF;
+END $$;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'idx_reels_views_last_batch_seq' AND NOT i.indisvalid) THEN
+        EXECUTE 'DROP INDEX IF EXISTS idx_reels_views_last_batch_seq';
+    END IF;
+END $$;
 
-SELECT 'CREATE INDEX IF NOT EXISTS idx_reels_views_last_batch_seq ON reels(views_last_batch_seq)'
- WHERE EXISTS (SELECT 1 FROM pg_attribute a
-                JOIN pg_class c ON c.oid = a.attrelid
-               WHERE c.relname = 'reels' AND a.attname = 'views_last_batch_seq' AND NOT a.attisdropped)
-   AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                    WHERE c.relname = 'idx_reels_views_last_batch_seq' AND i.indisvalid);
-\gexec
-BEGIN;
-
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relname = 'reels' AND a.attname = 'views_last_batch_seq' AND NOT a.attisdropped) AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = 'idx_reels_views_last_batch_seq' AND i.indisvalid) THEN
+        EXECUTE 'CREATE INDEX IF NOT EXISTS idx_reels_views_last_batch_seq ON reels(views_last_batch_seq)';
+    END IF;
+END $$;
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -104,4 +104,3 @@ BEGIN
     RAISE NOTICE '64_comments_moderation_and_seq_index: comments.moderation_status live; pending-queue and views-seq indexes valid';
 END $$;
 
-COMMIT;

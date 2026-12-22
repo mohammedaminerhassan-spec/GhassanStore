@@ -134,7 +134,7 @@ fn decode_with<T: serde::de::DeserializeOwned>(
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = true;
     validation.validate_aud = false;
-    validation.validate_iss = false;
+    // iss/aud are checked manually against the expected values below.
     validation.leeway = 0;
     decode::<T>(token, &DecodingKey::from_secret(secret.as_bytes()), &validation)
         .map(|data| data.claims)

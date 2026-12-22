@@ -89,7 +89,9 @@ pub async fn upload(
     while let Some(field) = payload.next().await {
         let mut field = field.map_err(|_| bad_request("invalid_multipart"))?;
         let content_disposition = field.content_disposition().clone();
-        let Some(original_name) = content_disposition.get_filename().map(str::to_string) else {
+        let Some(original_name) = content_disposition
+            .and_then(|cd| cd.get_filename().map(str::to_string))
+        else {
             continue;
         };
         let content_type = field
@@ -125,7 +127,7 @@ pub async fn upload(
         if quota_mb > 0 {
             if let Some(mut conn) = state.redis.clone() {
                 use redis::AsyncCommands;
-                let used: i64 = conn.incrby(&quota_key, total as i64).await.unwrap_or(0);
+                let used: i64 = conn.incr(&quota_key, total as i64).await.unwrap_or(0);
                 if used == total as i64 {
                     let _ = conn.expire::<_, ()>(&quota_key, 86_400).await;
                 }
