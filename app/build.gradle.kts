@@ -1,4 +1,3 @@
-import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 import org.gradle.api.tasks.compile.JavaCompile
 import java.util.Properties
 import java.io.FileInputStream
@@ -16,7 +15,6 @@ plugins {
   alias(libs.plugins.roborazzi)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
-  alias(libs.plugins.firebase.crashlytics)
 }
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
@@ -93,9 +91,6 @@ android {
                 "proguard-rules.pro"
             )
             signingConfig = signingConfigs.getByName("release")
-            configure<CrashlyticsExtension> {
-                mappingFileUploadEnabled = false
-            }
             val releaseUrl = System.getenv("RELEASE_BASE_URL")
                 ?: project.findProperty("RELEASE_BASE_URL")?.toString()
                 ?: "https://api.ghassanstore.ma/"
@@ -130,18 +125,6 @@ android {
     }
     packaging {
         jniLibs {
-            excludes += setOf(
-                "**/libagora_spatial_audio_extension.so",
-                "**/libagora_lip_sync_extension.so",
-                "**/libagora_clear_vision_extension.so",
-                "**/libagora_segmentation_extension.so",
-                "**/libagora_audio_beauty_extension.so",
-                "**/libagora_content_inspect_extension.so",
-                "**/libagora_face_capture_extension.so",
-                "**/libagora_face_detection_extension.so",
-                "**/libagora_screen_capture_extension.so",
-                "**/libagora_video_quality_analyzer_extension.so"
-            )
             if (isReleaseBuild()) {
                 excludes += setOf("**/x86/**", "**/x86_64/**")
             }
@@ -187,8 +170,6 @@ secrets {
   ignoreList.add("BASE_URL")
   ignoreList.add("GEMINI_API_KEY")
   ignoreList.add("GROQ_API_KEY")
-  ignoreList.add("AGORA_APP_ID")
-  ignoreList.add("AGORA_APP_CERTIFICATE")
   ignoreList.add("FCM_PROJECT_ID")
   ignoreList.add("FCM_SERVICE_ACCOUNT_JSON")
   ignoreList.add("PAYPAL_CLIENT_ID")
@@ -312,22 +293,15 @@ dependencies {
   implementation(libs.retrofit)
   implementation(libs.firebase.messaging)
   implementation(libs.firebase.auth)
-  implementation(libs.firebase.crashlytics)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services.auth)
   implementation(libs.googleid)
   implementation(libs.kotlinx.coroutines.play.services)
-  implementation(libs.agora.rtc)
   implementation(libs.zxing.core)
   implementation(libs.play.services.location)
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.paging.runtime)
   implementation(libs.androidx.paging.compose)
-  implementation(libs.media3.exoplayer)
-  implementation(libs.media3.cache)
-  implementation(libs.media3.database)
-  implementation(libs.media3.ui)
-  implementation(libs.media3.transformer)
   implementation(libs.androidx.splashscreen)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

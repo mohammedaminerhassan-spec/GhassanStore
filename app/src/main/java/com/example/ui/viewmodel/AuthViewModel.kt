@@ -72,7 +72,6 @@ class AuthViewModel @Inject constructor(
         }
     }
     private fun onAuthSuccess() {
-        com.example.data.calls.CallSignaling.start()
         registerPushTokenForCurrentUser()
         refreshPremiumStatus()
     }
@@ -130,7 +129,7 @@ class AuthViewModel @Inject constructor(
                 val token = com.google.firebase.messaging.FirebaseMessaging.getInstance().token.await()
                 if (!token.isNullOrBlank()) {
                     withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        com.example.data.calls.CallRepository.registerPushToken(token)
+                        com.example.data.push.PushRegistrar.registerPushToken(token)
                     }
                 }
             } catch (e: CancellationException) {
@@ -277,7 +276,6 @@ class AuthViewModel @Inject constructor(
         _passwordResetVerified.value = null
         _passwordUpdateResult.value = null
         _isPremium.value = false
-        com.example.data.calls.CallSignaling.stop()
         shopRepository.logout()
     }
     private val _accountDeleted = MutableStateFlow<Boolean?>(null)
@@ -289,7 +287,6 @@ class AuthViewModel @Inject constructor(
                 val deleted = shopRepository.deleteAccount(password)
                 _accountDeleted.value = deleted
                 if (deleted) {
-                    com.example.data.calls.CallSignaling.stop()
                     _loginResult.value = null
                     _signupResult.value = null
                     _error.value = null

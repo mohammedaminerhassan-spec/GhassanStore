@@ -88,24 +88,6 @@ data class PushRegisterRequestDto(
 )
 
 @JsonClass(generateAdapter = true)
-data class AgoraTokenRequestDto(
-    @Json(name = "channel") val channel: String = "",
-    @Json(name = "channel_name") val channel_name: String = "",
-    @Json(name = "uid") val uid: Long = 0
-) {
-    constructor(channelName: String, uid: Long = 0) : this(channel = channelName, channel_name = channelName, uid = uid)
-}
-
-@JsonClass(generateAdapter = true)
-data class AgoraTokenResponseDto(
-    @Json(name = "token") val token: String = "",
-    @Json(name = "app_id") val app_id: String = "",
-    @Json(name = "channel_name") val channel_name: String = "",
-    @Json(name = "uid") val uid: Long = 0,
-    @Json(name = "expires_in") val expires_in: Int = 0
-)
-
-@JsonClass(generateAdapter = true)
 data class CallCreateRequestDto(
     @Json(name = "callee_id") val callee_id: String = "",
     @Json(name = "call_type") val call_type: String = "voice"
@@ -239,8 +221,6 @@ interface AuthApiService {
     suspend fun checkEmailExists(@Query("email") email: String): Response<EmailExistsResponseDto>
     @POST("api/v1/auth/push/register")
     suspend fun registerPush(@Body request: PushRegisterRequestDto): Response<Unit>
-    @POST("api/v1/agora/token")
-    suspend fun agoraToken(@Body request: AgoraTokenRequestDto): Response<AgoraTokenResponseDto>
     @POST("api/v1/calls/initiate")
     suspend fun createCall(@Body request: CallCreateRequestDto): Response<CallCreateResponseDto>
     @POST("api/v1/calls/{id}/respond")

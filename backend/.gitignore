@@ -1,0 +1,6 @@
+/target
+.env
+uploads/
+config/fcm-service.json
+
+.env.prod

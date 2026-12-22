@@ -298,4 +298,31 @@ class ShopRepository @Inject constructor(
         return 1
     }
     fun currentOwnerId(): String? = session.cachedOwnerIdValue() ?: session.currentUserValue()?.id
+    suspend fun createCall(calleeId: String, callType: String): com.example.data.ai.remote.CallDto? {
+        return try {
+            val resp = authApiService.createCall(
+                com.example.data.ai.remote.CallCreateRequestDto(calleeId, callType)
+            )
+            if (resp.isSuccessful) resp.body()?.call else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+    suspend fun respondCall(callId: Long, action: String): Boolean {
+        return try {
+            authApiService.respondCall(
+                callId,
+                com.example.data.ai.remote.CallRespondRequestDto(action)
+            ).isSuccessful
+        } catch (_: Exception) {
+            false
+        }
+    }
+    suspend fun endCall(callId: Long): Boolean {
+        return try {
+            authApiService.endCall(callId).isSuccessful
+        } catch (_: Exception) {
+            false
+        }
+    }
 }

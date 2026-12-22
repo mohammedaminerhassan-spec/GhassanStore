@@ -607,11 +607,15 @@ LaunchedEffect(user, currentRoute) {
                                     navController.navigate(Screen.MerchantProfile.createRoute(userId))
                                 }
                             },
-                            onVoiceCall = { userId, name, initial, room ->
-                                navController.navigate(Screen.VoiceCall.createRoute(name, initial, userId))
+                            onVoiceCall = { userId, name, initial, callId, channel ->
+                                navController.navigate(
+                                    Screen.Call.createRoute(name, initial, userId, false, callId, channel, false)
+                                )
                             },
-                            onVideoCall = { userId, name, initial, room ->
-                                navController.navigate(Screen.VideoCall.createRoute(name, initial, userId))
+                            onVideoCall = { userId, name, initial, callId, channel ->
+                                navController.navigate(
+                                    Screen.Call.createRoute(name, initial, userId, true, callId, channel, false)
+                                )
                             },
                             onProductClick = { productId ->
                                 navController.navigate(Screen.ProductDetails.createRoute(productId))
@@ -619,49 +623,35 @@ LaunchedEffect(user, currentRoute) {
                         )
                     }
                     composable(
-                        Screen.VoiceCall.route,
-                        enterTransition = { fadeIn(animationSpec = tween(180)) },
-                        exitTransition = { fadeOut(animationSpec = tween(140)) },
-                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
-                        popExitTransition = { fadeOut(animationSpec = tween(140)) }
-                    ) { backStackEntry ->
-                        val callName = backStackEntry.arguments?.getString("callerName") ?: "User"
-                        val callInitial = backStackEntry.arguments?.getString("callerInitial") ?: "?"
-                        val callUserId = backStackEntry.arguments?.getString("userId") ?: ""
-                        VoiceCallScreen(
-                            callerName = callName,
-                            callerInitial = callInitial,
-                            userId = callUserId,
-                            lang = lang,
-                            onEndCall = { navController.popBackStack() },
-                            onBack = { navController.popBackStack() },
-                            onSwitchToVideo = {
-                                navController.popBackStack()
-                                navController.navigate(Screen.VideoCall.createRoute(callName, callInitial, callUserId))
-                            }
+                        route = Screen.Call.route,
+                        arguments = listOf(
+                            androidx.navigation.navArgument("peerName") { type = androidx.navigation.NavType.StringType },
+                            androidx.navigation.navArgument("peerInitial") { type = androidx.navigation.NavType.StringType },
+                            androidx.navigation.navArgument("userId") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("video") { type = androidx.navigation.NavType.StringType; defaultValue = "false" },
+                            androidx.navigation.navArgument("callId") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("channel") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("incoming") { type = androidx.navigation.NavType.StringType; defaultValue = "false" }
                         )
-                    }
-                    composable(
-                        Screen.VideoCall.route,
-                        enterTransition = { fadeIn(animationSpec = tween(180)) },
-                        exitTransition = { fadeOut(animationSpec = tween(140)) },
-                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
-                        popExitTransition = { fadeOut(animationSpec = tween(140)) }
                     ) { backStackEntry ->
-                        val callName = backStackEntry.arguments?.getString("callerName") ?: "User"
-                        val callInitial = backStackEntry.arguments?.getString("callerInitial") ?: "?"
+                        val peerName = backStackEntry.arguments?.getString("peerName") ?: "User"
+                        val peerInitial = backStackEntry.arguments?.getString("peerInitial") ?: "?"
                         val callUserId = backStackEntry.arguments?.getString("userId") ?: ""
-                        VideoCallScreen(
-                            callerName = callName,
-                            callerInitial = callInitial,
-                            userId = callUserId,
+                        val callIsVideo = backStackEntry.arguments?.getString("video") == "true"
+                        val callIdArg = backStackEntry.arguments?.getString("callId") ?: ""
+                        val callChannel = backStackEntry.arguments?.getString("channel") ?: ""
+                        val callIncoming = backStackEntry.arguments?.getString("incoming") == "true"
+                        CallScreen(
+                            peerName = peerName,
+                            peerInitial = peerInitial,
+                            peerId = callUserId,
+                            isVideo = callIsVideo,
+                            callId = callIdArg,
+                            channel = callChannel,
+                            isIncoming = callIncoming,
                             lang = lang,
-                            onEndCall = { navController.popBackStack() },
-                            onBack = { navController.popBackStack() },
-                            onSwitchToVoice = {
-                                navController.popBackStack()
-                                navController.navigate(Screen.VoiceCall.createRoute(callName, callInitial, callUserId))
-                            }
+                            chatViewModel = chatViewModel,
+                            onEndCall = { navController.popBackStack() }
                         )
                     }
                     composable(Screen.EmailVerification.route) { backStackEntry ->
@@ -763,16 +753,19 @@ LaunchedEffect(user, currentRoute) {
             }
         }
         }
-        CallIncomingOverlay(
+        IncomingCallOverlay(
             lang = lang,
-            navController = navController,
-            onOpenCall = { session ->
+            onAccept = { incoming ->
                 navController.navigate(
-                    if (session.callType == "video") {
-                        Screen.VideoCall.createRoute(session.peerName, session.peerInitial, session.peerId)
-                    } else {
-                        Screen.VoiceCall.createRoute(session.peerName, session.peerInitial, session.peerId)
-                    }
+                    Screen.Call.createRoute(
+                        incoming.peerName,
+                        incoming.peerInitial,
+                        incoming.peerId,
+                        incoming.isVideo,
+                        incoming.callId,
+                        incoming.channel,
+                        true
+                    )
                 )
             }
         )

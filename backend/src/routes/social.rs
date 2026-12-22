@@ -1,0 +1,443 @@
+use actix_web::{web, HttpResponse};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::auth::{require_active, AuthUser};
+use crate::error::{bad_request, not_found, ApiError, ApiResult};
+use crate::models::merchant_json;
+use crate::state::AppState;
+
+#[derive(Deserialize)]
+pub struct FollowRequest {
+    pub following_id: Option<String>,
+    #[serde(alias = "followingId")]
+    pub following_id_camel: Option<String>,
+}
+
+pub async fn follow(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    body: web::Json<FollowRequest>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let following_id = body
+        .following_id
+        .as_deref()
+        .or(body.following_id_camel.as_deref())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if following_id.is_empty() || following_id == auth.id {
+        return Err(bad_request("invalid_following"));
+    }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM merchants WHERE id = $1)")
+        .bind(&following_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !exists {
+        return Err(not_found("user_not_found"));
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO followers (id, follower_id, following_id) VALUES ($1,$2,$3) \
+         ON CONFLICT (follower_id, following_id) DO NOTHING",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&auth.id)
+    .bind(&following_id)
+    .execute(&state.db)
+    .await?;
+    if inserted.rows_affected() > 0 {
+        sqlx::query("UPDATE merchants SET followers_count = followers_count + 1 WHERE id = $1")
+            .bind(&following_id)
+            .execute(&state.db)
+            .await?;
+        let follower_name: String =
+            sqlx::query_scalar("SELECT name FROM merchants WHERE id = $1")
+                .bind(&auth.id)
+                .fetch_optional(&state.db)
+                .await?
+                .unwrap_or_default();
+        let _ = sqlx::query(
+            "INSERT INTO notifications (id, user_id, title, body, type) VALUES ($1,$2,$3,$4,'follow')",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&following_id)
+        .bind("New follower")
+        .bind(format!("{follower_name} started following you"))
+        .execute(&state.db)
+        .await;
+        crate::push::send_to_user(
+            &state,
+            &following_id,
+            "New follower",
+            &format!("{follower_name} started following you"),
+            json!({"type": "follow", "follower_id": auth.id}),
+        )
+        .await;
+    }
+    Ok(HttpResponse::Ok().json(json!({"following": true})))
+}
+
+pub async fn unfollow(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let following_id = path.into_inner();
+    let deleted = sqlx::query(
+        "DELETE FROM followers WHERE follower_id = $1 AND following_id = $2",
+    )
+    .bind(&auth.id)
+    .bind(&following_id)
+    .execute(&state.db)
+    .await?;
+    if deleted.rows_affected() > 0 {
+        sqlx::query(
+            "UPDATE merchants SET followers_count = GREATEST(0, followers_count - 1) WHERE id = $1",
+        )
+        .bind(&following_id)
+        .execute(&state.db)
+        .await?;
+    }
+    Ok(HttpResponse::Ok().json(json!({"following": false})))
+}
+
+#[derive(Deserialize)]
+pub struct OffsetParams {
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub page: Option<i64>,
+}
+
+pub async fn following(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    params: web::Query<OffsetParams>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let limit = params.limit.unwrap_or(100).clamp(1, 200);
+    let offset = params.offset.unwrap_or(0).clamp(0, 2000);
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM followers WHERE follower_id = $1")
+        .bind(&auth.id)
+        .fetch_one(&state.db)
+        .await?;
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT following_id FROM followers WHERE follower_id = $1 \
+         ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+    )
+    .bind(&auth.id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let has_more = offset + (ids.len() as i64) < total;
+    Ok(HttpResponse::Ok().json(json!({
+        "following": ids,
+        "count": total,
+        "hasMore": has_more,
+    })))
+}
+
+pub async fn notifications(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    params: web::Query<OffsetParams>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let limit = params.limit.unwrap_or(100).clamp(1, 100);
+    let offset = params.offset.unwrap_or(0).clamp(0, 2000);
+    let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notifications WHERE user_id = $1")
+        .bind(&auth.id)
+        .fetch_one(&state.db)
+        .await?;
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT row_to_json(n) FROM (SELECT * FROM notifications WHERE user_id = $1 \
+         ORDER BY created_at DESC LIMIT $2 OFFSET $3) n",
+    )
+    .bind(&auth.id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let has_more = offset + (rows.len() as i64) < total;
+    Ok(HttpResponse::Ok().json(json!({
+        "notifications": rows,
+        "count": total,
+        "hasMore": has_more,
+    })))
+}
+
+pub async fn notification_read(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    sqlx::query("UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2")
+        .bind(&path.into_inner())
+        .bind(&auth.id)
+        .execute(&state.db)
+        .await?;
+    Ok(HttpResponse::Ok().json(json!({})))
+}
+
+pub async fn notifications_read_all(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    sqlx::query("UPDATE notifications SET is_read = TRUE WHERE user_id = $1 AND NOT is_read")
+        .bind(&auth.id)
+        .execute(&state.db)
+        .await?;
+    Ok(HttpResponse::Ok().json(json!({})))
+}
+
+pub async fn notification_delete(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    sqlx::query("DELETE FROM notifications WHERE id = $1 AND user_id = $2")
+        .bind(&path.into_inner())
+        .bind(&auth.id)
+        .execute(&state.db)
+        .await?;
+    Ok(HttpResponse::Ok().json(json!({})))
+}
+
+pub async fn reel_comments(
+    state: web::Data<AppState>,
+    path: web::Path<String>,
+    params: web::Query<OffsetParams>,
+) -> ApiResult<HttpResponse> {
+    let reel_id = path.into_inner();
+    let limit = params.limit.unwrap_or(200).clamp(1, 200);
+    let offset = params.offset.unwrap_or(0).clamp(0, 2000);
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM comments WHERE reel_id = $1 AND moderation_status = 'approved'",
+    )
+    .bind(&reel_id)
+    .fetch_one(&state.db)
+    .await?;
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT row_to_json(c) FROM (SELECT * FROM comments \
+         WHERE reel_id = $1 AND moderation_status = 'approved' \
+         ORDER BY timestamp ASC LIMIT $2 OFFSET $3) c",
+    )
+    .bind(&reel_id)
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let has_more = offset + (rows.len() as i64) < total;
+    Ok(HttpResponse::Ok().json(json!({
+        "comments": rows,
+        "count": total,
+        "hasMore": has_more,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CommentRequest {
+    pub text: Option<String>,
+    pub comment: Option<String>,
+    pub image_url: Option<String>,
+    #[serde(alias = "imageUrl")]
+    pub image_url_camel: Option<String>,
+}
+
+pub async fn add_comment(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    path: web::Path<String>,
+    body: web::Json<CommentRequest>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let reel_id = path.into_inner();
+    let text = body
+        .text
+        .as_deref()
+        .or(body.comment.as_deref())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let image_url = body
+        .image_url
+        .as_deref()
+        .or(body.image_url_camel.as_deref())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if text.is_empty() && image_url.is_empty() {
+        return Err(bad_request("invalid_comment"));
+    }
+    let reel_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1)")
+        .bind(&reel_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !reel_exists {
+        return Err(not_found("reel_not_found"));
+    }
+    let user = crate::models::load_merchant_json(&state.db, &auth.id)
+        .await
+        .ok_or_else(|| not_found("user_not_found"))?;
+    let merchant_name = user.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    let merchant_avatar = user.get("avatar_uri").and_then(Value::as_str).unwrap_or_default().to_string();
+    let id = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO comments (id, reel_id, merchant_id, merchant_name, merchant_avatar, comment_text, image_url, moderation_status) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'approved')",
+    )
+    .bind(&id)
+    .bind(&reel_id)
+    .bind(&auth.id)
+    .bind(&merchant_name)
+    .bind(&merchant_avatar)
+    .bind(&text)
+    .bind(&image_url)
+    .execute(&state.db)
+    .await?;
+    sqlx::query("UPDATE reels SET comments_count = comments_count + 1 WHERE id = $1 AND moderation_status = 'approved'")
+        .bind(&reel_id)
+        .execute(&state.db)
+        .await?;
+    let row: Value = sqlx::query_scalar(
+        "SELECT row_to_json(c) FROM (SELECT * FROM comments WHERE id = $1) c",
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await?;
+    Ok(HttpResponse::Ok().json(row))
+}
+
+pub async fn delete_comment(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    path: web::Path<(String, String)>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let (reel_id, comment_id) = path.into_inner();
+    let author: Option<String> =
+        sqlx::query_scalar("SELECT merchant_id FROM comments WHERE id = $1 AND reel_id = $2")
+            .bind(&comment_id)
+            .bind(&reel_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(author) = author else {
+        return Err(not_found("comment_not_found"));
+    };
+    if author != auth.id {
+        crate::auth::require_admin(&state, &auth.id).await?;
+    }
+    sqlx::query("DELETE FROM comments WHERE id = $1")
+        .bind(&comment_id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query(
+        "UPDATE reels SET comments_count = GREATEST(0, comments_count - 1) WHERE id = $1",
+    )
+    .bind(&reel_id)
+    .execute(&state.db)
+    .await?;
+    Ok(HttpResponse::Ok().json(json!({})))
+}
+
+pub async fn toggle_reel_like(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let reel_id = path.into_inner();
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1)")
+        .bind(&reel_id)
+        .fetch_one(&state.db)
+        .await?;
+    if !exists {
+        return Err(not_found("reel_not_found"));
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO reel_likes (id, reel_id, user_id) VALUES ($1,$2,$3) \
+         ON CONFLICT (reel_id, user_id) DO NOTHING",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&reel_id)
+    .bind(&auth.id)
+    .execute(&state.db)
+    .await?;
+    let liked = inserted.rows_affected() > 0;
+    if liked {
+        sqlx::query("UPDATE reels SET likes_count = likes_count + 1 WHERE id = $1")
+            .bind(&reel_id)
+            .execute(&state.db)
+            .await?;
+    } else {
+        sqlx::query("DELETE FROM reel_likes WHERE reel_id = $1 AND user_id = $2")
+            .bind(&reel_id)
+            .bind(&auth.id)
+            .execute(&state.db)
+            .await?;
+        sqlx::query(
+            "UPDATE reels SET likes_count = GREATEST(0, likes_count - 1) WHERE id = $1",
+        )
+        .bind(&reel_id)
+        .execute(&state.db)
+        .await?;
+    }
+    let likes_count: i64 = sqlx::query_scalar("SELECT likes_count::bigint FROM reels WHERE id = $1")
+        .bind(&reel_id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(HttpResponse::Ok().json(json!({"liked": liked, "likes_count": likes_count})))
+}
+
+pub async fn list_merchants(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    params: web::Query<OffsetParams>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let page = params.page.unwrap_or(1).clamp(1, 200);
+    let limit = params.limit.unwrap_or(50).clamp(1, 100);
+    let offset = (page - 1) * limit;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM merchants WHERE account_type = 'professional' AND NOT is_banned",
+    )
+    .fetch_one(&state.db)
+    .await?;
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT row_to_json(m) FROM (SELECT * FROM merchants \
+         WHERE account_type = 'professional' AND NOT is_banned \
+         ORDER BY created_at DESC LIMIT $1 OFFSET $2) m",
+    )
+    .bind(limit)
+    .bind(offset)
+    .fetch_all(&state.db)
+    .await?;
+    let users: Vec<Value> = rows.iter().map(merchant_json).collect();
+    Ok(HttpResponse::Ok().json(json!({
+        "users": users,
+        "count": total,
+        "page": page,
+        "limit": limit,
+    })))
+}
+
+pub fn router(cfg: &mut web::ServiceConfig) {
+    cfg.route("/api/v1/users/follow", web::post().to(follow))
+        .route("/api/v1/users/follow/{id}", web::delete().to(unfollow))
+        .route("/api/v1/users/following", web::get().to(following))
+        .route("/api/v1/users", web::get().to(list_merchants))
+        .route("/api/v1/notifications", web::get().to(notifications))
+        .route("/api/v1/notifications/read-all", web::post().to(notifications_read_all))
+        .route("/api/v1/notifications/{id}/read", web::post().to(notification_read))
+        .route("/api/v1/notifications/{id}", web::delete().to(notification_delete))
+        .route("/api/v1/reels/{id}/comments", web::get().to(reel_comments))
+        .route("/api/v1/reels/{id}/comments", web::post().to(add_comment))
+        .route("/api/v1/reels/{reelId}/comments/{commentId}", web::delete().to(delete_comment))
+        .route("/api/v1/reels/{id}/like", web::post().to(toggle_reel_like));
+}

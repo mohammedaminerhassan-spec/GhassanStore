@@ -570,9 +570,11 @@ private fun AuthSegmentedTabs(
             val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             val pillOffset by animateDpAsState(
                 targetValue = if (isSignupMode) {
-                    if (isRtl) tabWidth else 0.dp
+                    0.dp
+                } else if (isRtl) {
+                    -tabWidth
                 } else {
-                    if (isRtl) 0.dp else tabWidth
+                    tabWidth
                 },
                 animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
                 label = "pill_offset"

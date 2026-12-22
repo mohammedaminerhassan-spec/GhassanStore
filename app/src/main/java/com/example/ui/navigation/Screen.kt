@@ -26,13 +26,9 @@ sealed class Screen(val route: String) {
             return "chat/${Uri.encode(conversationId)}?otherUserId=${Uri.encode(otherUserId)}&otherUserName=$encodedName&otherUserAvatar=$encodedAvatar"
         }
     }
-    object VoiceCall : Screen("voice_call/{callerName}/{callerInitial}?userId={userId}") {
-        fun createRoute(callerName: String, callerInitial: String, userId: String = "") =
-            "voice_call/${Uri.encode(callerName)}/${Uri.encode(callerInitial)}?userId=${Uri.encode(userId)}"
-    }
-    object VideoCall : Screen("video_call/{callerName}/{callerInitial}?userId={userId}") {
-        fun createRoute(callerName: String, callerInitial: String, userId: String = "") =
-            "video_call/${Uri.encode(callerName)}/${Uri.encode(callerInitial)}?userId=${Uri.encode(userId)}"
+    object Call : Screen("call/{peerName}/{peerInitial}?userId={userId}&video={video}&callId={callId}&channel={channel}&incoming={incoming}") {
+        fun createRoute(peerName: String, peerInitial: String, userId: String, isVideo: Boolean, callId: String, channel: String, incoming: Boolean) =
+            "call/${Uri.encode(peerName)}/${Uri.encode(peerInitial)}?userId=${Uri.encode(userId)}&video=$isVideo&callId=${Uri.encode(callId)}&channel=${Uri.encode(channel)}&incoming=$incoming"
     }
     object EmailVerification : Screen("email_verification/{email}") {
         fun createRoute(email: String) = "email_verification/${Uri.encode(email)}"

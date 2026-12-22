@@ -1,0 +1,161 @@
+use anyhow::{Context, Result};
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub bind_addr: String,
+    pub workers: usize,
+    pub database_url: String,
+    pub db_conns: u32,
+    pub redis_url: Option<String>,
+    pub redis_required: bool,
+    pub jwt_secret: String,
+    pub jwt_issuer: String,
+    pub jwt_audience: String,
+    pub access_ttl_secs: i64,
+    pub refresh_ttl_secs: i64,
+    pub upload_dir: String,
+    pub public_base_url: String,
+    pub cors_origin: String,
+    pub ai_quota_per_day: i64,
+    pub upload_daily_quota_mb: i64,
+    pub ws_max_connections: usize,
+    pub nvidia_api_key: Option<String>,
+    pub nvidia_base_url: String,
+    pub nvidia_chat_model: String,
+    pub google_client_id: Option<String>,
+    pub facebook_app_id: Option<String>,
+    pub facebook_app_secret: Option<String>,
+    pub firebase_api_key: Option<String>,
+    pub fcm_service_account_path: String,
+    pub paypal_client_id: Option<String>,
+    pub paypal_secret: Option<String>,
+    pub paypal_mode: String,
+    pub paypal_fake_mode: bool,
+    pub paypal_monthly_amount: String,
+    pub paypal_yearly_amount: String,
+    pub paypal_currency: String,
+    pub agora_app_id: Option<String>,
+    pub agora_app_certificate: Option<String>,
+    pub android_package_name: String,
+    pub android_sha256_fingerprint: String,
+}
+
+fn env_opt(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.is_empty())
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    env_opt(key).unwrap_or_else(|| default.to_string())
+}
+
+fn env_i64(key: &str, default: i64) -> i64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+fn env_bool(key: &str, default: bool) -> bool {
+    match std::env::var(key).ok().as_deref() {
+        Some("1") | Some("true") | Some("TRUE") => true,
+        Some("0") | Some("false") | Some("FALSE") => false,
+        _ => default,
+    }
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        let database_url = match env_opt("DATABASE_URL") {
+            Some(url) => url,
+            None => {
+                let host = env_or("POSTGRES_HOST", "127.0.0.1");
+                let port = env_or("POSTGRES_PORT", "5432");
+                let db = env_or("POSTGRES_DB", "ghassanstore");
+                let user = env_or("POSTGRES_USER", "ghassan");
+                let pass = env_or("POSTGRES_PASSWORD", "");
+                let sslmode = env_or("POSTGRES_SSLMODE", "prefer");
+                if pass.is_empty() {
+                    format!("postgres://{user}@{host}:{port}/{db}?sslmode={sslmode}")
+                } else {
+                    format!("postgres://{user}:{pass}@{host}:{port}/{db}?sslmode={sslmode}")
+                }
+            }
+        };
+
+        let jwt_secret = env_opt("JWT_SECRET").context("JWT_SECRET is required")?;
+        anyhow::ensure!(
+            jwt_secret.len() >= 32,
+            "JWT_SECRET must be at least 32 characters"
+        );
+
+        let redis_url = env_opt("REDIS_URL").or_else(|| {
+            let host = env_opt("REDIS_HOST")?;
+            let port = std::env::var("REDIS_PORT").unwrap_or_else(|_| "6379".into());
+            let pass = env_opt("REDIS_PASSWORD").unwrap_or_default();
+            if pass.is_empty() {
+                Some(format!("redis://{host}:{port}"))
+            } else {
+                let user = env_or("REDIS_USERNAME", "default");
+                Some(format!("redis://{user}:{pass}@{host}:{port}"))
+            }
+        });
+
+        Ok(Self {
+            bind_addr: env_or("BIND_ADDR", "0.0.0.0:8080"),
+            workers: env_i64("WORKERS", 0).max(0) as usize,
+            database_url,
+            db_conns: env_i64("DB_CONNS", 12).clamp(2, 32) as u32,
+            redis_url,
+            redis_required: env_bool("REDIS_REQUIRED", false),
+            jwt_secret,
+            jwt_issuer: env_or("JWT_ISSUER", "ghassanstore"),
+            jwt_audience: env_or("JWT_AUDIENCE", "ghassanstore-api"),
+            access_ttl_secs: env_i64("ACCESS_TOKEN_TTL_SECS", 900).clamp(60, 86_400),
+            refresh_ttl_secs: env_i64("REFRESH_TOKEN_TTL_SECS", 604_800).clamp(3600, 31_536_000),
+            upload_dir: env_or("UPLOAD_DIR", "./uploads"),
+            public_base_url: env_or("PUBLIC_BASE_URL", "http://localhost:8080")
+                .trim_end_matches('/')
+                .to_string(),
+            cors_origin: env_or("CORS_ORIGIN", "https://ghassanstore.ma"),
+            ai_quota_per_day: env_i64("AI_QUOTA_PER_DAY", 100).max(0),
+            upload_daily_quota_mb: env_i64("UPLOAD_DAILY_QUOTA_MB", 512).max(0),
+            ws_max_connections: env_i64("WS_MAX_CONNECTIONS", 8000).max(0) as usize,
+            nvidia_api_key: env_opt("NVIDIA_API_KEY"),
+            nvidia_base_url: env_or("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com")
+                .trim_end_matches('/')
+                .to_string(),
+            nvidia_chat_model: env_or(
+                "NVIDIA_CHAT_MODEL",
+                "qwen/qwen3-next-80b-a3b-instruct",
+            ),
+            google_client_id: env_opt("GOOGLE_CLIENT_ID"),
+            facebook_app_id: env_opt("FACEBOOK_APP_ID"),
+            facebook_app_secret: env_opt("FACEBOOK_APP_SECRET"),
+            firebase_api_key: env_opt("FIREBASE_API_KEY"),
+            fcm_service_account_path: env_or(
+                "FIREBASE_SERVICE_ACCOUNT_JSON",
+                "config/fcm-service.json",
+            ),
+            paypal_client_id: env_opt("PAYPAL_CLIENT_ID"),
+            paypal_secret: env_opt("PAYPAL_SECRET"),
+            paypal_mode: env_or("PAYPAL_MODE", "sandbox"),
+            paypal_fake_mode: env_bool("PAYPAL_FAKE_MODE", false)
+                || env_opt("PAYPAL_CLIENT_ID").is_none(),
+            paypal_monthly_amount: env_or("PAYPAL_MONTHLY_AMOUNT", "4.99"),
+            paypal_yearly_amount: env_or("PAYPAL_YEARLY_AMOUNT", "49.99"),
+            paypal_currency: env_or("PAYPAL_CURRENCY", "USD"),
+            agora_app_id: env_opt("AGORA_APP_ID"),
+            agora_app_certificate: env_opt("AGORA_APP_CERTIFICATE"),
+            android_package_name: env_or("ANDROID_PACKAGE_NAME", "com.example.app"),
+            android_sha256_fingerprint: env_or("ANDROID_SHA256_FINGERPRINT", ""),
+        })
+    }
+
+    pub fn paypal_base_url(&self) -> &'static str {
+        if self.paypal_mode == "live" {
+            "https://api-m.paypal.com"
+        } else {
+            "https://api-m.sandbox.paypal.com"
+        }
+    }
+}

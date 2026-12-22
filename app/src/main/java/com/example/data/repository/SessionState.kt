@@ -179,7 +179,6 @@ class SessionState(
         synchronized(ownerLock) { cachedOwnerId = null }
         _currentUser.value = null
         try { ordersRepository.bindOwner(null) } catch (_: Exception) {}
-        try { com.example.data.calls.CallSignaling.stop() } catch (_: Exception) {}
         try { com.example.data.sync.SyncBroadcastReceiver.unregisterNetworkCallback(context) } catch (_: Exception) {}
         try { chatWsClient?.disconnect() } catch (_: Exception) {}
         try { chatWsClient?.clearSubscriptions() } catch (_: Exception) {}

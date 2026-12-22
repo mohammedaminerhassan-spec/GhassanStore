@@ -18,10 +18,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.example.core.security.SecureStorage
-import com.example.data.calls.CallRepository
-import com.example.data.calls.CallSessionManager
-import com.example.data.calls.CallSignaling
 import com.example.data.push.MyFirebaseMessagingService
+import com.example.data.push.PushRegistrar
 import com.example.data.websocket.ChatInboxPersister
 import com.example.data.websocket.ChatWebSocketClient
 import com.example.ui.navigation.AppNavigation
@@ -61,7 +59,6 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        CallSignaling.init(secureStorage, wsClient, appScope)
         chatInboxPersister.start()
         MyFirebaseMessagingService.ensureChannels(this)
         if (savedInstanceState == null) {
@@ -75,7 +72,6 @@ class MainActivity : ComponentActivity() {
                 try {
                     val user = currentUser
                     if (user != null) {
-                        CallSignaling.start()
                         chatWsClient.connectDefault()
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
@@ -90,7 +86,7 @@ class MainActivity : ComponentActivity() {
                                     task.result?.let { token ->
                                         lifecycleScope.launch(Dispatchers.IO) {
                                             try {
-                                                CallRepository.registerPushToken(token)
+                                                PushRegistrar.registerPushToken(token)
                                             } catch (ce: CancellationException) {
                                                 throw ce
                                             } catch (e: Exception) {
@@ -106,22 +102,17 @@ class MainActivity : ComponentActivity() {
                         shopViewModel.onSessionChanged(user.id)
                     } else {
                         shopViewModel.onSessionEnded()
-                        CallSignaling.stop()
                     }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
                     android.util.Log.e("MainActivity", "session effect failed", e)
-                    try {
-                        com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance().recordException(e)
-                    } catch (_: Throwable) {}
                 }
             }
             LaunchedEffect(callIntentState.value) {
                 callIntentState.value?.let { callIntent ->
                     try {
                         if (!intentAlreadyConsumed(callIntent)) {
-                            handleOpenCall(callIntent)
                             handleNotificationDeepLink(callIntent)
                             handlePayPalDeepLink(callIntent, authViewModel, shopViewModel)
                         }
@@ -129,9 +120,6 @@ class MainActivity : ComponentActivity() {
                         throw ce
                     } catch (e: Exception) {
                         android.util.Log.e("MainActivity", "intent handling failed", e)
-                        try {
-                            com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance().recordException(e)
-                        } catch (_: Throwable) {}
                     }
                     callIntentState.value = null
                     setIntent(Intent())
@@ -154,53 +142,13 @@ class MainActivity : ComponentActivity() {
     }
     override fun onStart() {
         super.onStart()
-        com.example.data.calls.AppForeground.isForeground = true
+        com.example.data.websocket.AppForeground.isForeground = true
         chatWsClient.onAppForeground()
     }
     override fun onStop() {
         super.onStop()
-        com.example.data.calls.AppForeground.isForeground = false
+        com.example.data.websocket.AppForeground.isForeground = false
         chatWsClient.onAppBackground()
-    }
-    private fun handleOpenCall(intent: Intent) {
-        var callId = intent.getLongExtra(MyFirebaseMessagingService.EXTRA_CALL_ID, 0L)
-        var channel = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CHANNEL) ?: ""
-        var callType = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CALL_TYPE) ?: "voice"
-        var peerId = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_ID) ?: ""
-        var peerName = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_NAME) ?: ""
-        var peerAvatar = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_AVATAR) ?: ""
-        if (callId <= 0 || channel.isBlank()) {
-            if (intent.getStringExtra("type") == "call_incoming") {
-                callId = intent.getStringExtra("call_id")?.toLongOrNull() ?: 0L
-                channel = intent.getStringExtra("channel") ?: ""
-                callType = intent.getStringExtra("call_type") ?: "voice"
-                peerId = intent.getStringExtra("actor_id") ?: intent.getStringExtra("peer_id") ?: ""
-                peerName = intent.getStringExtra("actor_name") ?: ""
-                peerAvatar = intent.getStringExtra("actor_avatar") ?: ""
-            }
-        }
-        if (callId <= 0 || channel.isBlank()) return
-        val acceptTapped = intent.getBooleanExtra(MyFirebaseMessagingService.EXTRA_AUTO_ACCEPT, false)
-        val existing = CallSessionManager.session.value
-        if (existing == null || existing.callId != callId) {
-            android.util.Log.w("MainActivity", "ignoring call intent without matching in-process ringing session")
-            return
-        }
-        val honorAutoAccept = acceptTapped &&
-            CallSessionManager.state.value == CallSessionManager.State.RINGING
-        CallSessionManager.startIncoming(
-            CallSessionManager.Session(
-                callId = callId,
-                channel = channel,
-                callType = callType,
-                peerId = peerId,
-                peerName = peerName,
-                peerAvatar = peerAvatar,
-                peerInitial = peerName.firstOrNull()?.toString() ?: "?",
-                autoAccept = honorAutoAccept
-            )
-        )
-        promptForFullScreenIntentIfNeeded()
     }
     private fun notifPermissionPrompted(): Boolean =
         try { secureStorage.uiPrefs.getBoolean(KEY_NOTIFICATION_PERMISSION_PROMPTED, false) } catch (_: Exception) { false }

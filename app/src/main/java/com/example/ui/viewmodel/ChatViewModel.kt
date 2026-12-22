@@ -642,6 +642,21 @@ class ChatViewModel @Inject constructor(
     fun markAsRead(conversationId: String) {
         wsClient.sendMarkRead(conversationId)
     }
+    suspend fun createCall(calleeId: String, callType: String): com.example.data.ai.remote.CallDto? =
+        shopRepository.createCall(calleeId, callType)
+    suspend fun respondCall(callId: Long, action: String): Boolean =
+        shopRepository.respondCall(callId, action)
+    suspend fun endCall(callId: Long): Boolean = shopRepository.endCall(callId)
+    fun sendCallSignal(
+        targetUserId: String,
+        signalType: String,
+        payload: org.json.JSONObject,
+        callId: String,
+        callType: String,
+        roomName: String
+    ) {
+        wsClient.sendCallSignal(targetUserId, signalType, payload, callId, callType, roomName)
+    }
     fun clearError() { _error.value = null }
     private var loadingOlder = false
     fun loadOlderMessages(conversationId: String) {

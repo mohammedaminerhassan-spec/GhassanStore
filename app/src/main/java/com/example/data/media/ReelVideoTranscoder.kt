@@ -1,42 +1,25 @@
-@file:androidx.media3.common.util.UnstableApi
 package com.example.data.media
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.audio.AudioProcessor
-import androidx.media3.effect.Presentation
-import androidx.media3.transformer.Composition
-import androidx.media3.transformer.EditedMediaItem
-import androidx.media3.transformer.Effects
-import androidx.media3.transformer.ExportException
-import androidx.media3.transformer.ExportResult
-import androidx.media3.transformer.DefaultEncoderFactory
-import androidx.media3.transformer.ProgressHolder
-import androidx.media3.transformer.Transformer
-import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import kotlin.coroutines.resume
+import java.util.UUID
+
+/**
+ * Lightweight reel media helpers based only on the Android framework
+ * (MediaMetadataRetriever). No transcoding: videos are copied as-is and
+ * uploaded in their original form, which keeps the app small and fast.
+ * Publishing is immediate (no moderation gate on the client).
+ */
 object ReelVideoTranscoder {
     private const val TAG = "ReelVideoTranscoder"
-    private val encodeSemaphore = kotlinx.coroutines.sync.Semaphore(2)
     private const val MAX_INPUT_BYTES = 256L * 1024L * 1024L
     const val REEL_MAX_SHORT_EDGE = 480
     const val REEL_MAX_LONG_EDGE = 854
@@ -44,6 +27,7 @@ object ReelVideoTranscoder {
     private const val REEL_MAX_PIXELS = 3840L * 2160L
     private const val REEL_UPLOAD_SOFT_CEILING = 6L * 1024L * 1024L
     const val REEL_UPLOAD_MAX_BYTES = 64L * 1024L * 1024L
+
     data class ReelPrepareResult(
         val outputUri: Uri,
         val wasReencoded: Boolean,
@@ -58,6 +42,7 @@ object ReelVideoTranscoder {
         val compressionRatio: Float
             get() = if (sizeBefore > 0) (1f - sizeAfter.toFloat() / sizeBefore.toFloat()) * 100f else 0f
     }
+
     data class VideoProbe(
         val width: Int,
         val height: Int,
@@ -65,6 +50,7 @@ object ReelVideoTranscoder {
         val durationMs: Long,
         val sizeBytes: Long
     )
+
     private fun openRetriever(context: Context, uri: Uri): MediaMetadataRetriever? {
         return try {
             MediaMetadataRetriever().apply { setDataSource(context, uri) }
@@ -72,6 +58,7 @@ object ReelVideoTranscoder {
             null
         }
     }
+
     private fun sourceSizeBytes(context: Context, uri: Uri): Long {
         return try {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
@@ -79,9 +66,11 @@ object ReelVideoTranscoder {
             0L
         }
     }
+
     private fun displaySize(width: Int, height: Int, rotation: Int): Pair<Int, Int> {
         return if (rotation == 90 || rotation == 270) Pair(height, width) else Pair(width, height)
     }
+
     suspend fun probeVideo(context: Context, inputUri: Uri): Result<VideoProbe> = withContext(Dispatchers.IO) {
         var retriever: MediaMetadataRetriever? = null
         try {
@@ -113,6 +102,7 @@ object ReelVideoTranscoder {
             }
         }
     }
+
     suspend fun getVideoFps(context: Context, inputUri: android.net.Uri): Double? = withContext(Dispatchers.IO) {
         var retriever: MediaMetadataRetriever? = null
         try {
@@ -130,346 +120,7 @@ object ReelVideoTranscoder {
             }
         }
     }
-    private fun scaledReelSize(sourceWidth: Int, sourceHeight: Int): Pair<Int, Int> {
-        if (sourceWidth <= 0 || sourceHeight <= 0) return Pair(sourceWidth, sourceHeight)
-        val shortEdge = minOf(sourceWidth, sourceHeight).toFloat()
-        val longEdge = maxOf(sourceWidth, sourceHeight).toFloat()
-        val scale = minOf(REEL_MAX_SHORT_EDGE / shortEdge, REEL_MAX_LONG_EDGE / longEdge, 1f)
-        fun even(v: Float): Int {
-            val r = (v + 0.5f).toInt()
-            return (if (r % 2 == 0) r else r + 1).coerceAtLeast(2)
-        }
-        return Pair(even(sourceWidth * scale), even(sourceHeight * scale))
-    }
 
-    private fun presentationForReel(sourceWidth: Int, sourceHeight: Int): Presentation? {
-        if (sourceWidth <= 0 || sourceHeight <= 0) return null
-        val (w, h) = scaledReelSize(sourceWidth, sourceHeight)
-        return Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
-    }
-    private fun reelBitrateBps(outWidth: Int, outHeight: Int, targetFps: Int, durationMs: Long): Int {
-        val byPixels = (outWidth.toLong() * outHeight.toLong() * targetFps * 12L / 100L).toInt()
-        val byDuration = if (durationMs > 0L) {
-            ((REEL_UPLOAD_SOFT_CEILING * 8L * 85L / 100L) / (durationMs / 1000L).coerceAtLeast(1L)).toInt()
-        } else Int.MAX_VALUE
-        return minOf(byPixels, byDuration, 1_400_000).coerceAtLeast(350_000)
-    }
-    private fun transformTimeoutMs(durationMs: Long): Long =
-        maxOf(60_000L, durationMs.coerceAtLeast(0L) * 3L)
-    private suspend fun runTransformer(
-        context: Context,
-        inputUri: Uri,
-        outputFile: File,
-        targetFps: Int,
-        onProgress: ((Float) -> Unit)?,
-        sourceWidth: Int = 0,
-        sourceHeight: Int = 0,
-        durationMs: Long = 0L,
-        targetBitrateBps: Int = 1_400_000
-    ): Result<Unit> {
-        var transformer: Transformer? = null
-        return try {
-            encodeSemaphore.acquire()
-            try {
-                val mainLooper = Looper.getMainLooper()
-                val mainHandler = Handler(mainLooper)
-                val timedResult = withTimeoutOrNull(transformTimeoutMs(durationMs)) {
-                suspendCancellableCoroutine { cont ->
-                    val appContext = context.applicationContext
-                    val pollScope = CoroutineScope(cont.context + SupervisorJob())
-                    var progressJob: kotlinx.coroutines.Job? = null
-                    val listener = object : Transformer.Listener {
-                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                            try {
-                                progressJob?.cancel()
-                                pollScope.cancel()
-                                if (outputFile.exists() && outputFile.length() > 0L) {
-                                    try { onProgress?.invoke(1f) } catch (_: Throwable) {}
-                                    if (cont.isActive) cont.resume(Result.success(Unit))
-                                } else {
-                                    runCatching { if (outputFile.exists()) outputFile.delete() }
-                                    if (cont.isActive) cont.resume(Result.failure(Exception("Transform produced empty output")))
-                                }
-                            } catch (_: Throwable) {
-                            }
-                        }
-                        override fun onError(
-                            composition: Composition,
-                            exportResult: ExportResult,
-                            exportException: ExportException
-                        ) {
-                            try {
-                                progressJob?.cancel()
-                                pollScope.cancel()
-                                runCatching { if (outputFile.exists()) outputFile.delete() }
-                                if (cont.isActive) cont.resume(
-                                    Result.failure(Exception("Transform failed: ${exportException.message ?: "unknown"}"))
-                                )
-                            } catch (_: Throwable) {
-                            }
-                        }
-                    }
-                    val built: Transformer = try {
-                        Transformer.Builder(appContext)
-                            .setVideoMimeType(MimeTypes.VIDEO_H264)
-                            .setAudioMimeType(MimeTypes.AUDIO_AAC)
-                            .setEncoderFactory(
-                                DefaultEncoderFactory.Builder(appContext)
-                                    .setRequestedVideoEncoderSettings(
-                                        VideoEncoderSettings.Builder()
-                                            .setBitrate(targetBitrateBps)
-                                            .setiFrameIntervalSeconds(2f)
-                                            .build()
-                                    )
-                                    .build()
-                            )
-                            .setPortraitEncodingEnabled(true)
-                            .setLooper(mainLooper)
-                            .addListener(listener)
-                            .build()
-                    } catch (e: Throwable) {
-                        progressJob?.cancel()
-                        pollScope.cancel()
-                        if (cont.isActive) cont.resume(Result.failure(e as? Exception ?: Exception("$e")))
-                        return@suspendCancellableCoroutine
-                    }
-                    transformer = built
-                    val presentation = presentationForReel(sourceWidth, sourceHeight)
-                    val edited = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
-                        .setEffects(
-                            Effects(
-                                emptyList<AudioProcessor>(),
-                                listOfNotNull(presentation)
-                            )
-                        )
-                        .setFrameRate(targetFps)
-                        .build()
-                    progressJob = pollScope.launch {
-                        val holder = ProgressHolder()
-                        while (isActive) {
-                            try {
-                                mainHandler.post {
-                                    try {
-                                        val state = built.getProgress(holder)
-                                        if (state != Transformer.PROGRESS_STATE_NOT_STARTED) {
-                                            val f = (holder.progress / 100f).coerceIn(0f, 1f)
-                                            onProgress?.invoke(f)
-                                        }
-                                    } catch (_: Exception) {}
-                                }
-                            } catch (_: Exception) {
-                            }
-                            delay(200)
-                        }
-                    }
-                    mainHandler.post {
-                        try {
-                            built.start(edited, outputFile.absolutePath)
-                        } catch (e: Throwable) {
-                            progressJob?.cancel()
-                            pollScope.cancel()
-                            if (outputFile.exists()) outputFile.delete()
-                            if (cont.isActive) cont.resume(Result.failure(e as? Exception ?: Exception("$e")))
-                        }
-                    }
-                    cont.invokeOnCancellation {
-                        pollScope.cancel()
-                        progressJob?.cancel()
-                        mainHandler.post { runCatching { built.cancel() } }
-                        if (outputFile.exists()) outputFile.delete()
-                    }
-                }
-                }
-                if (timedResult == null) {
-                    runCatching { if (outputFile.exists()) outputFile.delete() }
-                    return Result.failure(Exception("Transform timed out"))
-                }
-                timedResult
-            } finally {
-                encodeSemaphore.release()
-            }
-        } catch (e: CancellationException) {
-            if (outputFile.exists()) outputFile.delete()
-            throw e
-        } catch (e: Throwable) {
-            if (outputFile.exists()) outputFile.delete()
-            Log.e(TAG, "runTransformer failed: ${e.message}", e)
-            Result.failure(Exception("Reel preparation failed: ${e.message}"))
-        }
-    }
-    suspend fun prepareReelVideo(
-        context: Context,
-        inputUri: Uri,
-        onProgress: ((Float) -> Unit)? = null,
-        forceNormalize: Boolean = false
-    ): Result<ReelPrepareResult> = withContext(Dispatchers.IO) {
-        var outputFile: File? = null
-        var retriever: MediaMetadataRetriever? = null
-        try {
-            val srcFile = sourceSizeBytes(context, inputUri)
-            if (srcFile <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
-            if (srcFile > MAX_INPUT_BYTES) return@withContext Result.failure(Exception("Video too large (max 256MB)"))
-            retriever = openRetriever(context, inputUri)
-                ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
-            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            val (origWidth, origHeight) = displaySize(w, h, rotation)
-            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val origFps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toDoubleOrNull()
-            try {
-                retriever.release()
-            } catch (_: Exception) {
-            }
-            retriever = null
-            if (origWidth <= 0 || origHeight <= 0) {
-                return@withContext Result.failure(Exception("Invalid video dimensions"))
-            }
-            if (origWidth.toLong() * origHeight.toLong() > REEL_MAX_PIXELS) {
-                return@withContext Result.failure(Exception("Video resolution too large (max 4K)"))
-            }
-            if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
-            val shortEdge = minOf(origWidth, origHeight)
-            val longEdge = maxOf(origWidth, origHeight)
-            val withinSpec =
-                shortEdge <= REEL_MAX_SHORT_EDGE &&
-                    longEdge <= REEL_MAX_LONG_EDGE &&
-                    (origFps != null && origFps <= REEL_MAX_FPS)
-            val needsDownscale = !withinSpec
-            val needsSizeReduction = withinSpec && srcFile > REEL_UPLOAD_SOFT_CEILING
-            val needsCompression = forceNormalize || needsDownscale || needsSizeReduction
-            if (!needsCompression) {
-                Log.i(TAG, "Reel passthrough (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps — already ≤${REEL_MAX_SHORT_EDGE}p/${REEL_MAX_FPS}fps & ≤${REEL_UPLOAD_SOFT_CEILING / 1024 / 1024}MB): original kept")
-                if (onProgress != null) onProgress(1f)
-                return@withContext Result.success(
-                    ReelPrepareResult(
-                        outputUri = inputUri,
-                        wasReencoded = false,
-                        originalWidth = origWidth,
-                        originalHeight = origHeight,
-                        originalFps = origFps,
-                        targetFps = origFps?.toInt()?.coerceAtLeast(1) ?: 30,
-                        durationMs = durationMs,
-                        sizeBefore = srcFile,
-                        sizeAfter = srcFile
-                    )
-                )
-            }
-            val targetFps = if (origFps != null && origFps > REEL_MAX_FPS) REEL_MAX_FPS else origFps?.toInt()?.coerceAtLeast(1) ?: REEL_MAX_FPS
-            val usable = try { MediaStorage.getExportsDir(context).usableSpace } catch (_: Exception) { 0L }
-            if (usable <= 0L || usable < srcFile) {
-                return@withContext Result.failure(Exception("Not enough storage space"))
-            }
-            outputFile = File(
-                MediaStorage.getExportsDir(context),
-                "reel_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
-            )
-            val (outWidth, outHeight) = scaledReelSize(origWidth, origHeight)
-            val bitrateBps = reelBitrateBps(outWidth, outHeight, targetFps, durationMs)
-            Log.i(TAG, "Reel transcode (${origWidth}x$origHeight ${origFps?.let { "%.1f".format(it) } ?: "?"}fps -> ${outWidth}x$outHeight @ ${targetFps}fps, ${bitrateBps}bps, H264/AAC, mode=${if (needsDownscale) "downscale" else "size-only"})")
-            val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress, origWidth, origHeight, durationMs, bitrateBps)
-            if (transformResult.isFailure) {
-                outputFile.let { if (it.exists()) it.delete() }
-                return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Transform failed"))
-            }
-            val sizeAfter = outputFile.length()
-            if (sizeAfter > REEL_UPLOAD_MAX_BYTES) {
-                outputFile.let { if (it.exists()) it.delete() }
-                return@withContext Result.failure(
-                    Exception("Transcoded video exceeds the upload limit (${REEL_UPLOAD_MAX_BYTES / (1024 * 1024)}MB max)")
-                )
-            }
-            Log.i(TAG, "Reel transcoded successfully (${formatSize(srcFile)} → ${formatSize(sizeAfter)})")
-            if (onProgress != null) onProgress(1f)
-            Result.success(
-                ReelPrepareResult(
-                    outputUri = Uri.fromFile(outputFile),
-                    wasReencoded = true,
-                    originalWidth = origWidth,
-                    originalHeight = origHeight,
-                    originalFps = origFps,
-                    targetFps = targetFps,
-                    durationMs = durationMs,
-                    sizeBefore = srcFile,
-                    sizeAfter = sizeAfter
-                )
-            )
-        } catch (e: CancellationException) {
-            outputFile?.let { if (it.exists()) it.delete() }
-            throw e
-        } catch (e: Throwable) {
-            outputFile?.let { if (it.exists()) it.delete() }
-            Log.e(TAG, "prepareReelVideo failed: ${e.message}", e)
-            Result.failure(Exception("Reel preparation failed: ${e.message}"))
-        } finally {
-            try {
-                retriever?.release()
-            } catch (_: Exception) {
-            }
-        }
-    }
-    private fun formatSize(bytes: Long): String {
-        if (bytes <= 0) return "0 B"
-        val units = arrayOf("B", "KB", "MB", "GB")
-        var v = bytes.toDouble()
-        var i = 0
-        while (v >= 1024 && i < units.size - 1) {
-            v /= 1024
-            i++
-        }
-        return "%.1f %s".format(v, units[i])
-    }
-    private fun saveFrame(
-        context: Context,
-        frame: Bitmap,
-        prefix: String,
-        maxEdge: Int,
-        quality: Int
-    ): Result<File> {
-        var outputFile: File? = null
-        var scaled: Bitmap? = null
-        try {
-            scaled = if (maxOf(frame.width, frame.height) > maxEdge) {
-                val scale = maxEdge.toFloat() / maxOf(frame.width, frame.height).toFloat()
-                Bitmap.createScaledBitmap(
-                    frame,
-                    (frame.width * scale).toInt().coerceAtLeast(2),
-                    (frame.height * scale).toInt().coerceAtLeast(2),
-                    true
-                )
-            } else {
-                frame
-            }
-            val toEncode: Bitmap = scaled ?: frame
-            outputFile = File(
-                MediaStorage.getThumbnailsDir(context),
-                "${prefix}_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.jpg"
-            )
-            val encoded = outputFile.outputStream().use { out ->
-                toEncode.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            }
-            if (!encoded) {
-                runCatching { outputFile.delete() }
-                return Result.failure(Exception("Thumbnail encode failed"))
-            }
-            return if (outputFile.length() > 0L) {
-                Log.i(TAG, "Thumbnail generated → ${outputFile.absolutePath}")
-                Result.success(outputFile)
-            } else {
-                runCatching { outputFile.delete() }
-                Result.failure(Exception("Thumbnail generation failed"))
-            }
-        } catch (e: Throwable) {
-            outputFile?.let { runCatching { it.delete() } }
-            Log.e(TAG, "saveFrame failed: ${e.message}", e)
-            return Result.failure(Exception("Thumbnail generation failed: ${e.message}"))
-        } finally {
-            val s = scaled
-            if (s != null && s !== frame) {
-                try { s.recycle() } catch (_: Exception) {}
-            }
-        }
-    }
     private fun scaledFrameAtTime(
         retriever: MediaMetadataRetriever,
         timeUs: Long,
@@ -489,6 +140,53 @@ object ReelVideoTranscoder {
         }
         return retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
     }
+
+    private fun saveFrame(context: Context, frame: Bitmap, prefix: String, maxDim: Int, quality: Int): Result<File> {
+        var scaled: Bitmap? = null
+        var outputFile: File? = null
+        try {
+            val longest = maxOf(frame.width, frame.height)
+            val toEncode: Bitmap = if (longest > maxDim) {
+                val scale = maxDim.toFloat() / longest.toFloat()
+                scaled = Bitmap.createScaledBitmap(
+                    frame,
+                    (frame.width * scale).toInt().coerceAtLeast(2),
+                    (frame.height * scale).toInt().coerceAtLeast(2),
+                    true
+                )
+                scaled
+            } else {
+                frame
+            }
+            outputFile = File(
+                MediaStorage.getThumbnailsDir(context),
+                "${prefix}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
+            )
+            val encoded = outputFile.outputStream().use { out ->
+                toEncode.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            }
+            if (!encoded) {
+                runCatching { outputFile.delete() }
+                return Result.failure(Exception("Thumbnail encode failed"))
+            }
+            return if (outputFile.length() > 0L) {
+                Result.success(outputFile)
+            } else {
+                runCatching { outputFile.delete() }
+                Result.failure(Exception("Thumbnail generation failed"))
+            }
+        } catch (e: Throwable) {
+            outputFile?.let { runCatching { it.delete() } }
+            Log.e(TAG, "saveFrame failed: ${e.message}", e)
+            return Result.failure(Exception("Thumbnail generation failed: ${e.message}"))
+        } finally {
+            val s = scaled
+            if (s != null && s !== frame) {
+                try { s.recycle() } catch (_: Exception) {}
+            }
+        }
+    }
+
     suspend fun generateThumbnail(
         context: Context,
         inputUri: android.net.Uri,
@@ -523,48 +221,6 @@ object ReelVideoTranscoder {
             }
         }
     }
-    suspend fun generateModerationFrames(
-        context: Context,
-        inputUri: Uri,
-        durationSeconds: Float
-    ): Result<List<File>> = withContext(Dispatchers.IO) {
-        if (!durationSeconds.isFinite() || durationSeconds < 0.5f) {
-            return@withContext Result.failure(Exception("Reel is too short to sample for moderation"))
-        }
-        val last = (durationSeconds - 0.1f).coerceAtLeast(0f)
-        val times = listOf(0.05f, 0.5f, 0.9f).map { fraction ->
-            (durationSeconds * fraction).coerceIn(0f, last)
-        }.distinct()
-        if (times.size != 3) {
-            return@withContext Result.failure(Exception("Could not select three distinct moderation frames"))
-        }
-        val frames = mutableListOf<File>()
-        try {
-            for (time in times) {
-                val result = generateThumbnailSmall(context, inputUri, time)
-                if (result.isFailure) {
-                    frames.forEach { runCatching { it.delete() } }
-                    return@withContext Result.failure(
-                        result.exceptionOrNull() ?: Exception("Moderation frame extraction failed")
-                    )
-                }
-                val frame = result.getOrThrow()
-                if (!frame.isFile || frame.length() <= 0L) {
-                    frames.forEach { runCatching { it.delete() } }
-                    runCatching { frame.delete() }
-                    return@withContext Result.failure(Exception("Empty moderation frame"))
-                }
-                frames += frame
-            }
-            Result.success(frames)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            frames.forEach { runCatching { it.delete() } }
-            throw e
-        } catch (t: Throwable) {
-            frames.forEach { runCatching { it.delete() } }
-            Result.failure(Exception("Moderation frame extraction failed", t))
-        }
-    }
 
     suspend fun generateThumbnailSmall(
         context: Context,
@@ -581,12 +237,7 @@ object ReelVideoTranscoder {
                 480
             ) ?: return@withContext Result.failure(Exception("Small thumbnail failed"))
             try {
-                val result = saveFrame(context, frame, "thumb_s", 480, 70)
-                if (result.isSuccess) {
-                    val f = result.getOrThrow()
-                    Log.i(TAG, "Small thumbnail generated → ${f.absolutePath} (${f.length()}B)")
-                }
-                result
+                saveFrame(context, frame, "thumb_s", 480, 70)
             } finally {
                 try {
                     if (!frame.isRecycled) frame.recycle()
@@ -605,12 +256,12 @@ object ReelVideoTranscoder {
             }
         }
     }
-    suspend fun prepareReelVideoCompact(
+
+    private suspend fun copyThrough(
         context: Context,
-        inputUri: android.net.Uri,
-        onProgress: ((Float) -> Unit)? = null
+        inputUri: Uri,
+        onProgress: ((Float) -> Unit)?
     ): Result<ReelPrepareResult> = withContext(Dispatchers.IO) {
-        var outputFile: File? = null
         var retriever: MediaMetadataRetriever? = null
         try {
             val srcSize = sourceSizeBytes(context, inputUri)
@@ -636,56 +287,40 @@ object ReelVideoTranscoder {
                 return@withContext Result.failure(Exception("Video resolution too large (max 4K)"))
             }
             if (durationMs > 180_000L) return@withContext Result.failure(Exception("Video too long (max 3min)"))
-            val usable = try { MediaStorage.getExportsDir(context).usableSpace } catch (_: Exception) { 0L }
-            if (usable <= 0L || usable < srcSize) {
-                return@withContext Result.failure(Exception("Not enough storage space"))
+
+            onProgress?.invoke(0.25f)
+            val existingFile = if (inputUri.scheme == "file") inputUri.path?.let { File(it) } else null
+            val outputFile: File = if (existingFile != null && existingFile.isFile && existingFile.length() > 0L) {
+                existingFile
+            } else {
+                val dest = File(MediaStorage.getExportsDir(context), "reel_${UUID.randomUUID()}.mp4")
+                val input = context.contentResolver.openInputStream(inputUri)
+                    ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
+                input.use { ins ->
+                    dest.outputStream().use { out -> ins.copyTo(out) }
+                }
+                dest
             }
-            val targetFps = when {
-                origFps == null -> 24
-                origFps > 30 -> 24
-                else -> origFps.toInt().coerceIn(1, 24)
-            }
-            outputFile = File(
-                MediaStorage.getExportsDir(context),
-                "reel480_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.mp4"
-            )
-            val (outWidth, outHeight) = scaledReelSize(origWidth, origHeight)
-            val bitrateBps = reelBitrateBps(outWidth, outHeight, targetFps, durationMs)
-            Log.i(TAG, "Reel COMPACT transcode (${origWidth}x$origHeight → ${outWidth}x$outHeight @${targetFps}fps ${bitrateBps}bps/H264): hardware encode")
-            val transformResult = runTransformer(context, inputUri, outputFile, targetFps, onProgress, origWidth, origHeight, durationMs, bitrateBps)
-            if (transformResult.isFailure) {
-                outputFile.let { if (it.exists()) it.delete() }
-                return@withContext Result.failure(transformResult.exceptionOrNull() ?: Exception("Compact compression failed"))
-            }
-            val sizeAfter = outputFile.length()
-            if (sizeAfter > REEL_UPLOAD_MAX_BYTES) {
-                outputFile.let { if (it.exists()) it.delete() }
-                return@withContext Result.failure(
-                    Exception("Transcoded video exceeds the upload limit (${REEL_UPLOAD_MAX_BYTES / (1024 * 1024)}MB max)")
-                )
-            }
-            Log.i(TAG, "Reel compact OK (${formatSize(srcSize)} → ${formatSize(sizeAfter)})")
-            if (onProgress != null) onProgress(1f)
+            onProgress?.invoke(1f)
+            val targetFps = origFps?.toInt() ?: 24
             Result.success(
                 ReelPrepareResult(
                     outputUri = Uri.fromFile(outputFile),
-                    wasReencoded = true,
+                    wasReencoded = false,
                     originalWidth = origWidth,
                     originalHeight = origHeight,
                     originalFps = origFps,
                     targetFps = targetFps,
                     durationMs = durationMs,
                     sizeBefore = srcSize,
-                    sizeAfter = sizeAfter
+                    sizeAfter = outputFile.length()
                 )
             )
         } catch (e: CancellationException) {
-            outputFile?.let { if (it.exists()) it.delete() }
             throw e
         } catch (e: Throwable) {
-            outputFile?.let { if (it.exists()) it.delete() }
-            Log.e(TAG, "prepareReelVideoCompact failed: ${e.message}", e)
-            Result.failure(Exception("Compact compression failed: ${e.message}"))
+            Log.e(TAG, "prepareReelVideo failed: ${e.message}", e)
+            Result.failure(Exception("Reel preparation failed: ${e.message}"))
         } finally {
             try {
                 retriever?.release()
@@ -693,4 +328,17 @@ object ReelVideoTranscoder {
             }
         }
     }
+
+    suspend fun prepareReelVideo(
+        context: Context,
+        inputUri: Uri,
+        onProgress: ((Float) -> Unit)? = null,
+        forceNormalize: Boolean = false
+    ): Result<ReelPrepareResult> = copyThrough(context, inputUri, onProgress)
+
+    suspend fun prepareReelVideoCompact(
+        context: Context,
+        inputUri: android.net.Uri,
+        onProgress: ((Float) -> Unit)? = null
+    ): Result<ReelPrepareResult> = copyThrough(context, inputUri, onProgress)
 }

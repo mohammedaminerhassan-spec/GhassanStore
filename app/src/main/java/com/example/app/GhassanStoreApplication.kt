@@ -13,7 +13,6 @@ import okio.Path.Companion.toOkioPath
 import com.example.BuildConfig
 import com.example.core.di.CertPinning
 import com.example.core.security.TokenStore
-import com.example.data.calls.CallRepository
 import com.example.data.sync.SyncManager
 import com.example.core.common.ApplicationScope
 import dagger.hilt.android.HiltAndroidApp
@@ -30,7 +29,7 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     @Inject
     lateinit var secureStorage: com.example.core.security.SecureStorage
     @Inject
-    lateinit var callRepository: com.example.data.calls.CallRepository
+    lateinit var pushRegistrar: com.example.data.push.PushRegistrar
     @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
@@ -97,18 +96,11 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
         installCrashHandler()
         secureStorage.warmUpAsync()
         TokenStore.bind(secureStorage)
-        CallRepository.bind(callRepository)
         appScope.launch(Dispatchers.IO) { SyncManager(applicationContext) }
-        initCrashReporting()
     }
     private fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
-                    .recordException(throwable)
-            } catch (_: Throwable) {
-            }
             try {
                 val dir = java.io.File(filesDir, "crashes").apply { mkdirs() }
                 val stamp = java.text.SimpleDateFormat(
@@ -134,22 +126,6 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
             } else {
                 android.os.Process.killProcess(android.os.Process.myPid())
             }
-        }
-    }
-
-    private fun initCrashReporting() {
-        try {
-            val enabled = try {
-                getSharedPreferences("ghassanstore_ui_prefs", MODE_PRIVATE)
-                    .getBoolean("crashlytics_enabled", true)
-            } catch (_: Exception) { true }
-            com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
-                .setCrashlyticsCollectionEnabled(enabled)
-            if (enabled) {
-                com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
-                    .setCustomKey("base_url_host", BuildConfig.BASE_URL)
-            }
-        } catch (_: Exception) {
         }
     }
 }

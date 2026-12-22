@@ -88,7 +88,7 @@ class SyncWorker @AssistedInject constructor(
             }
             if (resp == null) {
                 val fallbackOk = try {
-                    com.example.data.calls.CallRepository.registerPushToken(pending)
+                    com.example.data.push.PushRegistrar.registerPushToken(pending)
                 } catch (_: Exception) { false }
                 if (fallbackOk) {
                     try { secureStorage.remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}

@@ -88,8 +88,8 @@ fun ChatScreen(
     lang: AppLanguage,
     onBack: () -> Unit,
     onProfile: (String) -> Unit,
-    onVoiceCall: (String, String, String, String) -> Unit,
-    onVideoCall: (String, String, String, String) -> Unit,
+    onVoiceCall: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onVideoCall: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onProductClick: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -573,19 +573,33 @@ fun ChatScreen(
                 actions = {
                     IconButton(
                         onClick = {
-                            onVideoCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), conversationId)
-                        },
-                        enabled = connectionState
-                    ) {
-                        Icon(Icons.Default.Videocam, contentDescription = Localization.getString("video_call", lang), tint = LocalAppColors.current.onSurface)
-                    }
-                    IconButton(
-                        onClick = {
-                            onVoiceCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), conversationId)
+                            scope.launch {
+                                val call = chatViewModel.createCall(otherUserId, "voice")
+                                if (call != null) {
+                                    onVoiceCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), call.id.toString(), call.channel)
+                                } else {
+                                    android.widget.Toast.makeText(context, Localization.getString("error_network", lang), android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
                         },
                         enabled = connectionState
                     ) {
                         Icon(Icons.Default.Phone, contentDescription = Localization.getString("voice_call", lang), tint = LocalAppColors.current.onSurface)
+                    }
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val call = chatViewModel.createCall(otherUserId, "video")
+                                if (call != null) {
+                                    onVideoCall(otherUserId, otherUserName, otherUserName.take(1).uppercase(), call.id.toString(), call.channel)
+                                } else {
+                                    android.widget.Toast.makeText(context, Localization.getString("error_network", lang), android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        enabled = connectionState
+                    ) {
+                        Icon(Icons.Default.Videocam, contentDescription = Localization.getString("video_call", lang), tint = LocalAppColors.current.onSurface)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(

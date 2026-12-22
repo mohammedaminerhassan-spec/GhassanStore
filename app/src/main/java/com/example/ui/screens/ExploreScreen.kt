@@ -96,7 +96,6 @@ fun ExploreScreen(
     val fallbackLang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val effectiveLang = lang ?: fallbackLang
     val reels = viewModel.pagedReels.collectAsLazyPagingItems()
-    val sharedReelPlayer = rememberSharedReelPlayer()
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
     val reelReactions by viewModel.reelReactions.collectAsStateWithLifecycle()
@@ -111,38 +110,6 @@ fun ExploreScreen(
     LaunchedEffect(activePage, reelCount) {
         if (reelCount > 0 && activePage >= reelCount - 8) {
             viewModel.loadMoreReels()
-        }
-    }
-    LaunchedEffect(activePage, reelCount) {
-        val nextReel = runCatching { reels.peek(activePage + 1) }.getOrNull()
-            ?: return@LaunchedEffect
-        val videoUrl = com.example.core.util.MediaUtils.resolveMediaUrl(nextReel.videoUri)
-        if (videoUrl.isBlank() || !videoUrl.startsWith("http")) return@LaunchedEffect
-        try {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val cache = com.example.data.media.ExoPlayerCache.shared(context)
-                val ds = androidx.media3.datasource.cache.CacheDataSource.Factory()
-                    .setCache(cache)
-                    .setUpstreamDataSourceFactory(
-                        androidx.media3.datasource.DefaultDataSource.Factory(context)
-                    )
-                    .createDataSource()
-                try {
-                    val spec = androidx.media3.datasource.DataSpec.Builder()
-                        .setUri(Uri.parse(videoUrl))
-                        .setLength(2L * 1024 * 1024)
-                        .build()
-                    ds.open(spec)
-                    val buf = ByteArray(64 * 1024)
-                    while (ds.read(buf, 0, buf.size) > 0) {
-                    }
-                } finally {
-                    try { ds.close() } catch (_: Exception) {}
-                }
-            }
-        } catch (_: kotlinx.coroutines.CancellationException) {
-            throw kotlinx.coroutines.CancellationException()
-        } catch (_: Exception) {
         }
     }
     Box(
@@ -214,8 +181,7 @@ fun ExploreScreen(
                             onCommentsClick = { reelId -> showCommentsForReelId = reelId },
                             onProductClick = onProductClick,
                             onShareClick = { sharePayload = it },
-                            commentCount = if (pageIndex == activePage) activeReelComments.size else -1,
-                            sharedPlayer = sharedReelPlayer
+                            commentCount = if (pageIndex == activePage) activeReelComments.size else -1
                         )
                     }
                 }
@@ -489,50 +455,20 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
     }
 }
 @Composable
-fun rememberSharedReelPlayer(): androidx.media3.exoplayer.ExoPlayer {
-    val context = LocalContext.current
-    val player = remember {
-        val cache = com.example.data.media.ExoPlayerCache.shared(context)
-        val cacheFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(
-                androidx.media3.datasource.DefaultDataSource.Factory(context)
-            )
-        val sourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(context)
-            .setDataSourceFactory(cacheFactory)
-        androidx.media3.exoplayer.ExoPlayer.Builder(context)
-            .setMediaSourceFactory(sourceFactory)
-            .setLoadControl(
-                androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(5_000, 15_000, 2_500, 2_500)
-                    .setTargetBufferBytes(8 * 1024 * 1024)
-                    .build()
-            )
-            .build()
-    }
-    DisposableEffect(player) {
-        onDispose {
-            try { player.release() } catch (_: Exception) {}
-        }
-    }
-    return player
-}
-@Composable
 private fun ReelProgressBar(
-    player: androidx.media3.exoplayer.ExoPlayer?,
     isPrepared: Boolean,
     isPlaying: Boolean = true,
+    getPositionMs: () -> Float,
+    getDurationMs: () -> Float,
     modifier: Modifier = Modifier,
 ) {
-    var position by remember(player) { mutableFloatStateOf(0f) }
-    var duration by remember(player) { mutableFloatStateOf(1f) }
-    LaunchedEffect(player, isPrepared, isPlaying) {
-        val mp = player ?: return@LaunchedEffect
+    var position by remember { mutableFloatStateOf(0f) }
+    var duration by remember { mutableFloatStateOf(1f) }
+    LaunchedEffect(isPrepared, isPlaying) {
         if (!isPrepared || !isPlaying) return@LaunchedEffect
         while (true) {
-            if (!mp.isPlaying) break
-            position = mp.currentPosition.toFloat()
-            duration = mp.duration.coerceAtLeast(1L).toFloat()
+            position = runCatching { getPositionMs() }.getOrDefault(0f)
+            duration = runCatching { getDurationMs() }.getOrDefault(1f).coerceAtLeast(1f)
             kotlinx.coroutines.delay(250)
         }
     }
@@ -560,8 +496,7 @@ fun ReelFullScreenItem(
     commentCount: Int = 0,
     isSaved: Boolean = false,
     onSaveToggle: () -> Unit = {},
-    onShareClick: ((com.example.ui.components.SharePayload) -> Unit)? = null,
-    sharedPlayer: androidx.media3.exoplayer.ExoPlayer? = null
+    onShareClick: ((com.example.ui.components.SharePayload) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val associatedProductFlow = remember(reel.productId) {
@@ -594,43 +529,31 @@ fun ReelFullScreenItem(
     val hasValidVideo = remember(reel.videoUri) {
         reel.videoUri.isNotBlank() && !reel.videoUri.equals("null", ignoreCase = true)
     }
-    DisposableEffect(sharedPlayer, reel.id, reel.videoUri, isActive, videoError) {
-        val player = sharedPlayer
-        var listener: androidx.media3.common.Player.Listener? = null
-        if (player != null && isActive && hasValidVideo && !videoError) {
-            try {
-                if (player.currentMediaItem?.mediaId != reel.id) {
-                    val resolvedVideoUrl = com.example.core.util.MediaUtils.resolveMediaUrl(reel.videoUri)
-                    player.repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
-                    player.setMediaItem(
-                        androidx.media3.common.MediaItem.Builder()
-                            .setUri(Uri.parse(resolvedVideoUrl))
-                            .setMediaId(reel.id)
-                            .build()
-                    )
-                    player.prepare()
-                }
-                player.volume = if (isMuted) 0f else 1f
-                val l = object : androidx.media3.common.Player.Listener {
-                    override fun onPlaybackStateChanged(state: Int) {
-                        if (state == androidx.media3.common.Player.STATE_READY) isPrepared = true
-                    }
-                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                        videoError = true
-                    }
-                }
-                listener = l
-                player.addListener(l)
-                player.playWhenReady = isLocalPlaying
-            } catch (_: Exception) {
+    var mediaPlayer by remember(reel.id, reel.videoUri) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    val latestMuted by rememberUpdatedState(isMuted)
+    val reelVideoView = remember(reel.id, reel.videoUri) {
+        android.widget.VideoView(context).apply {
+            setOnPreparedListener { mp ->
+                mediaPlayer = mp
+                try { mp.isLooping = true } catch (_: Exception) {}
+                try { mp.setVolume(if (latestMuted) 0f else 1f, if (latestMuted) 0f else 1f) } catch (_: Exception) {}
+                isPrepared = true
+                if (isPlaying) start()
+            }
+            setOnErrorListener { _, _, _ ->
                 videoError = true
+                true
             }
+            val resolvedVideoUrl = com.example.core.util.MediaUtils.resolveMediaUrl(reel.videoUri)
+            setVideoURI(Uri.parse(resolvedVideoUrl))
         }
+    }
+    LaunchedEffect(isMuted, mediaPlayer) {
+        try { mediaPlayer?.setVolume(if (isMuted) 0f else 1f, if (isMuted) 0f else 1f) } catch (_: Exception) {}
+    }
+    DisposableEffect(reelVideoView, isActive) {
         onDispose {
-            listener?.let { try { player?.removeListener(it) } catch (_: Exception) {} }
-            if (isActive) {
-                try { player?.playWhenReady = false } catch (_: Exception) {}
-            }
+            try { if (!isActive) reelVideoView.pause() } catch (_: Exception) {}
         }
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -639,11 +562,9 @@ fun ReelFullScreenItem(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
                 isLocalPlaying = false
-                try { sharedPlayer?.playWhenReady = false } catch (_: Exception) {}
             } else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 if (latestIsActive) {
                     isLocalPlaying = true
-                    try { sharedPlayer?.playWhenReady = true } catch (_: Exception) {}
                 }
             }
         }
@@ -653,17 +574,9 @@ fun ReelFullScreenItem(
         }
     }
     LaunchedEffect(isActive) {
-        if (!isActive) {
-            try { sharedPlayer?.playWhenReady = false } catch (_: Exception) {}
-        } else {
+        if (isActive) {
             isLocalPlaying = true
         }
-    }
-    LaunchedEffect(isPlaying, sharedPlayer) {
-        try { sharedPlayer?.playWhenReady = isPlaying } catch (_: Exception) {}
-    }
-    LaunchedEffect(isMuted, sharedPlayer) {
-        try { sharedPlayer?.volume = if (isMuted) 0f else 1f } catch (_: Exception) {}
     }
     Box(
         modifier = Modifier
@@ -674,26 +587,30 @@ fun ReelFullScreenItem(
                 indication = null
             ) { isLocalPlaying = !isLocalPlaying }
     ) {
-        if (hasValidVideo && !videoError && sharedPlayer != null && isActive && isPrepared) {
-            val player = sharedPlayer
+        if (hasValidVideo && !videoError && isActive) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
                 androidx.compose.ui.viewinterop.AndroidView(
-                    factory = { ctx ->
-                        androidx.media3.ui.PlayerView(ctx).apply {
-                            this.player = player
-                            useController = false
-                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        }
+                    factory = { reelVideoView },
+                    update = { view ->
+                        try {
+                            if (isPlaying) {
+                                if (!view.isPlaying) view.start()
+                            } else if (view.isPlaying) {
+                                view.pause()
+                            }
+                        } catch (_: Exception) {}
                     },
-                    update = { view -> if (view.player !== player) view.player = player },
-                    onRelease = { view -> try { view.player = null } catch (_: Exception) {} },
+                    onRelease = { view ->
+                        try { view.pause(); view.stopPlayback() } catch (_: Exception) {}
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
-        } else {
+        }
+        if (!isPrepared) {
             run {
                 val posterUri = reel.thumbnailUri.ifBlank { associatedProduct?.logoUri ?: "" }
                 if (posterUri.isNotBlank()) {
@@ -994,9 +911,10 @@ fun ReelFullScreenItem(
         }
         if (isActive) {
             ReelProgressBar(
-                player = sharedPlayer,
                 isPrepared = isPrepared,
                 isPlaying = isPlaying,
+                getPositionMs = { runCatching { reelVideoView.currentPosition.toFloat() }.getOrDefault(0f) },
+                getDurationMs = { runCatching { reelVideoView.duration.toFloat() }.getOrDefault(1f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.dp)

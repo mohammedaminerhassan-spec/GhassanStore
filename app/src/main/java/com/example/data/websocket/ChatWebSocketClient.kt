@@ -212,6 +212,7 @@ class ChatWebSocketClient @Inject constructor(
                             _events.tryEmit(ChatWsEvent.UserOffline(json.optString("userId", "")))
                         }
                         "signal" -> {
+                            CallSession.onSignalFrame(json)
                             _events.tryEmit(ChatWsEvent.Signal(
                                 fromUserId = json.optString("fromUserId", ""),
                                 fromUserName = json.optString("fromUserName", ""),
@@ -243,9 +244,6 @@ class ChatWebSocketClient @Inject constructor(
                         }
                         "ping" -> {
                             ws.send("{\"type\":\"pong\"}")
-                        }
-                        "call_incoming", "call_accepted", "call_declined", "call_ended", "call_missed", "call_failed" -> {
-                            com.example.data.calls.CallSignaling.handleJsonEvent(json)
                         }
                         "LIVE_EVENT" -> {
                             val eventType = json.optString("event", "")
@@ -395,6 +393,24 @@ class ChatWebSocketClient @Inject constructor(
             put("idempotency_key", idempotencyKey)
         })
     }
+    fun sendCallSignal(
+        targetUserId: String,
+        signalType: String,
+        payload: JSONObject,
+        callId: String,
+        callType: String,
+        roomName: String
+    ): Boolean {
+        return sendJson(JSONObject().apply {
+            put("type", "signal")
+            put("targetUserId", targetUserId)
+            put("signalType", signalType)
+            put("payload", payload)
+            put("callId", callId)
+            put("callType", callType)
+            put("roomName", roomName)
+        })
+    }
     private fun sendJson(json: JSONObject): Boolean {
         val ws = webSocket ?: return false
         return try { ws.send(json.toString()) } catch (_: Throwable) { false }
@@ -416,7 +432,7 @@ class ChatWebSocketClient @Inject constructor(
             while (true) {
                 kotlinx.coroutines.delay(delay)
                 if (gen != generation.get()) return@launch
-                if (com.example.data.calls.AppForeground.isForeground) break
+                if (com.example.data.websocket.AppForeground.isForeground) break
             }
             try {
                 doConnect()
@@ -450,15 +466,10 @@ class ChatWebSocketClient @Inject constructor(
     fun onAppBackground() {
         reconnectJob?.cancel()
         reconnectJob = null
-        val callActive = try {
-            com.example.data.calls.CallSessionManager.session.value != null
-        } catch (_: Exception) { false }
-        if (!callActive) {
-            generation.incrementAndGet()
-            try { webSocket?.close(1001, "Background") } catch (_: Throwable) {}
-            webSocket = null
-            _connectionState.value = false
-        }
+        generation.incrementAndGet()
+        try { webSocket?.close(1001, "Background") } catch (_: Throwable) {}
+        webSocket = null
+        _connectionState.value = false
     }
     fun onAppForeground() {
         if (!targetUrl.isNullOrBlank() && webSocket == null &&

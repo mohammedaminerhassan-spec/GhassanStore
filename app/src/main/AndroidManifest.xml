@@ -80,7 +80,6 @@
                 <action android:name="OPEN_REEL" />
                 <action android:name="OPEN_PRODUCT" />
                 <action android:name="OPEN_ORDERS" />
-                <action android:name="OPEN_CALL" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
@@ -169,16 +168,8 @@
             android:value="social" />
 
         <service
-            android:name=".data.calls.CallForegroundService"
-            android:foregroundServiceType="microphone|camera"
-            android:exported="false" />
-        <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync" />
-
-        <receiver
-            android:name=".data.push.CallActionReceiver"
-            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -1,428 +1,50 @@
 services:
   db:
-    profiles: ["local-db"]
-    image: postgres:15.7-alpine
-    container_name: ghassanstore_db
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    restart: unless-stopped
-    mem_limit: 3G
-    memswap_limit: 3500M
-    cpus: 0.75
+    image: postgres:16-alpine
     environment:
       POSTGRES_DB: ghassanstore
       POSTGRES_USER: ghassan
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
-    ports:
-      - "127.0.0.1:5432:5432"
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
-      - ./database/02_hardening.sql:/docker-entrypoint-initdb.d/02-hardening.sql:ro
-      - ./database/03_audit_hardening.sql:/docker-entrypoint-initdb.d/03-audit-hardening.sql:ro
-      - ./database/04_repair.sql:/docker-entrypoint-initdb.d/04-repair.sql:ro
-      - ./database/05_orders.sql:/docker-entrypoint-initdb.d/05-orders.sql:ro
-      - ./database/06_cleanup.sql:/docker-entrypoint-initdb.d/06-cleanup.sql:ro
-      - ./database/07_media_quota.sql:/docker-entrypoint-initdb.d/07-quota.sql:ro
-      - ./database/08_money_type.sql:/docker-entrypoint-initdb.d/08-money-type.sql:ro
-      - ./database/09_comment_images.sql:/docker-entrypoint-initdb.d/09-comment-images.sql:ro
-      - ./database/10_architecture_fixes.sql:/docker-entrypoint-initdb.d/10-architecture-fixes.sql:ro
-      - ./database/11_analytics_dashboard.sql:/docker-entrypoint-initdb.d/11-analytics-dashboard.sql:ro
-      - ./database/12_backend_p0_indexes.sql:/docker-entrypoint-initdb.d/12-backend-p0-indexes.sql:ro
-      - ./database/13_refresh_family.sql:/docker-entrypoint-initdb.d/13-refresh-family.sql:ro
-      - ./database/14_fts_backfill.sql:/docker-entrypoint-initdb.d/14-fts-backfill.sql:ro
-      - ./database/15_reels_feed.sql:/docker-entrypoint-initdb.d/15-reels-feed.sql:ro
-      - ./database/16_denormalized_counters.sql:/docker-entrypoint-initdb.d/16-denormalized-counters.sql:ro
-      - ./database/17_chat_order_payment_hardening.sql:/docker-entrypoint-initdb.d/17-chat-order-payment-hardening.sql:ro
-      - ./database/18_media_assets.sql:/docker-entrypoint-initdb.d/18-media-assets.sql:ro
-      - ./database/19_refresh_reuse_family.sql:/docker-entrypoint-initdb.d/19-refresh-reuse-family.sql:ro
-      - ./database/20_merchants_phone_unique.sql:/docker-entrypoint-initdb.d/20-merchants-phone-unique.sql:ro
-      - ./database/21_performance_and_correctness.sql:/docker-entrypoint-initdb.d/21-performance-and-correctness.sql:ro
-      - ./database/22_p1_fixes.sql:/docker-entrypoint-initdb.d/22-p1-fixes.sql:ro
-      - ./database/23_p1_product_moderation.sql:/docker-entrypoint-initdb.d/23-p1-product-moderation.sql:ro
-      - ./database/24_conversation_seq_backfill.sql:/docker-entrypoint-initdb.d/24-conversation-seq-backfill.sql:ro
-      - ./database/25_notifications_jsonb_safety.sql:/docker-entrypoint-initdb.d/25-notifications-jsonb-safety.sql:ro
-      - ./database/26_maintenance_jobs.sql:/docker-entrypoint-initdb.d/26-maintenance-jobs.sql:ro
-      - ./database/27_messages_idempotency_scope.sql:/docker-entrypoint-initdb.d/27-messages-idempotency-scope.sql:ro
-      - ./database/28_messages_idempotency_drop_global.sql:/docker-entrypoint-initdb.d/28-messages-idempotency-drop-global.sql:ro
-      - ./database/29_subscription_expiry.sql:/docker-entrypoint-initdb.d/29-subscription-expiry.sql:ro
-      - ./database/30_payments_refund_integrity.sql:/docker-entrypoint-initdb.d/30-payments-refund-integrity.sql:ro
-      - ./database/31_drop_dead_objects.sql:/docker-entrypoint-initdb.d/31-drop-dead-objects.sql:ro
-      - ./database/32_missing_indexes.sql:/docker-entrypoint-initdb.d/32-missing-indexes.sql:ro
-      - ./database/33_public_feed_covering_index.sql:/docker-entrypoint-initdb.d/33-public-feed-covering-index.sql:ro
-      - ./database/34_drop_duplicate_indexes.sql:/docker-entrypoint-initdb.d/34-drop-duplicate-indexes.sql:ro
-      - ./database/35_denormalized_counters.sql:/docker-entrypoint-initdb.d/35-denormalized-counters.sql:ro
-      - ./database/36_constraints_hardening.sql:/docker-entrypoint-initdb.d/36-constraints-hardening.sql:ro
-      - ./database/37_query_shaping_indexes.sql:/docker-entrypoint-initdb.d/37-query-shaping-indexes.sql:ro
-      - ./database/38_object_storage.sql:/docker-entrypoint-initdb.d/38-object-storage.sql:ro
-      - ./database/39_public_feed_cursor.sql:/docker-entrypoint-initdb.d/39-public-feed-cursor.sql:ro
-      - ./database/40_reels_feed_cursor.sql:/docker-entrypoint-initdb.d/40-reels-feed-cursor.sql:ro
-      - ./database/41_drop_dead_delivery_tables.sql:/docker-entrypoint-initdb.d/41-drop-dead-delivery-tables.sql:ro
-      - ./database/42_reel_moderation_frames.sql:/docker-entrypoint-initdb.d/42-reel-moderation-frames.sql:ro
-      - ./database/43_reel_moderation_publish_intent.sql:/docker-entrypoint-initdb.d/43-reel-moderation-publish-intent.sql:ro
-      - ./database/44_reel_moderation_claim_lease.sql:/docker-entrypoint-initdb.d/44-reel-moderation-claim-lease.sql:ro
-      - ./database/45_durable_reel_view_batches.sql:/docker-entrypoint-initdb.d/45-durable-reel-view-batches.sql:ro
-      - ./database/46_product_images_and_seq_hardening.sql:/docker-entrypoint-initdb.d/46-product-images-and-seq-hardening.sql:ro
-      - ./database/47_index_and_integrity_safety.sql:/docker-entrypoint-initdb.d/47-index-and-integrity-safety.sql:ro
-      - ./database/48_fts_and_unread_index.sql:/docker-entrypoint-initdb.d/48-fts-and-unread-index.sql:ro
-      - ./database/49_professional_mode.sql:/docker-entrypoint-initdb.d/49-professional-mode.sql:ro
-      - ./database/50_final_index_cleanup.sql:/docker-entrypoint-initdb.d/50-final-index-cleanup.sql:ro
-      - ./database/51_product_moderation_claim_lease.sql:/docker-entrypoint-initdb.d/51-product-moderation-claim-lease.sql:ro
-      - ./database/52_rating_default_zero.sql:/docker-entrypoint-initdb.d/52-rating-default-zero.sql:ro
-      - ./database/53_audit_hardening.sql:/docker-entrypoint-initdb.d/53-audit-hardening.sql:ro
-      - ./database/54_perf_indexes_cleanup.sql:/docker-entrypoint-initdb.d/54-perf-indexes-cleanup.sql:ro
-      - ./database/55_platform_drop_duplicate_indexes.sql:/docker-entrypoint-initdb.d/55-platform-drop-duplicate-indexes.sql:ro
-      - ./database/56_platform_drop_dead_columns.sql:/docker-entrypoint-initdb.d/56-platform-drop-dead-columns.sql:ro
-      - ./database/57_platform_drop_likes_indexes.sql:/docker-entrypoint-initdb.d/57-platform-drop-likes-indexes.sql:ro
-      - ./database/58_catalog_sync_denormalized_merchant_fields.sql:/docker-entrypoint-initdb.d/58-catalog-sync-denormalized-merchant-fields.sql:ro
-      - ./database/59_chat_drop_conversation_presence_columns.sql:/docker-entrypoint-initdb.d/59-chat-drop-conversation-presence-columns.sql:ro
-      - ./database/60_identity_add_store_info_fields.sql:/docker-entrypoint-initdb.d/60-identity-add-store-info-fields.sql:ro
-      - ./database/61_platform_corrective_cleanup.sql:/docker-entrypoint-initdb.d/61-platform-corrective-cleanup.sql:ro
-      - ./database/62_db_integrity_corrective.sql:/docker-entrypoint-initdb.d/62-db-integrity-corrective.sql:ro
-      - ./database/63_perf_counters_corrective.sql:/docker-entrypoint-initdb.d/63-perf-counters-corrective.sql:ro
-      - ./database/64_comments_moderation_and_seq_index.sql:/docker-entrypoint-initdb.d/64-comments-moderation-and-seq-index.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ghassan -d ghassanstore"]
       interval: 5s
-      timeout: 5s
-      retries: 60
-      start_period: 60s
-    command: ["postgres", "-c", "max_connections=40", "-c", "shared_buffers=768MB", "-c", "effective_cache_size=3072MB", "-c", "work_mem=4MB", "-c", "maintenance_work_mem=64MB", "-c", "random_page_cost=1.1", "-c", "effective_io_concurrency=200", "-c", "checkpoint_completion_target=0.9", "-c", "wal_buffers=16MB", "-c", "autovacuum=on", "-c", "autovacuum_vacuum_scale_factor=0.05", "-c", "autovacuum_analyze_scale_factor=0.02", "-c", "log_min_duration_statement=500", "-c", "idle_in_transaction_session_timeout=30000", "-c", "statement_timeout=30000"]
+      timeout: 3s
+      retries: 20
+
   redis:
-    image: redis:7.2-alpine
-    container_name: ghassanstore_redis
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    command: ["redis-server", "--maxmemory", "450mb", "--maxmemory-policy", "volatile-lru", "--save", "", "--appendonly", "yes", "--appendfsync", "everysec", "--auto-aof-rewrite-percentage", "100", "--auto-aof-rewrite-min-size", "64mb", "--hz", "10", "--tcp-keepalive", "60", "--timeout", "0", "--maxmemory-samples", "8", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"]
-    ports:
-      - "127.0.0.1:6379:6379"
-    environment:
-      REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
     volumes:
       - redisdata:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-    mem_limit: 512M
-    memswap_limit: 600M
-    cpus: 0.5
-    deploy:
-      resources:
-        limits:
-          memory: 512M
-          cpus: "0.5"
-        reservations:
-          memory: 128M
-  pgbouncer:
-    profiles: ["local-db"]
-    image: edoburu/pgbouncer:1.22.1-p0
-    container_name: ghassanstore_pgbouncer
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    environment:
-      DB_HOST: "${DB_HOST:-db}"
-      DB_PORT: "${DB_PORT:-5432}"
-      DB_USER: "ghassan"
-      DB_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
-      DB_NAME: "ghassanstore"
-      POOL_MODE: "transaction"
-      MAX_CLIENT_CONN: "200"
-      DEFAULT_POOL_SIZE: "15"
-      MIN_POOL_SIZE: "5"
-      RESERVE_POOL_SIZE: "3"
-      RESERVE_POOL_TIMEOUT: "3"
-      SERVER_IDLE_TIMEOUT: "30"
-      SERVER_LIFETIME: "3600"
-      QUERY_TIMEOUT: "25"
-      QUERY_WAIT_TIMEOUT: "10"
-      CLIENT_IDLE_TIMEOUT: "60"
-    expose:
-      - "5432"
-    restart: unless-stopped
-    mem_limit: 128M
-    memswap_limit: 160M
-    cpus: 0.1
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U ghassan || exit 1"]
-      interval: 10s
       timeout: 3s
-      retries: 6
+      retries: 20
+
   backend:
-    image: ${BACKEND_IMAGE:-ghassanstore-backend:local}
-    build:
-      context: .
-      dockerfile: Dockerfile
-      args:
-        USE_MIMALLOC: "${USE_MIMALLOC:-ON}"
-        BUILD_JOBS: "${BUILD_JOBS:-2}"
-    container_name: ghassanstore_backend
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    deploy:
-      resources:
-        limits:
-          memory: ${BACKEND_MEMORY_LIMIT:-2G}
-          cpus: "${BACKEND_CPUS:-1.5}"
-        reservations:
-          memory: 256M
-          cpus: "0.5"
+    build: .
+    environment:
+      BIND_ADDR: 0.0.0.0:8080
+      DATABASE_URL: postgres://ghassan:${POSTGRES_PASSWORD:-CHANGE_ME}@db:5432/ghassanstore?sslmode=disable
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+      UPLOAD_DIR: /app/uploads
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://ghassanstore.ma}
+      CORS_ORIGIN: ${CORS_ORIGIN:-https://ghassanstore.ma}
+    ports:
+      - "8080:8080"
+    volumes:
+      - uploads:/app/uploads
     depends_on:
-      redis:
-        condition: service_healthy
       db:
         condition: service_healthy
-        required: false
-    environment:
-      ENV: "${DEPLOY_ENV:-prod}"
-      USE_MIMALLOC: "${USE_MIMALLOC:-ON}"
-      MIMALLOC_PURGE_DELAY: "${MIMALLOC_PURGE_DELAY:-10}"
-      MIMALLOC_ALLOW_LARGE_OS_PAGES: "${MIMALLOC_ALLOW_LARGE_OS_PAGES:-0}"
-      ORACLE_CLOUD: "${ORACLE_CLOUD:-}"
-      DATABASE_URL: "${DATABASE_URL:?Set DATABASE_URL in backend/.env (use db:5432 only together with --profile local-db, or point to your managed PostgreSQL)}"
-      REDIS_URL: "${REDIS_URL:-redis://redis:6379}"
-      REDIS_PASSWORD: "${REDIS_PASSWORD:?Set REDIS_PASSWORD in backend/.env}"
-      JWT_SECRET: "${JWT_SECRET:?Set JWT_SECRET (64 hex chars) in backend/.env}"
-      NVIDIA_API_KEY: "${NVIDIA_API_KEY:-}"
-      NVIDIA_BASE_URL: "${NVIDIA_BASE_URL:-https://integrate.api.nvidia.com/v1/chat/completions}"
-      NVIDIA_CHAT_MODEL: "${NVIDIA_CHAT_MODEL:-nvidia/nemotron-3.5-lightning-30b-a3b}"
-      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
-      GEMINI_MODERATION_MODEL: "${GEMINI_MODERATION_MODEL:-gemini-3.5-flash-lite}"
-      GEMINI_VIDEO_MODERATION_MODEL: "${GEMINI_VIDEO_MODERATION_MODEL:-gemini-3.5-flash-lite}"
-      ANDROID_SHA256_FINGERPRINT: "${ANDROID_SHA256_FINGERPRINT:-}"
-      AGORA_APP_ID: "${AGORA_APP_ID:-}"
-      AGORA_APP_CERTIFICATE: "${AGORA_APP_CERTIFICATE:-}"
-      FCM_PROJECT_ID: "${FCM_PROJECT_ID:-}"
-      FCM_SERVICE_ACCOUNT_JSON: "${FCM_SERVICE_ACCOUNT_JSON:-}"
-      PAYPAL_CLIENT_ID: "${PAYPAL_CLIENT_ID:-}"
-      PAYPAL_SECRET: "${PAYPAL_SECRET:-}"
-      PAYPAL_MODE: "${PAYPAL_MODE:-sandbox}"
-      PAYPAL_WEBHOOK_ID: "${PAYPAL_WEBHOOK_ID:-}"
-      PAYPAL_BASE_URL: "${PAYPAL_BASE_URL:-}"
-      PAYPAL_FAKE_MODE: "${PAYPAL_FAKE_MODE:-}"
-      GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
-      FACEBOOK_APP_ID: "${FACEBOOK_APP_ID:-}"
-      FACEBOOK_APP_SECRET: "${FACEBOOK_APP_SECRET:-}"
-      JWT_ISSUER: "${JWT_ISSUER:-ghassanstore}"
-      JWT_AUDIENCE: "${JWT_AUDIENCE:-ghassanstore-api}"
-      JWT_ACCESS_TTL_MIN: "${JWT_ACCESS_TTL_MIN:-15}"
-      JWT_REFRESH_TTL_DAYS: "${JWT_REFRESH_TTL_DAYS:-7}"
-      PAYPAL_CURRENCY: "${PAYPAL_CURRENCY:-USD}"
-      PAYPAL_MONTHLY_AMOUNT: "${PAYPAL_MONTHLY_AMOUNT:-49.00}"
-      PAYPAL_YEARLY_AMOUNT: "${PAYPAL_YEARLY_AMOUNT:-499.00}"
-      POSTGRES_HOST: "${POSTGRES_HOST:-db}"
-      POSTGRES_PORT: "${POSTGRES_PORT:-5432}"
-      POSTGRES_DB: "${POSTGRES_DB:-ghassanstore}"
-      POSTGRES_USER: "${POSTGRES_USER:-ghassan}"
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
-      POSTGRES_SSLMODE: "${POSTGRES_SSLMODE:-require}"
-      REDIS_HOST: "${REDIS_HOST:-redis}"
-      REDIS_PORT: "${REDIS_PORT:-6379}"
-      REDIS_USERNAME: "${REDIS_USERNAME:-}"
-      RESEND_API_KEY: "${RESEND_API_KEY:-}"
-      RESEND_FROM_EMAIL: "${RESEND_FROM_EMAIL:-}"
-      RESET_FROM_EMAIL: "${RESET_FROM_EMAIL:-}"
-      BASE_URL: "${BASE_URL:-https://api.ghassanstore.ma/}"
-      CDN_BASE_URL: "${CDN_BASE_URL:-}"
-      STORAGE_MODE: "${STORAGE_MODE:-local}"
-      STORAGE_PUBLIC_HOSTS: "${STORAGE_PUBLIC_HOSTS:-}"
-      STORAGE_UPLOAD_ENDPOINT: "${STORAGE_UPLOAD_ENDPOINT:-}"
-      STORAGE_UPLOAD_BUCKET: "${STORAGE_UPLOAD_BUCKET:-}"
-      STORAGE_UPLOAD_REGION: "${STORAGE_UPLOAD_REGION:-auto}"
-      STORAGE_UPLOAD_ACCESS_KEY_ID: "${STORAGE_UPLOAD_ACCESS_KEY_ID:-}"
-      STORAGE_UPLOAD_SECRET_ACCESS_KEY: "${STORAGE_UPLOAD_SECRET_ACCESS_KEY:-}"
-      STORAGE_UPLOAD_PUBLIC_BASE: "${STORAGE_UPLOAD_PUBLIC_BASE:-}"
-      STORAGE_UPLOAD_MAX_BYTES: "${STORAGE_UPLOAD_MAX_BYTES:-67108864}"
-      STORAGE_UPLOAD_EXPIRES: "${STORAGE_UPLOAD_EXPIRES:-900}"
-      WS_MAX_CONNECTIONS: "${WS_MAX_CONNECTIONS:-8000}"
-      WS_MULTI_INSTANCE: "${WS_MULTI_INSTANCE:-0}"
-      SHUTDOWN_DRAIN_SECONDS: "${SHUTDOWN_DRAIN_SECONDS:-5}"
-      REDIS_POOL_SIZE: "${REDIS_POOL_SIZE:-16}"
-      LRU_CACHE_MB: "${LRU_CACHE_MB:-96}"
-      DROGON_THREADS: "${DROGON_THREADS:-2}"
-      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
-      PBKDF2_ITERATIONS: "${PBKDF2_ITERATIONS:-600000}"
-      CPU_THREADS: "${CPU_THREADS:-1}"
-      CRITICAL_THREADS: "${CRITICAL_THREADS:-3}"
-      CALL_THREADS: "${CALL_THREADS:-1}"
-      ADMIN_THREADS: "${ADMIN_THREADS:-1}"
-      HEALTH_THREADS: "${HEALTH_THREADS:-1}"
-      READ_THREADS: "${READ_THREADS:-8}"
-      CHAT_THREADS: "${CHAT_THREADS:-3}"
-      NOTIF_THREADS: "${NOTIF_THREADS:-3}"
-      MEDIA_THREADS: "${MEDIA_THREADS:-3}"
-      WEBHOOK_THREADS: "${WEBHOOK_THREADS:-1}"
-      AI_THREADS: "${AI_THREADS:-4}"
-      MODERATION_THREADS: "${MODERATION_THREADS:-6}"
-      AUTH_THREADS: "${AUTH_THREADS:-2}"
-      ANALYTICS_THREADS: "${ANALYTICS_THREADS:-1}"
-      METRICS_THREADS: "${METRICS_THREADS:-1}"
-      VERIFY_THREADS: "${VERIFY_THREADS:-1}"
-      DB_CONNS: "${DB_CONNS:-16}"
-      UPLOAD_DAILY_QUOTA_MB: "${UPLOAD_DAILY_QUOTA_MB:-512}"
-      MEDIA_PURGE_RETAIN_DAYS: "${MEDIA_PURGE_RETAIN_DAYS:-7}"
-      MEDIA_ORPHAN_GRACE_DAYS: "${MEDIA_ORPHAN_GRACE_DAYS:-1}"
-      MODERATION_PERMISSIVE_WITHOUT_KEY: "${MODERATION_PERMISSIVE_WITHOUT_KEY:-}"
-      CPU_QUEUE_CAPACITY: "${CPU_QUEUE_CAPACITY:-128}"
-      CRITICAL_QUEUE_CAPACITY: "${CRITICAL_QUEUE_CAPACITY:-64}"
-      READ_QUEUE_CAPACITY: "${READ_QUEUE_CAPACITY:-128}"
-      CHAT_QUEUE_CAPACITY: "${CHAT_QUEUE_CAPACITY:-256}"
-      NOTIF_QUEUE_CAPACITY: "${NOTIF_QUEUE_CAPACITY:-64}"
-      MEDIA_QUEUE_CAPACITY: "${MEDIA_QUEUE_CAPACITY:-16}"
-      WEBHOOK_QUEUE_CAPACITY: "${WEBHOOK_QUEUE_CAPACITY:-64}"
-      AI_QUEUE_CAPACITY: "${AI_QUEUE_CAPACITY:-16}"
-      AUTH_QUEUE_CAPACITY: "${AUTH_QUEUE_CAPACITY:-32}"
-      ANALYTICS_QUEUE_CAPACITY: "${ANALYTICS_QUEUE_CAPACITY:-64}"
-      METRICS_QUEUE_CAPACITY: "${METRICS_QUEUE_CAPACITY:-64}"
-      MODERATION_QUEUE_CAPACITY: "${MODERATION_QUEUE_CAPACITY:-64}"
-      ADMIN_QUEUE_CAPACITY: "${ADMIN_QUEUE_CAPACITY:-16}"
-      CALL_QUEUE_CAPACITY: "${CALL_QUEUE_CAPACITY:-32}"
-      HEALTH_QUEUE_CAPACITY: "${HEALTH_QUEUE_CAPACITY:-8}"
-      GOVERNOR_LIGHT_LIMIT: "${GOVERNOR_LIGHT_LIMIT:-192}"
-      GOVERNOR_NORMAL_LIMIT: "${GOVERNOR_NORMAL_LIMIT:-64}"
-      GOVERNOR_HEAVY_LIMIT: "${GOVERNOR_HEAVY_LIMIT:-12}"
-      GOVERNOR_BULK_LIMIT: "${GOVERNOR_BULK_LIMIT:-1}"
-      MIMALLOC_ARENA_LIMIT: "${MIMALLOC_ARENA_LIMIT:-2}"
-      MIMALLOC_LARGE_OS_PAGES: "${MIMALLOC_LARGE_OS_PAGES:-0}"
-    expose:
-      - "8080"
-    volumes:
-      - ./uploads:/app/uploads
-      - ./logs:/app/logs
-      - ./fcm-service.json:/app/fcm-service.json:ro
-    restart: unless-stopped
-    ulimits:
-      nofile:
-        soft: 65536
-        hard: 65536
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/api/v1/health/live || exit 1"]
-      interval: 10s
-      timeout: 3s
-      retries: 6
-  nginx:
-    image: nginx:1.27-alpine
-    container_name: ghassanstore_nginx
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    mem_limit: 256M
-    memswap_limit: 384M
-    cpus: 0.5
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/api/v1/health/live || exit 1"]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    depends_on:
-      backend:
+      redis:
         condition: service_healthy
-    ports:
-      - "${HTTP_BIND:-127.0.0.1}:8088:80"
-    volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./uploads:/var/www/uploads:ro
-      - ./certs:/etc/nginx/certs:ro
-      - nginx_cache:/var/cache/nginx/api
-    restart: unless-stopped
-    ulimits:
-      nofile:
-        soft: 65536
-        hard: 65536
-  cloudflare:
-    profiles: ["cloudflare-tunnel"]
-    image: cloudflare/cloudflared:2025.1.1
-    container_name: ghassanstore_cloudflare
-    restart: on-failure:3
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN:-}
-    depends_on:
-      - nginx
-    healthcheck:
-      test: ["CMD-SHELL", "cloudflared --version || exit 1"]
-      interval: 60s
-      timeout: 10s
-      retries: 3
-    mem_limit: 256M
-    cpus: 0.25
-    deploy:
-      resources:
-        limits:
-          memory: 256M
-          cpus: "0.25"
-        reservations:
-          memory: 64M
-  cloudflare-quick:
-    profiles: ["cloudflare-quick"]
-    image: cloudflare/cloudflared:2025.1.1
-    container_name: ghassanstore_cloudflare_quick
-    restart: unless-stopped
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    command: tunnel --no-autoupdate --url http://nginx:80
-    depends_on:
-      - nginx
-    mem_limit: 256M
-    cpus: 0.25
-    deploy:
-      resources:
-        limits:
-          memory: 256M
-          cpus: "0.25"
-        reservations:
-          memory: 64M
-  ngrok:
-    profiles: ["ngrok-tunnel"]
-    image: ngrok/ngrok:alpine
-    container_name: ghassanstore_ngrok
-    restart: unless-stopped
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-    command: http http://nginx:80 --url=https://${NGROK_DOMAIN:-dummy.ngrok-free.app} --authtoken=${NGROK_AUTHTOKEN:-dummy} --log=stdout
-    depends_on:
-      - nginx
-    mem_limit: 128M
-    cpus: 0.25
-    deploy:
-      resources:
-        limits:
-          memory: 128M
-          cpus: "0.25"
-        reservations:
-          memory: 32M
+
 volumes:
   pgdata:
   redisdata:
-  nginx_cache:
-networks:
-  default:
-    ipam:
-      config:
-        - subnet: 172.28.0.0/16
+  uploads:

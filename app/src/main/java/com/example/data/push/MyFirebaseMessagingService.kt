@@ -15,8 +15,6 @@ import androidx.core.app.NotificationCompat
 import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
-import com.example.data.calls.CallRepository
-import com.example.data.calls.CallSessionManager
 import com.example.core.security.SecureStorage
 import com.example.core.security.StorageKeys
 import com.google.firebase.messaging.FirebaseMessagingService
@@ -148,7 +146,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             secureStorage.putString(StorageKeys.ACTIVE_FCM_TOKEN, token)
         } catch (_: Exception) {}
         serviceScope.launch {
-            val ok = try { CallRepository.registerPushToken(token) } catch (_: Exception) { false }
+            val ok = try { com.example.data.push.PushRegistrar.registerPushToken(token) } catch (_: Exception) { false }
             if (ok) {
                 try { secureStorage.remove(StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
             }
@@ -177,7 +175,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         try { ensureChannels(this) } catch (_: Exception) {}
         val data = message.data
         when ((data["type"] ?: "").lowercase()) {
-            "call_incoming" -> handleCall(data)
+            "call_incoming" -> handleCallIncoming(data)
             "follow" -> handleFollow(data)
             "comment", "like" -> handleSocial(data)
             "message", "new_message", "chat" -> handleChatMessage(data)
@@ -185,6 +183,28 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             "order" -> handleOrder(data)
             else -> android.util.Log.w("FCM", "Dropped unknown push type=${data["type"]}")
         }
+    }
+    private fun handleCallIncoming(data: Map<String, String>) {
+        val callId = data["call_id"] ?: return
+        val peerName = data["actor_name"] ?: "User"
+        com.example.data.websocket.CallSession.setIncoming(
+            com.example.data.websocket.CallSession.Incoming(
+                callId = callId,
+                peerId = data["actor_id"] ?: "",
+                peerName = peerName,
+                peerInitial = peerName.firstOrNull()?.toString() ?: "?",
+                isVideo = data["call_type"].equals("video", ignoreCase = true),
+                channel = data["channel"] ?: ""
+            )
+        )
+        try {
+            persistPushNotification(
+                data,
+                peerName,
+                if (data["call_type"].equals("video", ignoreCase = true)) "Incoming video call" else "Incoming voice call",
+                "call"
+            )
+        } catch (_: Exception) {}
     }
     private fun handleFollow(data: Map<String, String>) {
         val actorName = data["actor_name"] ?: data["title"] ?: return
@@ -286,7 +306,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         manager.notify(pushKey(data, reelId + type + actorId).hashCode() and 0x7FFFFFFF, builder.build())
     }
     private fun handleChatMessage(data: Map<String, String>) {
-        if (com.example.data.calls.AppForeground.isForeground) return
+        if (com.example.data.websocket.AppForeground.isForeground) return
         val senderName = data["actor_name"] ?: data["sender_name"] ?: data["title"] ?: "رسالة جديدة"
         val text = data["body"] ?: data["text"] ?: "📎 مرفق"
         val convId = data["conversation_id"] ?: data["conversationId"] ?: ""
@@ -389,110 +409,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             .setGroup("orders")
         persistPushNotification(data, title, body, "order")
         manager.notify(pushKey(data, notifKey).hashCode() and 0x7FFFFFFF, builder.build())
-    }
-    private fun handleCall(data: Map<String, String>) {
-        val callId = data["call_id"]?.toLongOrNull() ?: 0L
-        val channel = data["channel"] ?: ""
-        val callType = data["call_type"] ?: "voice"
-        val peerName = data["actor_name"] ?: ""
-        val peerId = data["actor_id"] ?: data["peer_id"] ?: ""
-        val peerAvatar = data["actor_avatar"] ?: ""
-        if (callId <= 0 || channel.isBlank()) return
-        val session = CallSessionManager.Session(
-            callId = callId,
-            channel = channel,
-            callType = callType,
-            peerId = peerId,
-            peerName = peerName,
-            peerAvatar = peerAvatar,
-            peerInitial = peerName.firstOrNull()?.toString() ?: "?"
-        )
-        if (!CallSessionManager.startIncoming(session)) {
-            return
-        }
-        showCallNotification(callId, channel, callType, peerId, peerName, peerAvatar)
-        if (peerAvatar.isNotBlank()) {
-            serviceScope.launch {
-                val avatar = fetchAvatar(peerAvatar)
-                if (avatar != null) {
-                    showCallNotification(
-                        callId, channel, callType, peerId, peerName, peerAvatar,
-                        avatar = avatar, onlyAlertOnce = true
-                    )
-                }
-            }
-        }
-    }
-    private fun showCallNotification(
-        callId: Long, channel: String, callType: String,
-        peerId: String, peerName: String, peerAvatar: String,
-        avatar: Bitmap? = null,
-        onlyAlertOnce: Boolean = false
-    ) {
-        val launchFullScreen = !com.example.data.calls.AppForeground.isForeground
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channelObj = NotificationChannel(
-                CHANNEL_CALLS,
-                "Calls",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), null)
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 600, 500, 600, 500, 600)
-                setShowBadge(false)
-            }
-            manager.createNotificationChannel(channelObj)
-        }
-        val callLabel = if (callType == "video") "مكالمة فيديو / Video call" else "مكالمة صوتية / Voice call"
-        val acceptIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_CALL_ID, callId)
-            putExtra(EXTRA_CHANNEL, channel)
-            putExtra(EXTRA_CALL_TYPE, callType)
-            putExtra(EXTRA_PEER_ID, peerId)
-            putExtra(EXTRA_PEER_NAME, peerName)
-            putExtra(EXTRA_PEER_AVATAR, peerAvatar)
-            putExtra(EXTRA_AUTO_ACCEPT, true)
-            action = "OPEN_CALL"
-        }
-        val notifId = (callId and 0x7FFFFFFFL).toInt()
-        val notifTag = "call_$callId"
-        val acceptPending = PendingIntent.getActivity(
-            this, notifId, acceptIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val declineIntent = Intent(this, CallActionReceiver::class.java).apply {
-            action = ACTION_DECLINE
-            putExtra(EXTRA_CALL_ID, callId)
-            putExtra(EXTRA_PEER_NAME, peerName)
-        }
-        val declinePending = PendingIntent.getBroadcast(
-            this, notifId, declineIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val builder = NotificationCompat.Builder(this, CHANNEL_CALLS)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(peerName.ifBlank { "Caller" })
-            .setContentText(callLabel)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setAutoCancel(false)
-            .setOngoing(true)
-            .setContentIntent(acceptPending)
-            .setFullScreenIntent(acceptPending, launchFullScreen)
-            .addAction(NotificationCompat.Action(R.drawable.ic_call_end_white, "رفض / Decline", declinePending))
-            .addAction(NotificationCompat.Action(R.drawable.ic_call_white, "رد / Accept", acceptPending))
-        if (onlyAlertOnce) builder.setOnlyAlertOnce(true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setTimeoutAfter(60_000L)
-        }
-        if (avatar != null) {
-            builder.setLargeIcon(avatar)
-        } else if (peerAvatar.isBlank()) {
-            builder.setLargeIcon(letterBitmap(peerName.firstOrNull()?.toString()?.uppercase() ?: "?"))
-        }
-        manager.notify(notifTag, 0, builder.build())
     }
     private suspend fun fetchAvatar(url: String): Bitmap? = withContext(Dispatchers.IO) {
         if (url.isBlank() || url.length > 2048) return@withContext null

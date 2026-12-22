@@ -179,45 +179,7 @@ class ReelUploadWorker @AssistedInject constructor(
                 Log.w(TAG, "Thumbnail gen/upload failed for reel=$reelId: ${e.message}")
                 try { shopDao.updateReelOutboxFailureReason(reelId, "thumbnail: ${e.message?.take(80)}") } catch (_: Exception) {}
             }
-            val videoUri = android.net.Uri.parse(outbox.localVideoUri)
-            val durationMs = ReelVideoTranscoder.probeVideo(workerContext, videoUri)
-                .getOrNull()?.durationMs ?: 0L
-            val sampledFrames = ReelVideoTranscoder.generateModerationFrames(
-                workerContext, videoUri, durationMs / 1000f
-            ).getOrElse { primaryError ->
-                val fallback = mutableListOf<java.io.File>()
-                for (t in listOf(0.05f, 1f, 2f)) {
-                    val frame = ReelVideoTranscoder.generateThumbnailSmall(workerContext, videoUri, t).getOrNull()
-                    if (frame != null && frame.isFile && frame.length() > 0L) fallback += frame
-                    if (fallback.size >= 3) break
-                }
-                if (fallback.isEmpty()) {
-                    throw IllegalStateException("moderation frame extraction failed: ${primaryError.message}")
-                }
-                fallback
-            }
-            val moderationFrameUrls = mutableListOf<String>()
-            try {
-                for (frame in sampledFrames) {
-                    val frameUrl = try {
-                        shopRepository.uploadToCdn(android.net.Uri.fromFile(frame).toString(), kind = "reel")
-                    } finally {
-                        runCatching { frame.delete() }
-                    }
-                    if (frameUrl.isBlank()) {
-                        throw IllegalStateException("moderation frame upload returned an empty URL")
-                    }
-                    moderationFrameUrls += frameUrl
-                }
-            } finally {
-                sampledFrames.forEach { runCatching { it.delete() } }
-            }
-            while (moderationFrameUrls.size < 3 && moderationFrameUrls.isNotEmpty()) {
-                moderationFrameUrls += moderationFrameUrls.first()
-            }
-            if (moderationFrameUrls.size != 3) {
-                throw IllegalStateException("three moderation frames are required")
-            }
+            // No moderation gate: reels publish immediately (server marks them approved).
             val ownerBeforePublish = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
             if (ownerBeforePublish.isNullOrBlank() || ownerBeforePublish != outbox.merchantId) {
                 shopDao.updateReelOutboxStatus(reelId, "PENDING")
@@ -232,8 +194,7 @@ class ReelUploadWorker @AssistedInject constructor(
                     thumbnailUri = remoteThumbnail,
                     description = outbox.description,
                     merchantId = outbox.merchantId,
-                    merchantName = outbox.merchantName,
-                    moderationFrameUrls = moderationFrameUrls
+                    merchantName = outbox.merchantName
                 )
             )
             val body = resp.body()

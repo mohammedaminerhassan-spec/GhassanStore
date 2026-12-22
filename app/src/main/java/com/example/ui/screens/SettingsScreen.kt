@@ -441,28 +441,17 @@ fun SettingsScreen(
                     tint = LocalAppColors.current.warning,
                     onClick = {
                         val target = !crashEnabled
-                        try {
-                            com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
-                                .setCrashlyticsCollectionEnabled(target)
-                            crashEnabled = target
-                            crashPrefs.edit().putBoolean("crashlytics_enabled", target).apply()
-                            Toast.makeText(
-                                context,
-                                if (lang == AppLanguage.ARABIC) {
-                                    if (crashEnabled) "تم تفعيل تقارير الأعطال" else "تم إيقاف تقارير الأعطال"
-                                } else {
-                                    if (crashEnabled) "Crash reports enabled" else "Crash reports disabled"
-                                },
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } catch (_: Exception) {
-                            crashEnabled = crashPrefs.getBoolean("crashlytics_enabled", true)
-                            Toast.makeText(
-                                context,
-                                if (lang == AppLanguage.ARABIC) "تعذر تغيير الإعداد الآن" else "Couldn't change setting now",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
+                        crashEnabled = target
+                        crashPrefs.edit().putBoolean("crashlytics_enabled", target).apply()
+                        Toast.makeText(
+                            context,
+                            if (lang == AppLanguage.ARABIC) {
+                                if (target) "تم تفعيل تقارير الأعطال" else "تم إيقاف تقارير الأعطال"
+                            } else {
+                                if (target) "Crash reports enabled" else "Crash reports disabled"
+                            },
+                            Toast.LENGTH_SHORT
+                        ).show()
                     }
                 )
             }
@@ -730,9 +719,6 @@ fun SettingsScreen(
                                     loader.memoryCache?.clear()
                                 }
                             } catch (_: Exception) { }
-                            try {
-                                com.example.data.media.ExoPlayerCache.trimShared()
-                            } catch (_: Exception) {}
                             runCatching {
                                 context.cacheDir.listFiles()?.forEach { file ->
                                     if (file.name != "reel_video_cache") runCatching { file.deleteRecursively() }

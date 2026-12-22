@@ -19,11 +19,6 @@ object AppModule {
     fun provideApplicationScope(): CoroutineScope {
         val handler = CoroutineExceptionHandler { _, throwable ->
             Log.e("AppScope", "Unhandled exception in application scope", throwable)
-            try {
-                com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
-                    .recordException(throwable)
-            } catch (_: Throwable) {
-            }
         }
         return CoroutineScope(SupervisorJob() + Dispatchers.IO + handler)
     }
