@@ -1,0 +1,399 @@
+use std::time::Instant;
+
+use actix_web::{web, HttpRequest, HttpResponse};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::auth::{check_rate_limit, require_active, AuthUser};
+use crate::error::{bad_request, ApiError, ApiResult};
+use crate::state::AppState;
+
+fn plans(state: &AppState) -> Value {
+    json!({"plans": [
+        {
+            "id": "monthly",
+            "name": "Monthly",
+            "price": state.cfg.paypal_monthly_amount,
+            "currency": state.cfg.paypal_currency,
+            "interval": "month",
+            "features": [],
+        },
+        {
+            "id": "yearly",
+            "name": "Yearly",
+            "price": state.cfg.paypal_yearly_amount,
+            "currency": state.cfg.paypal_currency,
+            "interval": "year",
+            "features": [],
+        },
+    ]})
+}
+
+pub async fn list_plans(state: web::Data<AppState>) -> ApiResult<HttpResponse> {
+    Ok(HttpResponse::Ok().json(plans(&state)))
+}
+
+fn plan_amount<'a>(state: &'a AppState, plan_id: &str) -> ApiResult<(&'a str, i64)> {
+    match plan_id {
+        "monthly" => Ok((state.cfg.paypal_monthly_amount.as_str(), 30)),
+        "yearly" => Ok((state.cfg.paypal_yearly_amount.as_str(), 365)),
+        _ => Err(bad_request("invalid_plan")),
+    }
+}
+
+async fn paypal_access_token(state: &AppState) -> ApiResult<String> {
+    {
+        let cached = state.paypal_token.lock().unwrap();
+        if let Some((token, expires_at)) = &*cached {
+            if Instant::now() < *expires_at {
+                return Ok(token.clone());
+            }
+        }
+    }
+    let client_id = state
+        .cfg
+        .paypal_client_id
+        .clone()
+        .ok_or_else(|| ApiError::BadGateway("paypal_not_configured".to_string()))?;
+    let secret = state
+        .cfg
+        .paypal_secret
+        .clone()
+        .ok_or_else(|| ApiError::BadGateway("paypal_not_configured".to_string()))?;
+    let resp: Value = state
+        .http
+        .post(format!("{}/v1/oauth2/token", state.cfg.paypal_base_url()))
+        .basic_auth(client_id, Some(secret))
+        .form(&[("grant_type", "client_credentials")])
+        .send()
+        .await
+        .map_err(|_| ApiError::BadGateway("paypal_auth_failed".to_string()))?
+        .json()
+        .await
+        .map_err(|_| ApiError::BadGateway("paypal_auth_failed".to_string()))?;
+    let token = resp
+        .get("access_token")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::BadGateway("paypal_auth_failed".to_string()))?
+        .to_string();
+    let expires_in = resp.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
+    let mut cached = state.paypal_token.lock().unwrap();
+    *cached = Some((
+        token.clone(),
+        Instant::now() + std::time::Duration::from_secs(expires_in.saturating_sub(30).max(30)),
+    ));
+    Ok(token)
+}
+
+#[derive(Deserialize)]
+pub struct CreateOrderRequest {
+    pub plan_id: Option<String>,
+    #[serde(alias = "planId")]
+    pub plan_id_camel: Option<String>,
+}
+
+pub async fn create_order(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    body: web::Json<CreateOrderRequest>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let plan_id = body
+        .plan_id
+        .as_deref()
+        .or(body.plan_id_camel.as_deref())
+        .unwrap_or("monthly")
+        .trim()
+        .to_string();
+    let (amount, _days) = plan_amount(&state, &plan_id)?;
+    let amount = amount.to_string();
+    let currency = state.cfg.paypal_currency.clone();
+    let payment_id = Uuid::new_v4().to_string();
+    let subscription_id = Uuid::new_v4().to_string();
+
+    let paypal_order_id = if state.cfg.paypal_fake_mode {
+        format!("FAKE-{payment_id}")
+    } else {
+        let token = paypal_access_token(&state).await?;
+        let resp: Value = state
+            .http
+            .post(format!(
+                "{}/v2/checkout/orders",
+                state.cfg.paypal_base_url()
+            ))
+            .bearer_auth(token)
+            .json(&json!({
+                "intent": "CAPTURE",
+                "purchase_units": [{
+                    "amount": {"currency_code": currency, "value": amount},
+                    "custom_id": payment_id,
+                }],
+            }))
+            .send()
+            .await
+            .map_err(|_| ApiError::BadGateway("paypal_create_failed".to_string()))?
+            .json()
+            .await
+            .map_err(|_| ApiError::BadGateway("paypal_create_failed".to_string()))?;
+        resp.get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ApiError::BadGateway("paypal_create_failed".to_string()))?
+            .to_string()
+    };
+
+    sqlx::query(
+        "INSERT INTO payments (id, user_id, subscription_id, amount, currency, provider, status, paypal_order_id) \
+         VALUES ($1,$2,$3,$4,$5,'paypal','pending',$6)",
+    )
+    .bind(&payment_id)
+    .bind(&auth.id)
+    .bind(&subscription_id)
+    .bind(&amount)
+    .bind(&currency)
+    .bind(&paypal_order_id)
+    .execute(&state.db)
+    .await?;
+    sqlx::query(
+        "INSERT INTO subscriptions (id, user_id, plan_id, paypal_order_id, status) \
+         VALUES ($1,$2,$3,$4,'pending')",
+    )
+    .bind(&subscription_id)
+    .bind(&auth.id)
+    .bind(&plan_id)
+    .bind(&paypal_order_id)
+    .execute(&state.db)
+    .await?;
+
+    Ok(HttpResponse::Ok().json(json!({
+        "id": paypal_order_id,
+        "order_id": paypal_order_id,
+        "payment_id": payment_id,
+        "status": "CREATED",
+        "fake": state.cfg.paypal_fake_mode,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct CaptureOrderRequest {
+    pub order_id: Option<String>,
+    #[serde(alias = "orderId", alias = "paypal_order_id", alias = "paypalOrderId")]
+    pub order_id_alias: Option<String>,
+}
+
+async fn activate_subscription(
+    state: &AppState,
+    paypal_order_id: &str,
+) -> ApiResult<()> {
+    let mut tx = state.db.begin().await?;
+    use sqlx::Row;
+    let payment = sqlx::query(
+        "SELECT user_id, subscription_id FROM payments WHERE paypal_order_id = $1 FOR UPDATE",
+    )
+    .bind(paypal_order_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(payment) = payment else {
+        return Err(ApiError::NotFound("payment_not_found".to_string()));
+    };
+    let user_id: String = payment.try_get("user_id")?;
+    let subscription_id: Option<String> = payment.try_get("subscription_id")?;
+    sqlx::query("UPDATE payments SET status = 'completed' WHERE paypal_order_id = $1")
+        .bind(paypal_order_id)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(subscription_id) = subscription_id {
+        let plan_id: String = sqlx::query_scalar("SELECT plan_id FROM subscriptions WHERE id = $1")
+            .bind(&subscription_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or_else(|| "monthly".to_string());
+        let days = if plan_id == "yearly" { 365 } else { 30 };
+        sqlx::query("UPDATE subscriptions SET status = 'active', started_at = NOW(), \
+                     expires_at = NOW() + ($2::int * INTERVAL '1 day') WHERE id = $1")
+            .bind(&subscription_id)
+            .bind(days as i32)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("UPDATE merchants SET has_subscription = TRUE WHERE id = $1")
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn capture_order(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    body: web::Json<CaptureOrderRequest>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let order_id = body
+        .order_id
+        .as_deref()
+        .or(body.order_id_alias.as_deref())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if order_id.is_empty() {
+        return Err(bad_request("invalid_order"));
+    }
+    let owner: Option<String> =
+        sqlx::query_scalar("SELECT user_id FROM payments WHERE paypal_order_id = $1")
+            .bind(&order_id)
+            .fetch_optional(&state.db)
+            .await?;
+    match owner {
+        Some(uid) if uid == auth.id => {}
+        Some(_) => return Err(ApiError::Forbidden("forbidden".to_string())),
+        None => return Err(ApiError::NotFound("payment_not_found".to_string())),
+    }
+    if !state.cfg.paypal_fake_mode {
+        let token = paypal_access_token(&state).await?;
+        let resp: Value = state
+            .http
+            .post(format!(
+                "{}/v2/checkout/orders/{order_id}/capture",
+                state.cfg.paypal_base_url()
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .map_err(|_| ApiError::BadGateway("paypal_capture_failed".to_string()))?
+            .json()
+            .await
+            .map_err(|_| ApiError::BadGateway("paypal_capture_failed".to_string()))?;
+        let status = resp.get("status").and_then(Value::as_str).unwrap_or_default();
+        if status != "COMPLETED" {
+            return Err(ApiError::BadGateway("paypal_capture_failed".to_string()));
+        }
+    }
+    activate_subscription(&state, &order_id).await?;
+    Ok(HttpResponse::Ok().json(json!({"status": "completed", "order_id": order_id})))
+}
+
+pub async fn subscription_status(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let row: Option<Value> = sqlx::query_scalar(
+        "SELECT row_to_json(s) FROM (SELECT * FROM subscriptions \
+         WHERE user_id = $1 AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW()) \
+         ORDER BY expires_at DESC NULLS LAST LIMIT 1) s",
+    )
+    .bind(&auth.id)
+    .fetch_optional(&state.db)
+    .await?;
+    Ok(match row {
+        Some(subscription) => HttpResponse::Ok().json(json!({
+            "active": true,
+            "has_subscription": true,
+            "subscription": subscription,
+        })),
+        None => HttpResponse::Ok().json(json!({
+            "active": false,
+            "has_subscription": false,
+            "subscription": Value::Null,
+        })),
+    })
+}
+
+pub async fn cancel_subscription(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    sqlx::query("UPDATE subscriptions SET status = 'cancelled' WHERE user_id = $1 AND status = 'active'")
+        .bind(&auth.id)
+        .execute(&state.db)
+        .await?;
+    sqlx::query("UPDATE merchants SET has_subscription = FALSE WHERE id = $1")
+        .bind(&auth.id)
+        .execute(&state.db)
+        .await?;
+    Ok(HttpResponse::Ok().json(json!({})))
+}
+
+pub async fn webhook(
+    state: web::Data<AppState>,
+    req: HttpRequest,
+    body: web::Json<Value>,
+) -> ApiResult<HttpResponse> {
+    check_rate_limit(&state, "webhook", "paypal", 120, 60).await?;
+    if !state.cfg.paypal_fake_mode {
+        let webhook_id = std::env::var("PAYPAL_WEBHOOK_ID").unwrap_or_default();
+        if webhook_id.is_empty() {
+            return Err(ApiError::BadGateway("webhook_verification_failed".to_string()));
+        }
+        let header = |name: &str| {
+            req.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_string()
+        };
+        let token = paypal_access_token(&state).await?;
+        let resp: Value = state
+            .http
+            .post(format!(
+                "{}/v1/notifications/verify-webhook-signature",
+                state.cfg.paypal_base_url()
+            ))
+            .bearer_auth(token)
+            .json(&json!({
+                "auth_algo": header("paypal-auth-algo"),
+                "cert_url": header("paypal-cert-url"),
+                "transmission_id": header("paypal-transmission-id"),
+                "transmission_sig": header("paypal-transmission-sig"),
+                "transmission_time": header("paypal-transmission-time"),
+                "webhook_id": webhook_id,
+                "webhook_event": body.0,
+            }))
+            .send()
+            .await
+            .map_err(|_| ApiError::BadGateway("webhook_verification_failed".to_string()))?
+            .json()
+            .await
+            .map_err(|_| ApiError::BadGateway("webhook_verification_failed".to_string()))?;
+        if resp.get("verification_status").and_then(Value::as_str) != Some("SUCCESS") {
+            return Err(ApiError::BadGateway("webhook_verification_failed".to_string()));
+        }
+    }
+
+    let event_id = body.get("id").and_then(Value::as_str).unwrap_or_default();
+    let event_type = body.get("event_type").and_then(Value::as_str).unwrap_or_default();
+    let paypal_order_id = body
+        .get("resource")
+        .and_then(|r| r.get("supplementary_data"))
+        .and_then(|s| s.get("related_ids"))
+        .and_then(|r| r.get("order_id"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if !event_id.is_empty() && !paypal_order_id.is_empty() {
+        let _ = sqlx::query(
+            "UPDATE payments SET status = 'completed', paypal_event_id = $2 \
+             WHERE paypal_order_id = $1 AND paypal_event_id IS NULL",
+        )
+        .bind(&paypal_order_id)
+        .bind(event_id)
+        .execute(&state.db)
+        .await;
+        if event_type.contains("CAPTURE") || event_type.contains("ACTIVATED") {
+            let _ = activate_subscription(&state, &paypal_order_id).await;
+        }
+    }
+    Ok(HttpResponse::Ok().json(json!({})))
+}
+
+pub fn router(cfg: &mut web::ServiceConfig) {
+    cfg.route("/api/v1/payments/plans", web::get().to(list_plans))
+        .route("/api/v1/payments/create-order", web::post().to(create_order))
+        .route("/api/v1/payments/capture-order", web::post().to(capture_order))
+        .route("/api/v1/payments/subscription/status", web::get().to(subscription_status))
+        .route("/api/v1/payments/subscription/cancel", web::post().to(cancel_subscription))
+        .route("/api/v1/payments/webhook", web::post().to(webhook));
+}

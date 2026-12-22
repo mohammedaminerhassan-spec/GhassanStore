@@ -1,0 +1,33 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use redis::aio::ConnectionManager;
+use sqlx::PgPool;
+use tokio::sync::mpsc;
+
+use crate::config::Config;
+
+/// Live WebSocket sender handles keyed by user id (text frames to push);
+/// each entry is (connection id, sender).
+pub type WsSenders = Arc<Mutex<HashMap<String, Vec<(String, mpsc::Sender<String>)>>>>;
+
+pub struct AppState {
+    pub db: PgPool,
+    pub redis: Option<ConnectionManager>,
+    pub cfg: Config,
+    pub http: reqwest::Client,
+    pub ws_senders: WsSenders,
+    pub paypal_token: Arc<Mutex<Option<(String, std::time::Instant)>>>,
+}
+
+impl AppState {
+    pub async fn redis_incr(&self, key: &str, ttl_secs: u64) -> Option<i64> {
+        let mut conn = self.redis.as_ref()?.clone();
+        use redis::AsyncCommands;
+        let value: i64 = conn.incr(key, 1).await.ok()?;
+        if value == 1 {
+            let _ = conn.expire(key, ttl_secs as i64).await;
+        }
+        Some(value)
+    }
+}
