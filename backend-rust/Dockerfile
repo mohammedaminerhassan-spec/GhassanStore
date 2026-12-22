@@ -3,7 +3,7 @@ WORKDIR /app
 COPY Cargo.toml ./
 COPY src ./src
 COPY migrations ./migrations
-RUN cargo build --release
+RUN cargo build
 
 FROM debian:bookworm-slim
 RUN apt-get update \
@@ -12,6 +12,6 @@ RUN apt-get update \
  && mkdir -p /app/uploads/product /app/uploads/reel /app/uploads/avatar \
       /app/uploads/comment /app/uploads/chat /app/uploads/private
 WORKDIR /app
-COPY --from=builder /app/target/release/ghassanstore-api /usr/local/bin/ghassanstore-api
+COPY --from=builder /app/target/debug/ghassanstore-api /usr/local/bin/ghassanstore-api
 EXPOSE 8080
 CMD ["ghassanstore-api"]
