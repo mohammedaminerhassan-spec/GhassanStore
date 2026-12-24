@@ -37,7 +37,7 @@ class ReelStoreViewCountingTest {
     @Test
     fun dedupedServerResponseNeverIncreasesLocalViewCount() = runTest {
         whenever(api.reportReelView("r1")).thenReturn(
-            Response.success(OkResponseDto(deduped = true, queued = false))
+            Response.success(OkResponseDto(ok = true, deduped = true, queued = false))
         )
 
         assertTrue(store.reportReelView("r1"))
@@ -49,7 +49,7 @@ class ReelStoreViewCountingTest {
     @Test
     fun queuedViewUsesAtomicLocalIncrement() = runTest {
         whenever(api.reportReelView("r1")).thenReturn(
-            Response.success(OkResponseDto(deduped = false, queued = true, durable = true))
+            Response.success(OkResponseDto(ok = true, deduped = false, queued = true, durable = true))
         )
         whenever(shopDao.incrementReelViews("r1")).thenReturn(1)
 
@@ -62,7 +62,7 @@ class ReelStoreViewCountingTest {
     @Test
     fun directDatabaseCountOnlyRaisesLocalCountAndDoesNotIncrementTwice() = runTest {
         whenever(api.reportReelView("r1")).thenReturn(
-            Response.success(OkResponseDto(deduped = false, queued = false, durable = true, viewsCount = 42))
+            Response.success(OkResponseDto(ok = true, deduped = false, queued = false, durable = true, viewsCount = 42))
         )
         whenever(shopDao.updateReelViewsAtLeast("r1", 42)).thenReturn(1)
 
