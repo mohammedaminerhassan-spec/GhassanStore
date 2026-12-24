@@ -39,9 +39,11 @@ async fn load_reel(state: &AppState, id: &str) -> ApiResult<Value> {
 
 pub async fn list(
     state: web::Data<AppState>,
+    req: HttpRequest,
     params: web::Query<ListParams>,
 ) -> ApiResult<HttpResponse> {
     let limit = params.limit.unwrap_or(20).clamp(1, 40);
+    let viewer = optional_user_id(&req, &state);
     let merchant_id = params
         .merchant_id
         .as_deref()
@@ -51,10 +53,18 @@ pub async fn list(
         .filter(|v| !v.is_empty())
         .map(str::to_string);
     let cursor = params.cursor.as_deref().and_then(decode_cursor_ms_id);
+    let is_own_view = merchant_id.is_some()
+        && viewer.is_some()
+        && merchant_id.as_deref() == viewer.as_deref();
+    let visibility = if is_own_view {
+        "TRUE"
+    } else {
+        "(r.is_visible AND r.moderation_status = 'approved')"
+    };
 
     let rows: Vec<Value> = sqlx::query_scalar(&format!(
         "SELECT row_to_json(r) FROM (SELECT {REEL_COLUMNS} FROM reels r \
-         WHERE NOT r.is_deleted AND r.is_visible AND r.moderation_status = 'approved' \
+         WHERE NOT r.is_deleted AND {visibility} \
          AND ($1::text IS NULL OR r.merchant_id = $1) \
          AND ($2::bigint IS NULL OR (r.date_added, r.id) < ($2, $3)) \
          ORDER BY r.date_added DESC, r.id DESC LIMIT $4) r"
@@ -82,7 +92,11 @@ pub async fn list(
     };
 
     let mut response = HttpResponse::Ok();
-    response.insert_header(("Cache-Control", "public, max-age=15, stale-while-revalidate=60"));
+    if is_own_view {
+        response.insert_header(("Cache-Control", "private, no-store"));
+    } else {
+        response.insert_header(("Cache-Control", "public, max-age=15, stale-while-revalidate=60"));
+    }
     response.insert_header(("X-Has-More", has_more.to_string()));
     if let Some(cursor) = &next_cursor {
         response.insert_header(("X-Next-Cursor", cursor.clone()));
@@ -188,8 +202,8 @@ pub async fn create(
     sqlx::query(
         "INSERT INTO reels (id, product_id, video_uri, thumbnail_uri, audio_uri, description, \
          title, category, language, media_type, mime_type, file_size, duration_seconds, width, \
-         height, merchant_id, merchant_name, merchant_avatar, moderation_status, moderation_frame_urls) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'approved',$19)",
+         height, merchant_id, merchant_name, merchant_avatar, moderation_status, moderation_frame_urls, is_visible) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'pending',$19,FALSE)",
     )
     .bind(&id)
     .bind(product_id)

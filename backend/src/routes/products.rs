@@ -263,8 +263,8 @@ pub async fn create(
         "INSERT INTO products (id, title, description, category, quantity, price, currency, \
          logo_uri, images_uris, images_uris_json, reels_uri, merchant_id, merchant_name, \
          merchant_phone, facebook_link, instagram_link, whatsapp_number, latitude, longitude, \
-         address, commercial_zone, barcode_value, barcode_image_uri, barcode_type, moderation_status) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'approved')",
+         address, commercial_zone, barcode_value, barcode_image_uri, barcode_type, moderation_status, is_visible) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'pending',FALSE)",
     )
     .bind(&id)
     .bind(title)

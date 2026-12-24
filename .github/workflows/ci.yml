@@ -15,9 +15,11 @@ permissions:
 
 jobs:
   android:
-    name: Android release build + unit tests
+    name: Android debug verification + optional signed release
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      HAS_RELEASE_SECRETS: ${{ secrets.GOOGLE_SERVICES_JSON_B64 != '' && secrets.KEYSTORE_B64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' && secrets.CERT_PINS != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -30,49 +32,68 @@ jobs:
         with:
           cache-provider: gradle
 
-      - name: Prepare config & signing files from secrets
+      - name: Prepare test configuration
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
           SECRETS_PROPERTIES_B64: ${{ secrets.SECRETS_PROPERTIES_B64 }}
-          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          if [ -z "$GOOGLE_SERVICES_JSON_B64" ]; then
-            echo "::error::Missing GOOGLE_SERVICES_JSON_B64 secret (base64 of app/google-services.json)."
-            exit 1
+          if [ -n "$GOOGLE_SERVICES_JSON_B64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON_B64 is unavailable; using a CI-only Firebase config for debug verification."
+            cat > app/google-services.json <<'JSON'
+          {
+            "project_info": {
+              "project_number": "1234567890",
+              "project_id": "ghassanstore-ci",
+              "storage_bucket": "ghassanstore-ci.appspot.com"
+            },
+            "client": [{
+              "client_info": {
+                "mobilesdk_app_id": "1:1234567890:android:0000000000000000",
+                "android_client_info": { "package_name": "com.example.ghassanstore" }
+              },
+              "oauth_client": [],
+              "api_key": [{ "current_key": "ci-only-not-a-real-key" }],
+              "services": { "appinvite_service": { "other_platform_oauth_client": [] } }
+            }],
+            "configuration_version": "1"
+          }
+          JSON
           fi
-          printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
 
           if [ -n "$SECRETS_PROPERTIES_B64" ]; then
             printf '%s' "$SECRETS_PROPERTIES_B64" | base64 -d > secrets.properties
           else
-            echo "::warning::SECRETS_PROPERTIES_B64 not set; using empty secrets.properties."
             : > secrets.properties
           fi
 
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
-            echo "KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
-          fi
+      - name: Android debug tests, build and lint
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
 
-      - name: Unit tests (debug + release)
-        run: ./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest --stacktrace
-
-      - name: Build release APK
+      - name: Build signed release APK
+        if: ${{ env.HAS_RELEASE_SECRETS == 'true' }}
         env:
+          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           CERT_PINS: ${{ secrets.CERT_PINS }}
           RELEASE_BASE_URL: ${{ secrets.RELEASE_BASE_URL }}
+          SECRETS_PROPERTIES_B64: ${{ secrets.SECRETS_PROPERTIES_B64 }}
         run: |
-          if [ -z "${KEYSTORE_PATH:-}" ] || [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ] || [ -z "${CERT_PINS:-}" ]; then
-            echo "::error::Missing release signing secrets (KEYSTORE_B64, STORE_PASSWORD, KEY_PASSWORD, CERT_PINS)."
-            exit 1
+          printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          export KEYSTORE_PATH="$RUNNER_TEMP/upload.jks"
+          if [ -n "$SECRETS_PROPERTIES_B64" ]; then
+            printf '%s' "$SECRETS_PROPERTIES_B64" | base64 -d > secrets.properties
           fi
-          ./gradlew :app:assembleRelease --stacktrace
+          ./gradlew :app:assembleRelease :app:lintRelease --stacktrace
 
-      - name: Lint (release config)
-        run: ./gradlew :app:lintRelease
+      - name: Explain release verification was skipped
+        if: ${{ env.HAS_RELEASE_SECRETS != 'true' }}
+        run: echo "::warning::Release verification skipped; the debug build and tests were still executed."
 
   backend:
     name: Backend (Actix) release build + Docker

@@ -203,11 +203,26 @@ async fn moderate(
     status: &str,
 ) -> ApiResult<HttpResponse> {
     require_admin(state, &auth.id).await?;
-    let result = sqlx::query(&format!("UPDATE {table} SET moderation_status = $2 WHERE id = $1"))
+    let visible = status == "approved";
+    let result = match table {
+        "products" => sqlx::query(
+            "UPDATE products SET moderation_status=$2, is_visible=$3, moderation_claimed_at=NULL WHERE id=$1",
+        )
         .bind(id)
         .bind(status)
+        .bind(visible)
         .execute(&state.db)
-        .await?;
+        .await?,
+        "reels" => sqlx::query(
+            "UPDATE reels SET moderation_status=$2, is_visible=$3, moderation_claimed_at=NULL, moderation_claim_token=NULL WHERE id=$1",
+        )
+        .bind(id)
+        .bind(status)
+        .bind(visible)
+        .execute(&state.db)
+        .await?,
+        _ => return Err(ApiError::Internal(anyhow::anyhow!("unsupported moderation target"))),
+    };
     if result.rows_affected() == 0 {
         return Err(crate::error::not_found("not_found"));
     }
