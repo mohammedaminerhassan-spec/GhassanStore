@@ -601,9 +601,10 @@ fun ReelEditorScreen(
                                 .clickable { imagePickerLauncher.launch("image/*") },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (customThumbnailUri != null) {
+                            val previewThumbnailUri = customThumbnailUri
+                            if (previewThumbnailUri != null) {
                                 AsyncImage(
-                                    model = com.example.core.util.MediaUtils.resolveMediaUrl(customThumbnailUri),
+                                    model = com.example.core.util.MediaUtils.resolveMediaUrl(previewThumbnailUri),
                                     contentDescription = "صورة مصغّرة مخصّصة",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Crop

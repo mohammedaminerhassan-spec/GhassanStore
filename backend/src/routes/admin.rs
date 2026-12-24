@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::{require_admin, AuthUser};
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::models::merchant_json;
 use crate::state::AppState;
 

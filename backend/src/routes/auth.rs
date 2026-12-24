@@ -675,7 +675,7 @@ pub async fn professional_mode(
     let body = body.map(|j| j.into_inner()).unwrap_or(empty);
     let mut builder =
         sqlx::QueryBuilder::new("UPDATE merchants SET account_type = 'professional'");
-    let mut push_str = |builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,
+    let push_str = |builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,
                     column: &str,
                     value: &Option<String>| {
         if let Some(v) = value {
@@ -748,7 +748,7 @@ pub async fn update_profile(
     require_active(&state, &auth.id).await?;
     let mut builder = sqlx::QueryBuilder::new("UPDATE merchants SET ");
     let mut first = true;
-    let push_str = |builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,
+    let mut push_str = |builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,
                     column: &str,
                     value: &Option<String>| {
         if let Some(v) = value {

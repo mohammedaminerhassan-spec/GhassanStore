@@ -23,7 +23,7 @@ GhassanStore is a native Android social-commerce application backed by a standal
 
 The Android client is offline-first. Room stores products, Reels, conversations, messages, notifications, and pending upload/synchronization work. Repositories coordinate local state with authenticated REST calls. WorkManager retries media and catalog operations across process restarts and network interruptions.
 
-The Rust API owns business rules and durable server state. SQLx manages five PostgreSQL migration files in `backend/migrations`. This branch numbers the five consolidated forward migrations `0066`–`0070`: existing Neon installations that applied legacy versions `1`–`65` keep that history and receive only the forward compatibility layers. Fresh databases create the complete schema through the same five files. Room migrations are separate and remain in the Android source tree.
+The Rust API owns business rules and durable server state. SQLx manages five PostgreSQL migration files in `backend/migrations`. The PostgreSQL schema is organized into five descriptive, date-versioned forward migrations: identity and authentication; catalog and moderation; social activity and notifications; messaging, calls and media storage; and commerce, payments and maintenance. Existing Neon installations retain their legacy SQLx migration history; the five new migrations are applied after it. Room migrations are separate and remain in the Android source tree.
 
 Chat messages are written transactionally to PostgreSQL and delivered through an authenticated WebSocket. FCM sends notifications and incoming-call wakeups; it is not the source of truth for messages.
 
