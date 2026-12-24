@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.localization.AppLanguage
 import com.example.core.localization.Localization
@@ -48,6 +49,7 @@ class AuthViewModelTest {
         whenever(secureStorage.getString(org.mockito.kotlin.any(), org.mockito.kotlin.anyOrNull())).thenReturn(null)
         viewModel = AuthViewModel(
             ApplicationProvider.getApplicationContext(),
+            SavedStateHandle(),
             api,
             shopRepository,
             secureStorage
