@@ -1,10 +1,9 @@
-use std::io::Write as _;
-
 use actix_multipart::Multipart;
 use actix_web::{web, HttpResponse};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
 
 use crate::auth::{check_rate_limit, require_active, AuthUser};
@@ -37,18 +36,40 @@ fn mime_for_path(path: &str) -> &'static str {
     }
 }
 
-fn sanitized_extension(filename: &str) -> String {
-    let ext = filename.rsplit('.').next().unwrap_or("");
+const ALLOWED_EXTENSIONS: [&str; 12] = [
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".mov", ".webm", ".mp3", ".m4a", ".wav", ".pdf",
+];
+
+fn sanitized_extension(filename: &str) -> Option<String> {
+    let ext = filename.rsplit('.').next()?.to_lowercase();
     let ext: String = ext
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .take(8)
         .collect();
     if ext.is_empty() {
-        String::new()
-    } else {
-        format!(".{ext}")
+        return None;
     }
+    let dotted = format!(".{ext}");
+    if ALLOWED_EXTENSIONS.contains(&dotted.as_str()) {
+        Some(dotted)
+    } else {
+        None
+    }
+}
+
+fn is_allowed_mime(mime: &str) -> bool {
+    let m = mime.to_lowercase();
+    m.starts_with("image/jpeg")
+        || m.starts_with("image/png")
+        || m.starts_with("image/webp")
+        || m.starts_with("image/gif")
+        || m.starts_with("video/mp4")
+        || m.starts_with("video/quicktime")
+        || m.starts_with("video/webm")
+        || m.starts_with("audio/")
+        || m.starts_with("application/pdf")
+        || m == "application/octet-stream"
 }
 
 #[derive(Deserialize)]
@@ -98,12 +119,24 @@ pub async fn upload(
             .content_type()
             .map(|m| m.to_string())
             .unwrap_or_else(|| mime_for_path(&original_name).to_string());
+        let Some(ext) = sanitized_extension(&original_name) else {
+            return Err(ApiError::UnsupportedMediaType("unsupported_file_type".to_string()));
+        };
+        if !is_allowed_mime(&content_type) {
+            return Err(ApiError::UnsupportedMediaType("unsupported_file_type".to_string()));
+        }
+        // Only PDF is allowed outside image/video/audio; block PDFs in public avatar/product/reel.
+        if ext == ".pdf" && !is_private {
+            return Err(ApiError::UnsupportedMediaType("unsupported_file_type".to_string()));
+        }
 
-        let stored_name = format!("{}{}", Uuid::new_v4().simple(), sanitized_extension(&original_name));
+        let stored_name = format!("{}{}", Uuid::new_v4().simple(), ext);
         let dir = std::path::Path::new(&state.cfg.upload_dir).join(&subdir);
         tokio::fs::create_dir_all(&dir).await.map_err(|err| ApiError::Internal(err.into()))?;
         let path = dir.join(&stored_name);
-        let mut file = std::fs::File::create(&path).map_err(|err| ApiError::Internal(err.into()))?;
+        let mut file = tokio::fs::File::create(&path)
+            .await
+            .map_err(|err| ApiError::Internal(err.into()))?;
 
         let mut total: usize = 0;
         let mut too_large = false;
@@ -114,8 +147,11 @@ pub async fn upload(
                 too_large = true;
                 break;
             }
-            file.write_all(&chunk).map_err(|err| ApiError::Internal(err.into()))?;
+            file.write_all(&chunk)
+                .await
+                .map_err(|err| ApiError::Internal(err.into()))?;
         }
+        let _ = file.flush().await;
         if too_large {
             let _ = tokio::fs::remove_file(&path).await;
             return Ok(HttpResponse::PayloadTooLarge().json(json!({
@@ -138,8 +174,11 @@ pub async fn upload(
             }
         }
 
-        let relative = format!("{subdir}/{stored_name}");
-        let url = format!("{}/{relative}", state.cfg.public_base_url);
+        let url = if is_private {
+            format!("{}/api/v1/media/private/{stored_name}", state.cfg.public_base_url)
+        } else {
+            format!("{}/{subdir}/{stored_name}", state.cfg.public_base_url)
+        };
         return Ok(HttpResponse::Ok().json(json!({
             "cdn_url": url,
             "url": url,

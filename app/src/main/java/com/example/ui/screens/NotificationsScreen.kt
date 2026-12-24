@@ -52,7 +52,6 @@ fun NotificationsScreen(
     val rawNotifications by notificationViewModel.notifications.collectAsStateWithLifecycle(initialValue = emptyList())
     val notifError by notificationViewModel.error.collectAsStateWithLifecycle()
     val isLoading by notificationViewModel.isLoading.collectAsStateWithLifecycle(initialValue = false)
-    val notifScope = rememberCoroutineScope()
     val notifContext = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(notifError) {
         notifError?.let {

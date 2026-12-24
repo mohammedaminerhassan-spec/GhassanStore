@@ -23,19 +23,22 @@ pub struct Config {
     pub nvidia_base_url: String,
     pub nvidia_chat_model: String,
     pub google_client_id: Option<String>,
-    pub facebook_app_id: Option<String>,
-    pub facebook_app_secret: Option<String>,
     pub firebase_api_key: Option<String>,
     pub fcm_service_account_path: String,
     pub paypal_client_id: Option<String>,
     pub paypal_secret: Option<String>,
+    pub paypal_webhook_id: Option<String>,
     pub paypal_mode: String,
     pub paypal_fake_mode: bool,
     pub paypal_monthly_amount: String,
     pub paypal_yearly_amount: String,
     pub paypal_currency: String,
+    pub trust_proxy_headers: bool,
     pub agora_app_id: Option<String>,
     pub agora_app_certificate: Option<String>,
+    pub turn_urls: Vec<String>,
+    pub turn_user: Option<String>,
+    pub turn_pass: Option<String>,
     pub android_package_name: String,
     pub android_sha256_fingerprint: String,
 }
@@ -104,7 +107,7 @@ impl Config {
             bind_addr: env_or("BIND_ADDR", "0.0.0.0:8080"),
             workers: env_i64("WORKERS", 0).max(0) as usize,
             database_url,
-            db_conns: env_i64("DB_CONNS", 12).clamp(2, 32) as u32,
+            db_conns: env_i64("DB_CONNS", 6).clamp(1, 32) as u32,
             redis_url,
             redis_required: env_bool("REDIS_REQUIRED", false),
             jwt_secret,
@@ -129,8 +132,6 @@ impl Config {
                 "qwen/qwen3-next-80b-a3b-instruct",
             ),
             google_client_id: env_opt("GOOGLE_CLIENT_ID"),
-            facebook_app_id: env_opt("FACEBOOK_APP_ID"),
-            facebook_app_secret: env_opt("FACEBOOK_APP_SECRET"),
             firebase_api_key: env_opt("FIREBASE_API_KEY"),
             fcm_service_account_path: env_or(
                 "FIREBASE_SERVICE_ACCOUNT_JSON",
@@ -138,15 +139,26 @@ impl Config {
             ),
             paypal_client_id: env_opt("PAYPAL_CLIENT_ID"),
             paypal_secret: env_opt("PAYPAL_SECRET"),
+            paypal_webhook_id: env_opt("PAYPAL_WEBHOOK_ID"),
             paypal_mode: env_or("PAYPAL_MODE", "sandbox"),
-            paypal_fake_mode: env_bool("PAYPAL_FAKE_MODE", false)
-                || env_opt("PAYPAL_CLIENT_ID").is_none(),
-            paypal_monthly_amount: env_or("PAYPAL_MONTHLY_AMOUNT", "4.99"),
-            paypal_yearly_amount: env_or("PAYPAL_YEARLY_AMOUNT", "49.99"),
-            paypal_currency: env_or("PAYPAL_CURRENCY", "USD"),
+            paypal_fake_mode: env_bool("PAYPAL_FAKE_MODE", false),
+            paypal_monthly_amount: env_or("PAYPAL_MONTHLY_AMOUNT", "49.00"),
+            paypal_yearly_amount: env_or("PAYPAL_YEARLY_AMOUNT", "499.00"),
+            paypal_currency: env_or("PAYPAL_CURRENCY", "MAD"),
+            trust_proxy_headers: env_bool("TRUST_PROXY_HEADERS", false),
             agora_app_id: env_opt("AGORA_APP_ID"),
             agora_app_certificate: env_opt("AGORA_APP_CERTIFICATE"),
-            android_package_name: env_or("ANDROID_PACKAGE_NAME", "com.example.app"),
+            turn_urls: env_opt("TURN_URLS")
+                .map(|raw| {
+                    raw.split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            turn_user: env_opt("TURN_USER"),
+            turn_pass: env_opt("TURN_PASS"),
+            android_package_name: env_or("ANDROID_PACKAGE_NAME", "com.example.ghassanstore"),
             android_sha256_fingerprint: env_or("ANDROID_SHA256_FINGERPRINT", ""),
         })
     }

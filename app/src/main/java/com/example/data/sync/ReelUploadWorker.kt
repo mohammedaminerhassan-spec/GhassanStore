@@ -23,8 +23,9 @@ class ReelUploadWorker @AssistedInject constructor(
     private val secureStorage: SecureStorage
 ) : CoroutineWorker(appContext, params) {
     private val workerContext: Context = appContext
+    private val progressJob = kotlinx.coroutines.SupervisorJob()
     private val progressScope = kotlinx.coroutines.CoroutineScope(
-        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+        progressJob + kotlinx.coroutines.Dispatchers.IO
     )
     companion object {
         const val KEY_REEL_ID = "reel_id"
@@ -107,7 +108,7 @@ class ReelUploadWorker @AssistedInject constructor(
                 android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
             setForeground(
                 androidx.work.ForegroundInfo(
-                    (reelId.hashCode() and 0xFFFF) + 1,
+                    reelId.hashCode() and 0x7FFFFFFF,
                     androidx.core.app.NotificationCompat.Builder(applicationContext, CHANNEL_ID)
                         .setContentTitle("جارٍ رفع الريل")
                         .setSmallIcon(android.R.drawable.stat_sys_upload)
@@ -269,6 +270,8 @@ class ReelUploadWorker @AssistedInject constructor(
                 shopDao.markReelOutboxRetryable(reelId, e.message?.take(120) ?: "unknown_error")
                 Result.retry()
             }
+        } finally {
+            progressJob.cancel()
         }
     }
 }

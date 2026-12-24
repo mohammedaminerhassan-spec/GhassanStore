@@ -85,8 +85,18 @@ fun AddProductScreen(
             Toast.makeText(context, "الحد الأقصى $kMaxProductImages صور", Toast.LENGTH_SHORT).show()
             return@rememberLauncherForActivityResult
         }
-        val picked = uris.map { it.toString() }.take(remaining)
-        productImages = (productImages + picked).distinct()
+        val pickedUris = uris.take(remaining)
+        // Persist NOW: GetMultipleContents grants are temporary, so storing the raw
+        // content:// strings breaks previews/uploads after process death/reboot.
+        // Copy into app-private storage and keep the durable paths in state.
+        coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val copied = pickedUris.map { uri ->
+                com.example.data.media.MediaStorage.copyUriToPersistent(context, uri, prefix = "product")
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                productImages = (productImages + copied).distinct()
+            }
+        }
         if (uris.size > remaining) {
             Toast.makeText(context, "تمت إضافة $remaining صورة فقط (الحد $kMaxProductImages)", Toast.LENGTH_SHORT).show()
         }
@@ -251,13 +261,9 @@ fun AddProductScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(120.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                                )
-                            )
-                            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(AppRadius.lg))
+                            .background(LocalAppColors.current.surfaceVariant)
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(AppRadius.lg))
                             .clickable { ensureAddProductMediaPermission { multiplePhotoPickerLauncher.launch("image/*") } },
                         contentAlignment = Alignment.Center
                     ) {
@@ -265,13 +271,13 @@ fun AddProductScreen(
                             Box(
                                 modifier = Modifier
                                     .size(60.dp)
-                                    .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary)), CircleShape),
+                                    .background(MaterialTheme.colorScheme.primary, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.AddPhotoAlternate, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                                Icon(Icons.Default.AddPhotoAlternate, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(28.dp))
                             }
-                            Text("اضغط لإضافة صور", color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Text("JPG / PNG / WEBP", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                            Text("اضغط لإضافة صور", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("JPG / PNG / WEBP", color = LocalAppColors.current.onSurfaceMuted, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 } else {
@@ -319,7 +325,7 @@ fun AddProductScreen(
                                                 }
                                         ) {
                                             AsyncImage(
-                                                model = uri,
+                                                model = com.example.core.util.MediaUtils.resolveMediaUrl(uri),
                                                 contentDescription = if (index == 0) "غلاف المنتج" else "صورة المنتج ${index + 1}",
                                                 modifier = Modifier.fillMaxSize(),
                                                 contentScale = ContentScale.Crop
@@ -394,6 +400,7 @@ fun AddProductScreen(
                                 value = currency,
                                 onValueChange = {},
                                 readOnly = true,
+                                label = { Text("العملة") },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = currencyExpanded) },
                                 modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
                                 shape = RoundedCornerShape(AppRadius.md),
@@ -485,10 +492,11 @@ fun AddProductScreen(
                                 if (!hasLocationPermission) locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
                                 else locateProduct()
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.widthIn(min = 96.dp),
+                            shape = RoundedCornerShape(AppRadius.sm),
                             enabled = !isLocating,
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
-                            border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
                         ) {
                             if (isLocating) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
@@ -501,10 +509,11 @@ fun AddProductScreen(
                         if (geoLat != 0.0 || geoLng != 0.0) {
                             Text(
                                 com.example.core.util.GeoUtils.formatCoordinates(geoLat, geoLng),
-                                color = LocalAppColors.current.success, fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LocalAppColors.current.success, fontWeight = FontWeight.Bold
                             )
                         } else {
-                            Text("لم يحدد بعد", color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
+                            Text("لم يحدد بعد", style = MaterialTheme.typography.labelMedium, color = LocalAppColors.current.onSurfaceMuted)
                         }
                     }
                     ExposedDropdownMenuBox(
@@ -622,7 +631,7 @@ private fun AddProductTopBar(onBack: () -> Unit, filledSteps: Int) {
                     )
                 }
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(AppRadius.lg),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                 ) {
                     Text(
@@ -660,12 +669,18 @@ private fun AddProductPublishBar(
     ) {
         Column {
         if (readinessLabel != null) {
-            Text(
-                text = readinessLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                Text(
+                    text = readinessLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
         }
         Button(
             onClick = onPublish,
@@ -676,30 +691,27 @@ private fun AddProductPublishBar(
                 .padding(horizontal = 16.dp, vertical = 10.dp)
                 .height(52.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Brand),
+            colors = ButtonDefaults.buttonColors(),
             enabled = !isLoading
         ) {
             if (isLoading) {
                 CircularProgressIndicator(
                     modifier = Modifier.size(22.dp),
-                    color = Color.White,
                     strokeWidth = 2.5.dp
                 )
                 Spacer(Modifier.width(10.dp))
-                Text("جارٍ النشر…", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("جارٍ النشر…", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(
                         Icons.Default.RocketLaunch,
                         null,
-                        tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
                         "نشر المنتج الآن",
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -734,23 +746,23 @@ private fun EditorSectionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(AppRadius.lg))
                 .background(LocalAppColors.current.surface)
-                .border(1.dp, LocalAppColors.current.border.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .border(1.dp, LocalAppColors.current.border.copy(alpha = 0.6f), RoundedCornerShape(AppRadius.lg))
+                .padding(AppSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier.size(30.dp)
-                        .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary)), CircleShape),
+                        .background(MaterialTheme.colorScheme.primary, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(number, color = Color.White, fontWeight = FontWeight.Black, fontSize = 14.sp)
+                    Text(number, color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Black)
                 }
                 Column {
-                    Text(title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Black, fontSize = 16.sp)
-                    Text(subtitle, color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
+                    Text(title, style = MaterialTheme.typography.titleMedium, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted)
                 }
             }
             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 0.5.dp)

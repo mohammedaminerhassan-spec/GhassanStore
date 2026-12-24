@@ -74,7 +74,6 @@
     public static int w(...);
 }
 -keep class com.example.core.security.** { *; }
--keep class com.example.data.ai.remote.TokenStore { *; }
 -keepclassmembers class * {
     @kotlin.coroutines.jvm.internal.DebugMetadata *;
 }

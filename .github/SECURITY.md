@@ -18,7 +18,7 @@ Please report vulnerabilities **privately** — never open a public issue, pull 
 
 Include, as far as possible:
 
-- Affected component (Android app, backend API, NGINX configuration, database schema, …)
+- Affected component (Android app, backend API, Docker/Compose configuration, database schema, …)
 - Description and impact of the issue
 - Steps to reproduce (with your own test accounts/data only)
 - Suggested mitigation, if you have one

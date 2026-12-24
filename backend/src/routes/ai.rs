@@ -1,4 +1,4 @@
-use actix_web::{web, HttpRequest, HttpResponse};
+use actix_web::{web, HttpResponse};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -35,7 +35,7 @@ async fn llm_chat(state: &AppState, system: &str, user: &str) -> ApiResult<Strin
     let Some(api_key) = &state.cfg.nvidia_api_key else {
         return Err(ApiError::NotImplemented("llm_not_configured".to_string()));
     };
-    let resp: Value = state
+    let http_resp = state
         .http
         .post(format!("{}/v1/chat/completions", state.cfg.nvidia_base_url))
         .bearer_auth(api_key)
@@ -45,12 +45,17 @@ async fn llm_chat(state: &AppState, system: &str, user: &str) -> ApiResult<Strin
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
-            "max_tokens": 512,
+            "max_tokens": 1024,
             "temperature": 0.2,
         }))
         .send()
         .await
-        .map_err(|_| ApiError::BadGateway("llm_upstream_error".to_string()))?
+        .map_err(|_| ApiError::BadGateway("llm_upstream_error".to_string()))?;
+    if !http_resp.status().is_success() {
+        log::warn!("llm upstream returned status={}", http_resp.status());
+        return Err(ApiError::BadGateway("llm_upstream_error".to_string()));
+    }
+    let resp: Value = http_resp
         .json()
         .await
         .map_err(|_| ApiError::BadGateway("llm_upstream_error".to_string()))?;
@@ -111,7 +116,6 @@ pub async fn product_score(
     path: web::Path<String>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     let product_id = path.into_inner();
     let row: Option<(String, i64, f32)> = sqlx::query_as(
         "SELECT merchant_id, likes, rating FROM products WHERE id = $1",
@@ -152,12 +156,15 @@ pub async fn feed_ranked(
     quota(&state, &auth.id).await?;
     let page = body.page.unwrap_or(0).max(0);
     let page_size = body.page_size.or(body.page_size_camel).unwrap_or(20).clamp(1, 50);
-    let candidates = body.candidates.clone().unwrap_or_default();
+    let candidates: Option<&[String]> = body
+        .candidates
+        .as_deref()
+        .filter(|list| !list.is_empty());
     let total: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM products WHERE NOT is_deleted AND is_visible \
          AND moderation_status = 'approved' AND ($1::text[] IS NULL OR id = ANY($1))",
     )
-    .bind(&candidates)
+    .bind(candidates)
     .fetch_one(&state.db)
     .await?;
     let items: Vec<Value> = sqlx::query_scalar(&format!(
@@ -166,7 +173,7 @@ pub async fn feed_ranked(
          AND ($1::text[] IS NULL OR p.id = ANY($1)) \
          ORDER BY (p.likes * 3 + p.rating * 10) DESC, p.date_added DESC LIMIT $2 OFFSET $3) p"
     ))
-    .bind(&candidates)
+    .bind(candidates)
     .bind(page_size)
     .bind(page * page_size)
     .fetch_all(&state.db)
@@ -241,7 +248,6 @@ pub async fn feed_signal(
     body: web::Json<SignalRequest>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     record_event(&state, &auth.id, &body).await;
     Ok(HttpResponse::Ok().json(json!({"ok": true})))
 }
@@ -269,7 +275,6 @@ pub async fn search(
     body: web::Json<SearchRequest>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     let page_size = body.page_size.or(body.page_size_camel).unwrap_or(20).clamp(1, 50);
     let query_text = body.query.as_deref().unwrap_or_default().trim().to_string();
     let min_price = body.min_price.or(body.min_price_camel);
@@ -373,7 +378,6 @@ pub async fn autocomplete(
     params: web::Query<AutocompleteParams>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     let limit = params.limit.unwrap_or(5).clamp(1, 10);
     let q = params.q.as_deref().unwrap_or_default().trim();
     if q.is_empty() {
@@ -403,7 +407,6 @@ pub async fn trending(
     params: web::Query<LimitParams>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     let limit = params.limit.unwrap_or(10).clamp(1, 20);
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT row_to_json(t) FROM (SELECT category, COUNT(*)::bigint AS count FROM products \
@@ -481,7 +484,6 @@ pub async fn seller_report(
     params: web::Query<ReportParams>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     let days: i32 = match params.report_type.as_deref().unwrap_or("DAILY") {
         "WEEKLY" => 7,
         "MONTHLY" => 30,
@@ -525,7 +527,6 @@ pub async fn track_event(
     body: web::Json<SignalRequest>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     record_event(&state, &auth.id, &body).await;
     Ok(HttpResponse::Ok().json(json!({"ok": true})))
 }
@@ -533,6 +534,8 @@ pub async fn track_event(
 #[derive(Deserialize)]
 pub struct PriceRangeRequest {
     pub category: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
 }
 
 pub async fn price_range(
@@ -541,7 +544,6 @@ pub async fn price_range(
     body: web::Json<PriceRangeRequest>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     let row: Option<(Option<f64>, Option<f64>, Option<f64>, i64)> = sqlx::query_as(
         "SELECT MIN(price::float8), MAX(price::float8), AVG(price::float8), COUNT(*) \
          FROM products WHERE NOT is_deleted AND is_visible AND moderation_status = 'approved' \
@@ -557,6 +559,12 @@ pub async fn price_range(
         "max_price": max,
         "avg_price": avg,
         "count": count,
+        "price_range": format!("{:.0} - {:.0} MAD", min.unwrap_or(0.0), max.unwrap_or(0.0)),
+        "advice": if count > 0 {
+            format!("بناءً على {count} منتج مشابه في نفس الفئة")
+        } else {
+            "لا توجد بيانات سوق كافية لهذه الفئة بعد".to_string()
+        },
     })))
 }
 
@@ -565,24 +573,42 @@ pub struct ModerationParams {
     pub text: Option<String>,
     pub content: Option<String>,
     pub query: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub category: Option<String>,
 }
 
-const BLOCKED_TERMS: [&str; 6] = [
+const BLOCKED_TERMS: [&str; 13] = [
     "free money",
     "crypto giveaway",
     "casino bonus",
     "viagra",
     "click here to win",
     "work from home earn",
+    "فلوس مجانية",
+    "هدية كريبتو مجانية",
+    "كازينو بونص",
+    "اربح المال من المنزل",
+    "اضغط هنا لتربح",
+    "هدايا مجانية فورية",
+    "ربح سريع مضمون",
 ];
 
 fn moderation_verdict(text: &str) -> Value {
     let lower = text.to_lowercase();
     let blocked = BLOCKED_TERMS.iter().any(|term| lower.contains(term));
     if blocked {
-        json!({"allowed": false, "action": "block", "reason": "blocked_term"})
+        json!({
+            "allowed": false, "action": "block", "reason": "blocked_term",
+            "is_safe": false, "evaluated": true, "verdict": "blocked",
+            "violations": ["blocked_term"],
+        })
     } else {
-        json!({"allowed": true, "action": "allow", "reason": Value::Null})
+        json!({
+            "allowed": true, "action": "allow", "reason": "",
+            "is_safe": true, "evaluated": true, "verdict": "approved",
+            "violations": [],
+        })
     }
 }
 
@@ -594,19 +620,34 @@ pub async fn moderation_check(
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
     quota(&state, &auth.id).await?;
-    let text = params
-        .text
-        .clone()
-        .or_else(|| params.content.clone())
-        .or_else(|| params.query.clone())
-        .or_else(|| {
-            body.as_ref().and_then(|value| {
-                ["text", "content", "query"]
-                    .iter()
-                    .find_map(|key| value.get(*key).and_then(Value::as_str).map(str::to_string))
-            })
-        })
-        .unwrap_or_default();
+    // Mobile clients send title/description/category/video_url fields; scan
+    // every known text-bearing key so the gate actually evaluates them.
+    let mut parts: Vec<String> = Vec::new();
+    for value in [
+        params.text.as_deref(),
+        params.content.as_deref(),
+        params.query.as_deref(),
+        params.title.as_deref(),
+        params.description.as_deref(),
+        params.category.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !value.trim().is_empty() {
+            parts.push(value.to_string());
+        }
+    }
+    if let Some(value) = &body {
+        for key in ["text", "content", "query", "title", "description", "category", "video_url"] {
+            if let Some(s) = value.get(key).and_then(Value::as_str) {
+                if !s.trim().is_empty() {
+                    parts.push(s.to_string());
+                }
+            }
+        }
+    }
+    let text = parts.join(" ");
     Ok(HttpResponse::Ok().json(moderation_verdict(&text)))
 }
 
@@ -687,7 +728,8 @@ pub async fn analytics_overview(
     params: web::Query<OverviewParams>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    let days: i32 = match params.period.as_deref().unwrap_or("day") {
+    let period = params.period.as_deref().unwrap_or("day").to_string();
+    let days: i32 = match period.as_str() {
         "week" => 7,
         "month" => 30,
         "year" => 365,
@@ -697,6 +739,21 @@ pub async fn analytics_overview(
         "SELECT COUNT(*) FROM products WHERE merchant_id = $1 AND NOT is_deleted",
     )
     .bind(&auth.id)
+    .fetch_one(&state.db)
+    .await?;
+    let active_products: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM products WHERE merchant_id = $1 AND NOT is_deleted \
+         AND is_visible AND moderation_status = 'approved'",
+    )
+    .bind(&auth.id)
+    .fetch_one(&state.db)
+    .await?;
+    let new_products: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM products WHERE merchant_id = $1 AND NOT is_deleted \
+         AND created_at >= NOW() - ($2::int * INTERVAL '1 day')",
+    )
+    .bind(&auth.id)
+    .bind(days)
     .fetch_one(&state.db)
     .await?;
     let orders: i64 = sqlx::query_scalar(
@@ -716,12 +773,124 @@ pub async fn analytics_overview(
     .bind(days)
     .fetch_one(&state.db)
     .await?;
+    let views: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(views_count),0) FROM reels WHERE merchant_id = $1 AND NOT is_deleted",
+    )
+    .bind(&auth.id)
+    .fetch_one(&state.db)
+    .await?;
+    let favorites: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM reel_likes l JOIN reels r ON r.id = l.reel_id WHERE r.merchant_id = $1",
+    )
+    .bind(&auth.id)
+    .fetch_one(&state.db)
+    .await?;
+    let prev_orders: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM orders WHERE merchant_id = $1 \
+         AND created_at >= NOW() - (($2 * 2)::int * INTERVAL '1 day') \
+         AND created_at < NOW() - ($2::int * INTERVAL '1 day')",
+    )
+    .bind(&auth.id)
+    .bind(days)
+    .fetch_one(&state.db)
+    .await?;
+    let prev_revenue: f64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(total_price),0) FROM orders WHERE merchant_id = $1 \
+         AND status IN ('shipped','delivered','confirmed') \
+         AND created_at >= NOW() - (($2 * 2)::int * INTERVAL '1 day') \
+         AND created_at < NOW() - ($2::int * INTERVAL '1 day')",
+    )
+    .bind(&auth.id)
+    .bind(days)
+    .fetch_one(&state.db)
+    .await?;
+    let growth_pct = |cur: f64, prev: f64| -> f64 {
+        if prev > 0.0 {
+            ((cur - prev) / prev * 100.0 * 10.0).round() / 10.0
+        } else {
+            0.0
+        }
+    };
+    // Time series: orders/revenue are tracked per-bucket; views/clicks/favorites
+    // have no historical event log yet, so those fields default to 0 client-side.
+    let series: Vec<Value> = if days == 1 {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT row_to_json(s) FROM (\
+             SELECT to_char(d.hour, 'HH24:00') AS date, \
+                    COALESCE(o.cnt,0) AS orders, COALESCE(o.rev,0) AS revenue \
+             FROM generate_series(date_trunc('hour', NOW() - interval '23 hours'), \
+                                  date_trunc('hour', NOW()), interval '1 hour') AS d(hour) \
+             LEFT JOIN (SELECT date_trunc('hour', created_at) AS hour, COUNT(*) AS cnt, \
+                               COALESCE(SUM(total_price),0) AS rev \
+                        FROM orders WHERE merchant_id = $1 AND created_at >= NOW() - interval '1 day' \
+                        GROUP BY 1) o ON o.hour = d.hour \
+             ORDER BY d.hour ASC) s",
+        )
+        .bind(&auth.id)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        sqlx::query_scalar::<_, Value>(
+            "SELECT row_to_json(s) FROM (\
+             SELECT to_char(d.day, 'YYYY-MM-DD') AS date, \
+                    COALESCE(o.cnt,0) AS orders, COALESCE(o.rev,0) AS revenue \
+             FROM generate_series(date_trunc('day', NOW() - (($2 - 1)::int * INTERVAL '1 day')), \
+                                  date_trunc('day', NOW()), interval '1 day') AS d(day) \
+             LEFT JOIN (SELECT date_trunc('day', created_at) AS day, COUNT(*) AS cnt, \
+                               COALESCE(SUM(total_price),0) AS rev \
+                        FROM orders WHERE merchant_id = $1 \
+                        AND created_at >= NOW() - ($2::int * INTERVAL '1 day') \
+                        GROUP BY 1) o ON o.day = d.day \
+             ORDER BY d.day ASC) s",
+        )
+        .bind(&auth.id)
+        .bind(days)
+        .fetch_all(&state.db)
+        .await?
+    };
+    let top_products: Vec<Value> = sqlx::query_scalar::<_, Value>(
+        "SELECT row_to_json(t) FROM (\
+         SELECT p.id AS product_id, p.title, COALESCE(p.logo_uri,'') AS logo_uri, \
+                COUNT(o.id) AS orders_count \
+         FROM products p LEFT JOIN orders o ON o.product_id = p.id \
+         WHERE p.merchant_id = $1 AND NOT p.is_deleted \
+         GROUP BY p.id, p.title, p.logo_uri, p.created_at \
+         ORDER BY orders_count DESC, p.created_at DESC LIMIT 5) t",
+    )
+    .bind(&auth.id)
+    .fetch_all(&state.db)
+    .await?;
+    let generated_at: i64 =
+        sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint")
+            .fetch_one(&state.db)
+            .await?;
     Ok(HttpResponse::Ok().json(json!({
-        "period": params.period.as_deref().unwrap_or("day"),
-        "products": products,
-        "orders": orders,
-        "revenue": revenue,
-        "currency": "MAD",
+        "period": period,
+        "generated_at": generated_at,
+        "totals": {
+            "views": views,
+            "clicks": 0,
+            "favorites": favorites,
+            "orders": orders,
+            "revenue": revenue,
+            "currency": "MAD",
+            "products": products,
+            "active_products": active_products,
+            "new_products": new_products,
+        },
+        "rates": {
+            "ctr": 0.0,
+            "conversion": if views > 0 { orders as f64 / views as f64 } else { 0.0 },
+        },
+        "growth": {
+            "views": 0.0,
+            "clicks": 0.0,
+            "favorites": 0.0,
+            "orders": growth_pct(orders as f64, prev_orders as f64),
+            "revenue": growth_pct(revenue, prev_revenue),
+        },
+        "series": series,
+        "top_products": top_products,
     })))
 }
 
@@ -743,5 +912,3 @@ pub fn router(cfg: &mut web::ServiceConfig) {
         .route("/api/v1/ai/analyze-images", web::post().to(analyze_images))
         .route("/api/v1/analytics/overview", web::get().to(analytics_overview));
 }
-
-pub fn _req_unused(_: &HttpRequest) {}

@@ -26,7 +26,7 @@ fn error_token(err: &ApiError) -> String {
 
 pub(crate) fn push_to_user(state: &AppState, user_id: &str, text: &str) {
     let senders: Vec<mpsc::Sender<String>> = {
-        let registry = state.ws_senders.lock().unwrap();
+        let registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
         registry
             .get(user_id)
             .map(|entries| entries.iter().map(|(_, tx)| tx.clone()).collect())
@@ -97,16 +97,35 @@ async fn handle_chat_text(
                 .to_string();
             let ack_type = format!("{msg_type}_ack");
             if msg_type == "subscribe" {
-                subscribed.insert(conversation_id.clone());
-                let _ = out
-                    .send(json!({"type": ack_type, "ok": true}).to_string())
-                    .await;
+                if crate::routes::conversations::other_party(state, &conversation_id, user_id)
+                    .await
+                    .is_ok()
+                {
+                    subscribed.insert(conversation_id.clone());
+                    let _ = out
+                        .send(json!({"type": ack_type, "ok": true}).to_string())
+                        .await;
+                } else {
+                    let _ = out
+                        .send(json!({"type": ack_type, "ok": false, "error": "forbidden"}).to_string())
+                        .await;
+                }
             } else if msg_type == "unsubscribe" {
                 subscribed.remove(&conversation_id);
                 let _ = out
                     .send(json!({"type": ack_type, "ok": true}).to_string())
                     .await;
             } else {
+                // Verify membership before advancing read state.
+                if crate::routes::conversations::other_party(state, &conversation_id, user_id)
+                    .await
+                    .is_err()
+                {
+                    let _ = out
+                        .send(json!({"type": ack_type, "ok": false, "error": "forbidden"}).to_string())
+                        .await;
+                    return;
+                }
                 // mark_read: advance to the conversation's current last_seq.
                 let seq: Option<i64> =
                     sqlx::query_scalar("SELECT last_seq FROM conversations WHERE id = $1")
@@ -139,10 +158,37 @@ async fn handle_chat_text(
             else {
                 return;
             };
+            // Only relay signaling between participants of an existing conversation
+            // or an active call; prevents arbitrary call/offer spam and caller-ID spoofing.
+            let authorized: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM conversations c \
+                  WHERE (c.user1_id = $1 AND c.user2_id = $2) \
+                     OR (c.user1_id = $2 AND c.user2_id = $1)) \
+                    OR EXISTS(SELECT 1 FROM calls ca \
+                  WHERE ((ca.caller_id = $1 AND ca.callee_id = $2) \
+                      OR (ca.caller_id = $2 AND ca.callee_id = $1)) \
+                    AND ca.status IN ('ringing','accepted'))",
+            )
+            .bind(user_id)
+            .bind(target)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(false);
+            if !authorized {
+                let _ = out.send(json!({"type": "error", "error": "forbidden"}).to_string()).await;
+                return;
+            }
+            let from_user_name: String = sqlx::query_scalar("SELECT name FROM merchants WHERE id = $1")
+                .bind(user_id)
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let forwarded = json!({
                 "type": "signal",
                 "fromUserId": user_id,
-                "fromUserName": parsed.get("fromUserName").cloned().unwrap_or(Value::Null),
+                "fromUserName": from_user_name,
                 "signalType": parsed.get("signalType").cloned().unwrap_or(Value::Null),
                 "payload": parsed.get("payload").cloned().unwrap_or(json!({})),
                 "callType": parsed.get("callType").cloned().unwrap_or(Value::Null),
@@ -280,10 +326,17 @@ async fn chat_socket(
             let _ = session.close(None).await;
             return;
         };
+        if crate::auth::require_active(&state, &user_id).await.is_err() {
+            let _ = session
+                .text(json!({"type": "error", "error": "account_suspended"}).to_string())
+                .await;
+            let _ = session.close(None).await;
+            return;
+        }
 
         // Connection limits: 5 per user, global cap.
         let (user_count, total_count) = {
-            let registry = state.ws_senders.lock().unwrap();
+            let registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
             (
                 registry.get(&user_id).map(|v| v.len()).unwrap_or(0),
                 registry.values().map(|v| v.len()).sum::<usize>(),
@@ -299,7 +352,7 @@ async fn chat_socket(
 
         let (tx, mut rx) = mpsc::channel::<String>(32);
         {
-            let mut registry = state.ws_senders.lock().unwrap();
+            let mut registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
             registry.entry(user_id.clone()).or_default().push((conn_id.clone(), tx.clone()));
         }
 
@@ -312,6 +365,7 @@ async fn chat_socket(
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
         let _ = ticker.tick().await; // first tick is immediate
 
+        let mut auth_expired = false;
         loop {
             tokio::select! {
                 maybe_msg = msg_stream.next() => {
@@ -362,6 +416,10 @@ async fn chat_socket(
                         &state.cfg.jwt_audience,
                         &token,
                     ).is_err() {
+                        auth_expired = true;
+                        let _ = session
+                            .text(json!({"type": "error", "error": "unauthorized"}).to_string())
+                            .await;
                         break;
                     }
                     if session.text(json!({"type": "ping"}).to_string()).await.is_err() {
@@ -372,7 +430,7 @@ async fn chat_socket(
         }
 
         {
-            let mut registry = state.ws_senders.lock().unwrap();
+            let mut registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entries) = registry.get_mut(&user_id) {
                 entries.retain(|(id, _)| id != &conn_id);
                 if entries.is_empty() {
@@ -380,7 +438,15 @@ async fn chat_socket(
                 }
             }
         }
-        let _ = session.close(None).await;
+        let close_reason = if auth_expired {
+            Some(actix_ws::CloseReason {
+                code: actix_ws::CloseCode::Other(4401),
+                description: Some("unauthorized".to_string()),
+            })
+        } else {
+            None
+        };
+        let _ = session.close(close_reason).await;
     });
 
     Ok(resp)

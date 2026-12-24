@@ -74,8 +74,10 @@ object GeoUtils {
         }
         val result = reverseGeocodeUncached(lat, lng)
         geocodeCache.entries.removeIf { now - it.value.createdAtMs >= GEOCACHE_TTL_MS }
-        if (geocodeCache.size > 512) geocodeCache.clear()
-        geocodeCache[key] = GeocodeCacheEntry(result, now)
+        if (result != null) {
+            if (geocodeCache.size > 512) geocodeCache.clear()
+            geocodeCache[key] = GeocodeCacheEntry(result, now)
+        }
         return result
     }
     private suspend fun reverseGeocodeUncached(lat: Double, lng: Double): String? = suspendCancellableCoroutine { cont ->
@@ -102,12 +104,13 @@ object GeoUtils {
                             val json = JSONObject(body)
                             val displayName = json.optString("display_name", "")
                             val address = json.optJSONObject("address")
-                            val city = address?.optString("city")
-                                ?: address?.optString("town")
-                                ?: address?.optString("village")
-                                ?: address?.optString("county")
-                            val street = address?.optString("road") ?: address?.optString("pedestrian")
-                                ?: address?.optString("neighbourhood")
+                            val city = address?.optString("city")?.takeIf { it.isNotBlank() }
+                                ?: address?.optString("town")?.takeIf { it.isNotBlank() }
+                                ?: address?.optString("village")?.takeIf { it.isNotBlank() }
+                                ?: address?.optString("county")?.takeIf { it.isNotBlank() }
+                            val street = address?.optString("road")?.takeIf { it.isNotBlank() }
+                                ?: address?.optString("pedestrian")?.takeIf { it.isNotBlank() }
+                                ?: address?.optString("neighbourhood")?.takeIf { it.isNotBlank() }
                             val result = buildList {
                                 if (!street.isNullOrBlank()) add(street)
                                 if (!city.isNullOrBlank()) add(city)

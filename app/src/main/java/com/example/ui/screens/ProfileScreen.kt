@@ -248,9 +248,13 @@ fun ProfileScreen(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        ProfileStatBig(user?.productsCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
+                        if (user?.isProfessional == true) {
+                            ProfileStatBig(user?.productsCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Products" else "منتجات")
+                        }
                         ProfileStatBig(user?.followersCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Followers" else "متابعون")
-                        ProfileStatBig(user?.reelsCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
+                        if (user?.isProfessional == true) {
+                            ProfileStatBig(user?.reelsCount?.toString() ?: "—", if (lang == AppLanguage.ENGLISH) "Reels" else "ريلز")
+                        }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
@@ -289,7 +293,13 @@ fun ProfileScreen(
                 Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
-                        onClick = { showEditSheet = true },
+                        onClick = {
+                            if (user?.isProfessional == true) {
+                                onNavigateToProfessionalMode?.invoke()
+                            } else {
+                                showEditSheet = true
+                            }
+                        },
                         shape = RoundedCornerShape(AppRadius.md),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Brand,
@@ -300,7 +310,11 @@ fun ProfileScreen(
                         Icon(Icons.Default.Edit, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            if (lang == AppLanguage.ENGLISH) "Edit Profile" else "تعديل الحساب",
+                            if (user?.isProfessional == true) {
+                                if (lang == AppLanguage.ENGLISH) "Edit Business" else "تعديل الحساب التجاري"
+                            } else {
+                                if (lang == AppLanguage.ENGLISH) "Edit Profile" else "تعديل الحساب"
+                            },
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.labelLarge
                         )
@@ -318,8 +332,32 @@ fun ProfileScreen(
                         Icon(Icons.Default.Settings, null, modifier = Modifier.size(20.dp))
                     }
                 }
+                if (user?.isProfessional == true) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = {
+                            authViewModel.deactivateProfessionalMode { ok ->
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "تم الرجوع للحساب العادي" else "تعذر تغيير وضع الحساب — تحقق من الاتصال وحاول مرة أخرى",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(AppRadius.md),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = LocalAppColors.current.onSurfaceMuted
+                        )
+                    ) {
+                        Icon(Icons.Default.PersonOutline, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("الرجوع للحساب العادي", fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
+        if (user?.isProfessional == true) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -453,6 +491,34 @@ fun ProfileScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(AppRadius.lg),
+                    color = LocalAppColors.current.surface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, LocalAppColors.current.border)
+                ) {
+                    Column(Modifier.padding(AppSpacing.lg), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("حساب شخصي", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground)
+                        Text("تصفح المنتجات والريلز وتواصل مع التجار بحرية. فعّل الوضع الاحترافي لبيع منتجاتك ونشر الريلز.", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted)
+                    }
+                }
+                if (onNavigateToProfessionalMode != null) {
+                    OutlinedButton(
+                        onClick = onNavigateToProfessionalMode,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(AppRadius.md)
+                    ) {
+                        Icon(Icons.Default.Storefront, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("تفعيل الوضع الاحترافي", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

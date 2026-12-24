@@ -5,61 +5,178 @@
 <style>
 html,body{margin:0;height:100%;background:#000;overflow:hidden}
 video{width:100%;height:100%;object-fit:cover}
-#local{position:absolute;width:96px;height:144px;right:12px;bottom:110px;border-radius:12px;object-fit:cover;border:2px solid rgba(255,255,255,.25)}
+#local{position:absolute;width:96px;height:144px;right:12px;bottom:110px;border-radius:12px;object-fit:cover;border:2px solid rgba(255,255,255,.25);z-index:2}
 </style>
 </head>
 <body>
 <video id="remote" autoplay playsinline></video>
 <video id="local" autoplay playsinline muted></video>
 <script>
-let pc = null, localStream = null;
+let pc = null, localStream = null, pendingSignals = [], iceRestartCount = 0;
 const remote = document.getElementById('remote');
 const local = document.getElementById('local');
+const DEFAULT_ICE = [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] }
+];
+
+function notify(fnName, arg){
+  try {
+    if (window.AndroidBridge && typeof window.AndroidBridge[fnName] === 'function') {
+      if (arg !== undefined) window.AndroidBridge[fnName](arg);
+      else window.AndroidBridge[fnName]();
+    }
+  } catch(e){}
+}
+
 function cleanup(){
+  pendingSignals = [];
+  iceRestartCount = 0;
   try { localStream && localStream.getTracks().forEach(t => t.stop()); } catch(e){}
   try { pc && pc.close(); } catch(e){}
   pc = null;
+  localStream = null;
 }
+
 window.startCall = async function(){
-  const cfg = window.CallConfig || {video:true, initiator:true};
+  const cfg = window.CallConfig || { video: true, initiator: true, iceServers: DEFAULT_ICE };
+  const iceServers = (Array.isArray(cfg.iceServers) && cfg.iceServers.length > 0)
+    ? cfg.iceServers
+    : DEFAULT_ICE;
   try {
-    pc = new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
-    pc.onicecandidate = e => { if(e.candidate && window.AndroidBridge) AndroidBridge.signal('candidate', JSON.stringify(e.candidate)); };
-    pc.ontrack = e => { remote.srcObject = e.streams[0]; };
-    localStream = await navigator.mediaDevices.getUserMedia({audio:true, video:cfg.video});
+    pc = new RTCPeerConnection({
+      iceServers,
+      iceCandidatePoolSize: 4
+    });
+
+    pc.onicecandidate = e => {
+      if (e.candidate && window.AndroidBridge) {
+        AndroidBridge.signal('candidate', JSON.stringify(e.candidate));
+      }
+    };
+
+    pc.ontrack = e => {
+      if (e.streams && e.streams[0]) {
+        remote.srcObject = e.streams[0];
+        remote.play && remote.play().catch(() => {});
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (!pc) return;
+      const st = pc.connectionState;
+      notify('onStateChange', st);
+      if (st === 'connected') {
+        iceRestartCount = 0;
+        notify('onConnected');
+      } else if (st === 'failed') {
+        if (iceRestartCount < 2 && typeof pc.restartIce === 'function') {
+          iceRestartCount++;
+          pc.restartIce();
+        } else {
+          notify('callEnded');
+        }
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (!pc) return;
+      const st = pc.iceConnectionState;
+      if (st === 'connected' || st === 'completed') {
+        iceRestartCount = 0;
+        notify('onConnected');
+      } else if (st === 'disconnected' && iceRestartCount < 2 && typeof pc.restartIce === 'function') {
+        iceRestartCount++;
+        setTimeout(() => { try { pc && pc.iceConnectionState === 'disconnected' && pc.restartIce(); } catch(e){} }, 2000);
+      }
+    };
+
+    const constraints = {
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      },
+      video: cfg.video ? {
+        facingMode: 'user',
+        width: { ideal: 640, max: 1280 },
+        height: { ideal: 480, max: 720 },
+        frameRate: { ideal: 24, max: 30 }
+      } : false
+    };
+
+    localStream = await navigator.mediaDevices.getUserMedia(constraints);
     local.srcObject = localStream;
+    local.style.display = cfg.video ? 'block' : 'none';
     localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+
     if (cfg.initiator) {
-      const offer = await pc.createOffer();
+      const offer = await pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: !!cfg.video
+      });
       await pc.setLocalDescription(offer);
       if (window.AndroidBridge) AndroidBridge.signal('offer', offer.sdp);
     }
+
+    const queued = pendingSignals.slice();
+    pendingSignals = [];
+    for (const sig of queued) {
+      await window.onCallSignal(sig.type, sig.payloadJson);
+    }
   } catch(e) {
-    if (window.AndroidBridge) AndroidBridge.callEnded();
+    notify('callEnded');
   }
 };
+
 window.onCallSignal = async function(type, payloadJson){
+  if (type === 'hangup') {
+    cleanup();
+    notify('callEnded');
+    return;
+  }
+  if (!pc) {
+    pendingSignals.push({ type, payloadJson });
+    return;
+  }
   let data = {};
   try { data = JSON.parse(payloadJson || '{}'); } catch(e){}
   try {
     if (type === 'offer') {
-      await pc.setRemoteDescription({type:'offer', sdp:data.sdp});
+      await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
       const ans = await pc.createAnswer();
       await pc.setLocalDescription(ans);
       if (window.AndroidBridge) AndroidBridge.signal('answer', ans.sdp);
+      const queued = pendingSignals.slice();
+      pendingSignals = [];
+      for (const sig of queued) {
+        if (sig.type === 'candidate') await window.onCallSignal(sig.type, sig.payloadJson);
+      }
     } else if (type === 'answer') {
-      await pc.setRemoteDescription({type:'answer', sdp:data.sdp});
+      await pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
     } else if (type === 'candidate' && data.candidate) {
-      await pc.addIceCandidate(data.candidate);
-    } else if (type === 'hangup') {
-      cleanup();
-      if (window.AndroidBridge) AndroidBridge.callEnded();
+      if (pc.remoteDescription && pc.remoteDescription.type) {
+        await pc.addIceCandidate(data.candidate);
+      } else {
+        pendingSignals.push({ type, payloadJson });
+      }
     }
   } catch(e){}
 };
-window.toggleMute = () => { const t = localStream && localStream.getAudioTracks()[0]; if(t){ t.enabled=!t.enabled; return String(t.enabled);} return 'true'; };
-window.toggleCam = () => { const t = localStream && localStream.getVideoTracks()[0]; if(t){ t.enabled=!t.enabled; return String(t.enabled);} return 'true'; };
-window.hangup = () => { cleanup(); if(window.AndroidBridge) AndroidBridge.callEnded(); };
+
+window.toggleMute = () => {
+  const t = localStream && localStream.getAudioTracks()[0];
+  if (t) { t.enabled = !t.enabled; return String(t.enabled); }
+  return 'true';
+};
+window.toggleCam = () => {
+  const t = localStream && localStream.getVideoTracks()[0];
+  if (t) { t.enabled = !t.enabled; return String(t.enabled); }
+  return 'true';
+};
+window.hangup = () => {
+  cleanup();
+  notify('callEnded');
+};
 </script>
 </body>
 </html>

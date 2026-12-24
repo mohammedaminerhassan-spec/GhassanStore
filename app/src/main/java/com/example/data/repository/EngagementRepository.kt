@@ -274,19 +274,6 @@ class EngagementRepository @Inject constructor(
             } catch (_: Exception) {}
         }
     }
-    fun refresh() {
-        scope.launch {
-            ensureLoaded()
-            mutex.withLock {
-                _favoriteProductIds.value = loadFavorites()
-                _likedReelIds.value = loadLikedReels()
-                _savedReelIds.value = loadSavedReels()
-                _searchHistory.value = loadSearchHistory()
-                _reelReactions.value = loadReactions()
-                _likedCategories.value = loadLikedCategories()
-            }
-        }
-    }
     suspend fun clearForLogout() {
         generation.incrementAndGet()
         loadJob.join()

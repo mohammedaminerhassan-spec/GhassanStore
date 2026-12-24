@@ -60,13 +60,23 @@ class AuthViewModel @Inject constructor(
     val sessionResolved = shopRepository.sessionResolved
     init {
         viewModelScope.launch {
+            var lastPremiumCheckedId: String? = null
             shopRepository.currentUser.collect { user ->
-                _isPremium.value = if (user == null) false else try {
-                    shopRepository.checkPremiumStatus(user.id)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    false
+                if (user == null) {
+                    lastPremiumCheckedId = null
+                    _isPremium.value = false
+                } else if (user.id != lastPremiumCheckedId) {
+                    // Only re-check premium when the signed-in user actually
+                    // changes; profile updates re-emit currentUser with the
+                    // same id and would otherwise trigger a network call each time.
+                    lastPremiumCheckedId = user.id
+                    _isPremium.value = try {
+                        shopRepository.checkPremiumStatus(user.id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
             }
         }
@@ -89,6 +99,8 @@ class AuthViewModel @Inject constructor(
             try {
                 val active = shopRepository.checkPremiumStatus(userId)
                 _isPremium.value = active
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
@@ -276,6 +288,7 @@ class AuthViewModel @Inject constructor(
         _passwordResetVerified.value = null
         _passwordUpdateResult.value = null
         _isPremium.value = false
+        _accountDeleted.value = null
         shopRepository.logout()
     }
     private val _accountDeleted = MutableStateFlow<Boolean?>(null)
@@ -290,6 +303,12 @@ class AuthViewModel @Inject constructor(
                     _loginResult.value = null
                     _signupResult.value = null
                     _error.value = null
+                    _verificationCode = ""
+                    _otpSent.value = null
+                    _passwordResetResult.value = null
+                    _passwordResetVerified.value = null
+                    _passwordUpdateResult.value = null
+                    _isPremium.value = false
                 }
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 _error.value = userErrorString(e)
@@ -322,5 +341,17 @@ class AuthViewModel @Inject constructor(
             avatarUri = avatarUri,
             coverUri = coverUri
         )
+    }
+    fun deactivateProfessionalMode(onDone: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val ok = try {
+                shopRepository.deactivateProfessionalMode().isSuccess
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            onDone(ok)
+        }
     }
 }

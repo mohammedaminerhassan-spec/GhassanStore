@@ -35,6 +35,17 @@ object CallSession {
     private val _signals = MutableSharedFlow<Signal>(extraBufferCapacity = 64)
     val signals: SharedFlow<Signal> = _signals.asSharedFlow()
 
+    // Buffer early signals (offer / ICE candidates) that arrive before CallScreen
+    // opens so accepted calls don't miss the peer's SDP offer.
+    private val pendingSignals = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<Signal>>()
+
+    fun drainPendingSignals(callId: String): List<Signal> {
+        val queue = pendingSignals.remove(callId) ?: return emptyList()
+        synchronized(queue) {
+            return queue.toList().also { queue.clear() }
+        }
+    }
+
     fun onSignalFrame(json: JSONObject) {
         val signalType = json.optString("signalType", "")
         val callId = json.optString("callId", "").ifBlank { json.optString("call_id", "") }
@@ -55,13 +66,26 @@ object CallSession {
                 )
             )
         } else if (signalType.isNotBlank()) {
-            _signals.tryEmit(
-                Signal(
-                    callId = callId,
-                    signalType = signalType,
-                    payload = json.optJSONObject("payload") ?: JSONObject()
-                )
+            val sig = Signal(
+                callId = callId,
+                signalType = signalType,
+                payload = json.optJSONObject("payload") ?: JSONObject()
             )
+            if (callId.isNotBlank() && _signals.subscriptionCount.value == 0) {
+                val queue = pendingSignals.getOrPut(callId) { ArrayDeque() }
+                synchronized(queue) {
+                    if (queue.size >= 64) queue.removeFirst()
+                    queue.addLast(sig)
+                }
+                return
+            }
+            val emitted = _signals.tryEmit(sig)
+            if (!emitted) {
+                android.util.Log.w(
+                    "CallSession",
+                    "signal dropped (buffer full): type=$signalType callId=$callId"
+                )
+            }
         }
     }
 
@@ -74,6 +98,11 @@ object CallSession {
     fun clearIncoming(callId: String? = null) {
         if (callId == null || _incoming.value?.callId == callId) {
             _incoming.value = null
+        }
+        if (callId != null) {
+            pendingSignals.remove(callId)
+        } else {
+            pendingSignals.clear()
         }
     }
 }

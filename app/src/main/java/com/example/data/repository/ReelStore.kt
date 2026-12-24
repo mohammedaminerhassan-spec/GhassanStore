@@ -142,22 +142,34 @@ class ReelStore(
         SyncManager(context).enqueueReelUpload(reelId, replace = true)
     }
     suspend fun softDeleteReel(reelId: String): Boolean {
+        val merchantId = try { shopDao.getReelById(reelId)?.merchantId } catch (_: Exception) { null }
         val outbox = try { shopDao.getReelOutboxById(reelId) } catch (_: Exception) { null }
-        if (outbox != null) {
+        val deleted = if (outbox != null) {
             SyncManager(context).cancelReelUpload(reelId)
             shopDao.deleteReelCascade(reelId)
-            return true
+            true
+        } else {
+            val deleteResponse = try {
+                aiApiService.deleteReelOnServer(reelId)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) { null }
+            if (deleteResponse?.isSuccessful == true || deleteResponse?.code() == 404) {
+                SyncManager(context).cancelReelUpload(reelId)
+                shopDao.deleteReelCascade(reelId)
+                true
+            } else false
         }
-        val deleteResponse = try {
-            aiApiService.deleteReelOnServer(reelId)
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-          catch (_: Exception) { null }
-        if (deleteResponse?.isSuccessful == true || deleteResponse?.code() == 404) {
-            SyncManager(context).cancelReelUpload(reelId)
-            shopDao.deleteReelCascade(reelId)
-            return true
+        if (!deleted) return false
+        // Mirror the insert-side increment so the merchant's reel count
+        // doesn't drift upward forever as reels are deleted.
+        if (!merchantId.isNullOrBlank()) {
+            runCatching { shopDao.decrementMerchantReels(merchantId) }
+            val user = session.currentUserValue()
+            if (user != null && user.id == merchantId) {
+                session.setCurrentUser(user.copy(reelsCount = (user.reelsCount - 1).coerceAtLeast(0)))
+            }
         }
-        return false
+        return true
     }
     suspend fun updateReelDescription(reelId: String, newDescription: String): Boolean =
         withContext(Dispatchers.IO) {
@@ -230,6 +242,7 @@ class ReelStore(
                     if (!preserveExistingCursor) session.storeCursor("reels", null)
                     break
                 }
+                android.util.Log.i("ReelStore", "sync fetched=${serverReels.size} cursor=$cursor")
                 upsertReelPage(serverReels)
                 if (!preserveExistingCursor) {
                     fetchedIds.addAll(serverReels.mapNotNull { it.id.takeIf { id -> id.isNotBlank() } })
@@ -327,6 +340,7 @@ class ReelStore(
                         isVisible = dto.isVisible ?: ex.isVisible
                     ).resolved())
                 }
+                android.util.Log.i("ReelStore", "upsertReelPage processed=${serverReels.size}")
             }
         }
     }

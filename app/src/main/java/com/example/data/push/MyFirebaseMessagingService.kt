@@ -165,7 +165,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
             else -> try {
                 !secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null).isNullOrBlank()
             } catch (_: Exception) {
-                pushType == "call_incoming"
+                false
             }
         }
         if (!gate) {
@@ -197,6 +197,49 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                 channel = data["channel"] ?: ""
             )
         )
+        // Post the actual call notification: without it, a backgrounded/killed app
+        // gives the user no heads-up, no ringtone and no way to answer.
+        // Tapping (or the full-screen intent) opens MainActivity, where
+        // IncomingCallOverlay reacts to CallSession.incoming set above.
+        try {
+            val isVideoCall = data["call_type"].equals("video", ignoreCase = true)
+            val callText = if (isVideoCall) "Incoming video call" else "Incoming voice call"
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (manager != null) {
+                val openIntent = Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra("notif_type", "call")
+                    putExtra(EXTRA_CALL_ID, callId)
+                    putExtra(EXTRA_CHANNEL, data["channel"] ?: "")
+                    putExtra(EXTRA_CALL_TYPE, data["call_type"] ?: "")
+                    putExtra(EXTRA_PEER_ID, data["actor_id"] ?: "")
+                    putExtra(EXTRA_PEER_NAME, peerName)
+                    action = "OPEN_CALL"
+                }
+                val requestCode = callId.hashCode() and 0x7FFFFFFF
+                val openPending = PendingIntent.getActivity(
+                    this, requestCode, openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val builder = NotificationCompat.Builder(this, CHANNEL_CALLS)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(peerName)
+                    .setContentText(callText)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(callText))
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setAutoCancel(true)
+                    .setContentIntent(openPending)
+                    .setFullScreenIntent(openPending, true)
+                builder.setLargeIcon(letterBitmap(peerName.firstOrNull()?.toString()?.uppercase() ?: "?"))
+                val callIdLong = callId.toLongOrNull()
+                if (callIdLong != null) {
+                    manager.notify(callTag(callIdLong), callIdLong.toInt(), builder.build())
+                } else {
+                    manager.notify(requestCode, builder.build())
+                }
+            }
+        } catch (_: Exception) {}
         try {
             persistPushNotification(
                 data,
@@ -426,24 +469,38 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
         }
         var conn: HttpURLConnection? = null
         try {
-            conn = URL(url).openConnection() as HttpURLConnection
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
-            conn.doInput = true
-            conn.instanceFollowRedirects = true
-            val len = conn.contentLength
-            if (len > 1_048_576) return@withContext null
-            if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
-            val finalUrl = conn.url
-            val finalScheme = finalUrl.protocol?.lowercase()
-            val finalHost = finalUrl.host?.lowercase()
-            if (finalScheme.isNullOrBlank() || finalHost.isNullOrBlank()) return@withContext null
-            if (BuildConfig.DEBUG) {
-                if (finalScheme != "https" && finalScheme != "http") return@withContext null
-                if (finalScheme == "http" && !isLocalDebugHttpHost(finalHost)) return@withContext null
-            } else {
-                if (finalScheme != "https" || !isAllowedReleaseAvatarHost(finalHost)) return@withContext null
+            var currentUrl = URL(url)
+            var hops = 0
+            while (true) {
+                val scheme = currentUrl.protocol?.lowercase()
+                val host = currentUrl.host?.lowercase()
+                if (scheme.isNullOrBlank() || host.isNullOrBlank()) return@withContext null
+                if (BuildConfig.DEBUG) {
+                    if (scheme != "https" && scheme != "http") return@withContext null
+                    if (scheme == "http" && !isLocalDebugHttpHost(host)) return@withContext null
+                } else {
+                    if (scheme != "https" || !isAllowedReleaseAvatarHost(host)) return@withContext null
+                }
+                conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    doInput = true
+                    instanceFollowRedirects = false
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    if (++hops > 3) return@withContext null
+                    val location = conn.getHeaderField("Location") ?: return@withContext null
+                    conn.disconnect()
+                    conn = null
+                    currentUrl = URL(currentUrl, location)
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK) return@withContext null
+                break
             }
+            val len = conn!!.contentLength
+            if (len > 1_048_576) return@withContext null
             val tmp = java.io.File.createTempFile("avatar_", ".img", cacheDir)
             try {
                 var total = 0L

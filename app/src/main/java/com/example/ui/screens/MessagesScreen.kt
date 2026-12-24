@@ -243,8 +243,6 @@ fun MessagesScreen(
                             ) { index, conv ->
                                 PremiumConversationItem(
                                     conversation = conv,
-                                    index = index,
-                                    animateIn = false,
                                     lang = lang,
                                     onClick = { onNavigateToChat(conv.id) }
                                 )
@@ -333,8 +331,6 @@ private fun MessagesEmptyState(hasSearchQuery: Boolean, lang: AppLanguage = AppL
 @Composable
 fun PremiumConversationItem(
     conversation: ConversationUiModel,
-    index: Int,
-    animateIn: Boolean = true,
     lang: AppLanguage = AppLanguage.ARABIC,
     onClick: () -> Unit
 ) {
@@ -351,16 +347,9 @@ fun PremiumConversationItem(
         palettes[Math.floorMod(avatarInitial.hashCode(), palettes.size)]
     }
     val hasUnread = conversation.unreadCount > 0
-    val enterAnim = remember { Animatable(if (animateIn) 0f else 1f) }
-    LaunchedEffect(animateIn) {
-        if (!animateIn) return@LaunchedEffect
-        kotlinx.coroutines.delay(index * 40L)
-        enterAnim.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = enterAnim.value }
             .semantics {
                 role = androidx.compose.ui.semantics.Role.Button
                 contentDescription = conversation.name

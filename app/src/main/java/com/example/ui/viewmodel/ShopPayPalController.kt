@@ -37,6 +37,8 @@ class ShopPayPalController(
             val result = payPalRepository.getPlans()
             if (result is Result.Success) {
                 _plans.value = result.data.plans
+            } else {
+                android.util.Log.w("PayPal", "failed to load plans: $result")
             }
         }
     }
@@ -69,6 +71,11 @@ class ShopPayPalController(
                     }
                     is Result.Error -> onError("تعذر إنشاء طلب PayPal")
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("PayPal", "createOrder failed", e)
+                onError("تعذر إنشاء طلب PayPal")
             } finally {
                 _isCreatingOrder.value = false
             }
@@ -83,37 +90,61 @@ class ShopPayPalController(
             try {
                 when (val result = payPalRepository.captureOrder(orderId)) {
                     is Result.Success -> {
-                        checkSubscriptionStatus(onSuccess, onError)
+                        // Refresh status inline so _isCapturingOrder (reset in finally)
+                        // covers the whole capture + status flow.
+                        val ok = try {
+                            refreshSubscriptionStatusInternal()
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            android.util.Log.w("PayPal", "subscription status refresh failed", e)
+                            false
+                        }
+                        if (ok) onSuccess() else onError("تعذر تأكيد حالة الاشتراك")
                     }
                     is Result.Error -> onError("تعذر تأكيد الدفع")
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("PayPal", "captureOrder failed", e)
+                onError("تعذر تأكيد الدفع")
             } finally {
                 _isCapturingOrder.value = false
             }
         }
     }
+    private suspend fun refreshSubscriptionStatusInternal(): Boolean {
+        return when (val result = payPalRepository.getSubscriptionStatus()) {
+            is Result.Success -> {
+                val sub = result.data
+                _isPremium.value = sub.active
+                _subscriptionPlan.value = sub.planId
+                secureStorage.putBoolean(StorageKeys.IS_PREMIUM, sub.active)
+                secureStorage.putString(StorageKeys.SUBSCRIPTION_PLAN, sub.planId)
+                if (sub.active) secureStorage.putLong(StorageKeys.PREMIUM_SINCE, System.currentTimeMillis())
+                if (sub.active) {
+                    pendingPayPalOrderId = ""
+                    pendingPlanId = ""
+                    secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "")
+                    secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "")
+                }
+                true
+            }
+            is Result.Error -> false
+        }
+    }
     fun checkSubscriptionStatus(onSuccess: (() -> Unit)? = null, onError: ((String) -> Unit)? = null) {
         scope.launch {
-            when (val result = payPalRepository.getSubscriptionStatus()) {
-                is Result.Success -> {
-                    val sub = result.data
-                    _isPremium.value = sub.active
-                    _subscriptionPlan.value = sub.planId
-                    secureStorage.putBoolean(StorageKeys.IS_PREMIUM, sub.active)
-                    secureStorage.putString(StorageKeys.SUBSCRIPTION_PLAN, sub.planId)
-                    if (sub.active) secureStorage.putLong(StorageKeys.PREMIUM_SINCE, System.currentTimeMillis())
-                    if (sub.active) {
-                        pendingPayPalOrderId = ""
-                        pendingPlanId = ""
-                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, "")
-                        secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, "")
-                    }
-                    onSuccess?.invoke()
-                }
-                is Result.Error -> {
-                    onError?.invoke("تعذر تأكيد حالة الاشتراك")
-                }
+            val ok = try {
+                refreshSubscriptionStatusInternal()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("PayPal", "checkSubscriptionStatus failed", e)
+                false
             }
+            if (ok) onSuccess?.invoke() else onError?.invoke("تعذر تأكيد حالة الاشتراك")
         }
     }
     fun deepLinkCapturePayPal(orderId: String) {
@@ -129,12 +160,27 @@ class ShopPayPalController(
     }
     fun cancelSubscription(onDone: ((Boolean) -> Unit)? = null) {
         scope.launch {
-            when (val result = payPalRepository.cancelSubscription()) {
-                is Result.Success -> {
-                    checkSubscriptionStatus()
-                    onDone?.invoke(true)
+            try {
+                when (val result = payPalRepository.cancelSubscription()) {
+                    is Result.Success -> {
+                        // Report success only after the refreshed state is applied.
+                        val ok = try {
+                            refreshSubscriptionStatusInternal()
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            android.util.Log.w("PayPal", "status refresh after cancel failed", e)
+                            false
+                        }
+                        onDone?.invoke(ok)
+                    }
+                    is Result.Error -> onDone?.invoke(false)
                 }
-                is Result.Error -> onDone?.invoke(false)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("PayPal", "cancelSubscription failed", e)
+                onDone?.invoke(false)
             }
         }
     }

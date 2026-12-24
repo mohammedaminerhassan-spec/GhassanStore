@@ -59,8 +59,6 @@ fun ProductDetailsScreen(
     productId: String,
     onBack: () -> Unit,
     onNavigateToProfile: ((String) -> Unit)? = null,
-    onOpenProduct: ((String) -> Unit)? = null,
-    onBarcodeClick: ((String) -> Unit)? = null,
     onNavigateToChat: ((String, String, String, String) -> Unit)? = null,
     onNavigateToOrders: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -77,6 +75,14 @@ fun ProductDetailsScreen(
     var retryTick by remember(productId) { mutableIntStateOf(0) }
     val product = remoteProduct ?: localProduct
     val shopRepo = shopViewModel.repository
+    // Seller avatar comes from the merchant profile, NOT the product logo.
+    var sellerAvatarRaw by remember(productId) { mutableStateOf("") }
+    LaunchedEffect(product?.merchantId) {
+        val merchantId = product?.merchantId ?: return@LaunchedEffect
+        if (merchantId.isBlank()) return@LaunchedEffect
+        val merchant = try { shopRepo.getMerchantProfile(merchantId) } catch (_: Exception) { null }
+        sellerAvatarRaw = merchant?.avatarUri.orEmpty()
+    }
     val currentUser by shopViewModel.currentUser.collectAsStateWithLifecycle()
     LaunchedEffect(productId, retryTick) {
         remoteLoading = true
@@ -241,7 +247,7 @@ fun ProductDetailsScreen(
                             AsyncImage(
                                 model = rememberThumbRequest(images.firstOrNull(), 160),
                                 contentDescription = null,
-                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)),
+                                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(AppRadius.sm)),
                                 contentScale = ContentScale.Crop
                             )
                             Column(modifier = Modifier.weight(1f)) {
@@ -319,17 +325,20 @@ fun ProductDetailsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(LocalAppColors.current.surfaceVariant)
+                    .background(LocalAppColors.current.surface)
                     .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
             ) {
+                HorizontalDivider(color = LocalAppColors.current.border, thickness = 1.dp)
                 val isOwnProductForBar = currentUser?.id == product.merchantId
                 if (isOwnProductForBar) {
                     Text(
                         text = "هذا منتجك — لا يمكنك طلبه أو مراسلة نفسك",
                         color = LocalAppColors.current.onSurfaceMuted,
-                        fontSize = 12.sp
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
                 if (!isOutOfStock) {
@@ -342,14 +351,14 @@ fun ProductDetailsScreen(
                             Text(
                                 text = "الكمية",
                                 color = LocalAppColors.current.onSurface,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(Modifier.width(AppSpacing.sm))
                             Text(
                                 text = "(متوفر: $maxOrderable)",
                                 color = LocalAppColors.current.onSurfaceMuted,
-                                fontSize = 12.sp
+                                style = MaterialTheme.typography.labelMedium
                             )
                             Spacer(Modifier.width(AppSpacing.sm))
                             Text(
@@ -357,7 +366,7 @@ fun ProductDetailsScreen(
                                     formatPrice(product.price * orderQuantity, product.currency)
                                 },
                                 color = MaterialTheme.colorScheme.primary,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -378,7 +387,7 @@ fun ProductDetailsScreen(
                                     Icons.Default.Remove,
                                     contentDescription = "إنقاص الكمية",
                                     tint = if (orderQuantity > 1) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                             Text(
@@ -398,7 +407,7 @@ fun ProductDetailsScreen(
                                     Icons.Default.Add,
                                     contentDescription = "زيادة الكمية",
                                     tint = if (orderQuantity < maxOrderable) MaterialTheme.colorScheme.primary else LocalAppColors.current.onSurfaceDim,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -407,7 +416,7 @@ fun ProductDetailsScreen(
                 val isOwnProduct = currentUser?.id == product.merchantId
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)
                 ) {
                 Button(
                     onClick = {
@@ -434,11 +443,12 @@ fun ProductDetailsScreen(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                    shape = RoundedCornerShape(AppRadius.md),
+                    modifier = Modifier.weight(1.3f).height(52.dp),
+                    shape = RoundedCornerShape(AppRadius.lg),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
-                        disabledContainerColor = LocalAppColors.current.surfaceHigh
+                        disabledContainerColor = LocalAppColors.current.surfaceHigh,
+                        disabledContentColor = LocalAppColors.current.onSurfaceMuted
                     ),
                     enabled = !isOrdering && !isOutOfStock && !isOwnProduct
                 ) {
@@ -451,10 +461,11 @@ fun ProductDetailsScreen(
                             text = when {
                                 isOwnProduct -> "منتجك"
                                 isOutOfStock -> "نفدت الكمية"
-                                else -> "طلب ${orderQuantity.toString()}"
+                                orderQuantity == 1 -> "طلب الآن"
+                                else -> "طلب $orderQuantity قطعة"
                             },
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -481,10 +492,13 @@ fun ProductDetailsScreen(
                                 }
                             }
                         },
-                        modifier = Modifier.weight(1f).height(48.dp),
-                        shape = RoundedCornerShape(AppRadius.md),
+                        modifier = Modifier.weight(1f).height(52.dp),
+                        shape = RoundedCornerShape(AppRadius.lg),
                         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.primary,
+                            disabledContentColor = LocalAppColors.current.onSurfaceMuted
+                        ),
                         enabled = !isChatting && !isOwnProduct
                     ) {
                         if (isChatting) {
@@ -492,7 +506,7 @@ fun ProductDetailsScreen(
                         } else {
                             Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (isOwnProduct) "منتجك" else "تواصل مع البائع", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                            Text(if (isOwnProduct) "منتجك" else "تواصل مع البائع", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
                 }
@@ -545,53 +559,25 @@ fun ProductDetailsScreen(
                 ) { page ->
                     AsyncImage(
                         model = rememberThumbRequest(images[page], 1080),
+                        placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                        error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         contentDescription = "صورة المنتج",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
                 if (images.size > 1) {
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                val prev = if (pagerState.currentPage > 0) pagerState.currentPage - 1 else images.size - 1
-                                pagerState.animateScrollToPage(prev)
-                            }
-                        },
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = 8.dp)
-                            .size(48.dp)
-                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "الصورة السابقة", tint = Color.White)
-                    }
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                val next = if (pagerState.currentPage < images.size - 1) pagerState.currentPage + 1 else 0
-                                pagerState.animateScrollToPage(next)
-                            }
-                        },
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 8.dp)
-                            .size(48.dp)
-                            .background(Color.Black.copy(alpha = 0.45f), CircleShape)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "الصورة التالية", tint = Color.White)
-                    }
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(12.dp),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(AppRadius.pill),
                         color = Color.Black.copy(alpha = 0.6f)
                     ) {
                         Text(
                             text = "${pagerState.currentPage + 1} / ${images.size}",
                             color = Color.White,
-                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -603,22 +589,22 @@ fun ProductDetailsScreen(
                 androidx.compose.foundation.lazy.LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = AppSpacing.screen, vertical = AppSpacing.sm),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(images.size) { index ->
+                    items(images.size, key = { index -> "${images[index]}#$index" }) { index ->
                         val selected = pagerState.currentPage == index
                         AsyncImage(
                             model = rememberThumbRequest(images[index], 160),
                             contentDescription = "صورة مصغرة ${index + 1}",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(58.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(AppRadius.sm))
                                 .border(
                                     width = if (selected) 2.dp else 1.dp,
                                     color = if (selected) MaterialTheme.colorScheme.primary else LocalAppColors.current.border,
-                                    shape = RoundedCornerShape(10.dp)
+                                    shape = RoundedCornerShape(AppRadius.sm)
                                 )
                                 .clickable {
                                     scope.launch { pagerState.animateScrollToPage(index) }
@@ -627,39 +613,36 @@ fun ProductDetailsScreen(
                     }
                 }
             }
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = product.title,
-                        color = LocalAppColors.current.onBackground,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = remember(product.price, product.currency) {
-                            formatPrice(product.price, product.currency)
-                        },
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
+            Column(modifier = Modifier.padding(AppSpacing.screen)) {
+                Text(
+                    text = product.title,
+                    color = LocalAppColors.current.onBackground,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(AppSpacing.xs))
+                Text(
+                    text = remember(product.price, product.currency) {
+                        formatPrice(product.price, product.currency)
+                    },
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(modifier = Modifier.height(AppSpacing.sm))
                 Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(AppRadius.sm))
+                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(AppRadius.pill))
                             .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs)
                     ) {
                         Text(
                             text = product.category,
                             color = MaterialTheme.colorScheme.primary,
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -769,7 +752,7 @@ fun ProductDetailsScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(56.dp)
-                                        .background(Color.White, RoundedCornerShape(10.dp))
+                                        .background(Color.White, RoundedCornerShape(AppRadius.sm))
                                         .padding(4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -799,7 +782,7 @@ fun ProductDetailsScreen(
                 }
                 if (product.barcodeImageUri.isNotBlank()) {
                     DetailSectionTitle("باركود المنتج")
-                    Text("QR مربع أو باركود مخطط — اضغط على الصورة لعرضها بحجم كبير", color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
+                    Text("QR مربع أو باركود مخطط", color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
                     Spacer(modifier = Modifier.height(10.dp))
                     Box(
                         modifier = Modifier
@@ -807,7 +790,6 @@ fun ProductDetailsScreen(
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color.White)
                             .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
-                            .clickable { onBarcodeClick?.invoke(product.id) }
                             .padding(16.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -927,15 +909,14 @@ fun ProductDetailsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(AppRadius.md))
                         .background(LocalAppColors.current.surface)
+                        .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
                         .clickable { onNavigateToProfile?.invoke(product.merchantId) }
-                        .padding(16.dp)
+                        .padding(AppSpacing.lg)
                 ) {
-                    val sellerAvatarUrl = remember(product.logoUri) {
-                        com.example.core.util.MediaUtils.resolveMediaUrl(
-                            product.logoUri.takeIf { it.isNotBlank() && it != "default_logo" && it != "default" }.orEmpty()
-                        )
+                    val sellerAvatarUrl = remember(sellerAvatarRaw) {
+                        com.example.core.util.MediaUtils.resolveMediaUrl(sellerAvatarRaw)
                     }
                     if (sellerAvatarUrl.isNotBlank()) {
                         AsyncImage(
@@ -963,21 +944,29 @@ fun ProductDetailsScreen(
                             )
                         }
                     }
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(
                             text = product.merchantName,
                             color = LocalAppColors.current.onBackground,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                         Text(
                             text = "بائع على Ghassanstore",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 12.sp
+                            color = LocalAppColors.current.onSurfaceMuted,
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
+                    Icon(
+                        Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = null,
+                        tint = LocalAppColors.current.onSurfaceDim,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
-                Spacer(modifier = Modifier.height(60.dp))
+                Spacer(modifier = Modifier.height(AppSpacing.xl))
             }
         }
     }
@@ -1022,11 +1011,11 @@ private fun ContactChip(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(AppRadius.md))
             .background(LocalAppColors.current.surface)
-            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
             .clickable { onClick() }
-            .padding(vertical = 14.dp),
+            .padding(vertical = AppSpacing.md),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -1039,8 +1028,8 @@ private fun ContactChip(
         ) {
             Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
         }
-        Text(label, color = LocalAppColors.current.onBackground, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-        Text(sub, color = LocalAppColors.current.onSurfaceMuted, fontSize = 10.sp, maxLines = 1)
+        Text(label, color = LocalAppColors.current.onBackground, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        Text(sub, color = LocalAppColors.current.onSurfaceMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 @Composable
@@ -1096,7 +1085,7 @@ private fun ProductLocationDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(560.dp)
+                    .fillMaxHeight(0.85f)
                     .padding(16.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

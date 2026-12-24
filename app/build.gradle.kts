@@ -99,7 +99,7 @@ android {
         debug {
             val debugUrl = System.getenv("DEBUG_BASE_URL")
                 ?: project.findProperty("DEBUG_BASE_URL")?.toString()
-                ?: "http://10.0.2.2:8088/"
+                ?: "http://10.0.2.2:8080/"
             buildConfigField("String", "BASE_URL", "\"$debugUrl\"")
         }
     }
@@ -172,6 +172,8 @@ secrets {
   ignoreList.add("GROQ_API_KEY")
   ignoreList.add("FCM_PROJECT_ID")
   ignoreList.add("FCM_SERVICE_ACCOUNT_JSON")
+  ignoreList.add("AGORA_APP_ID")
+  ignoreList.add("AGORA_APP_CERTIFICATE")
   ignoreList.add("PAYPAL_CLIENT_ID")
   ignoreList.add("PAYPAL_SECRET")
   ignoreList.add("PAYPAL_WEBHOOK_ID")
@@ -326,6 +328,10 @@ dependencies {
   implementation(libs.androidx.hilt.work)
   "ksp"(libs.androidx.hilt.compiler)
   implementation(libs.androidx.security.crypto)
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.ui)
+  implementation(libs.androidx.media3.datasource.okhttp)
+  implementation(libs.androidx.media3.common)
   debugImplementation(libs.leakcanary)
 }
 configurations.configureEach {

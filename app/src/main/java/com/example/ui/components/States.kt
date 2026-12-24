@@ -59,29 +59,6 @@ fun Modifier.shimmerEffect(): Modifier = composed {
     }
 }
 @Composable
-fun LoadingState(
-    modifier: Modifier = Modifier,
-    message: String = "جاري التحميل..."
-) {
-    Column(
-        modifier = modifier.fillMaxWidth().padding(AppSpacing.xxl),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
-    ) {
-        CircularProgressIndicator(
-            color = BrandLight,
-            modifier = Modifier.size(48.dp),
-            strokeWidth = 3.dp
-        )
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = LocalAppColors.current.onSurfaceMuted,
-            fontWeight = FontWeight.Medium
-        )
-    }
-}
-@Composable
 fun EmptyState(
     icon: ImageVector,
     title: String,

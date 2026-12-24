@@ -65,7 +65,7 @@ fun OrdersScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(5) {
+                        items(5, key = { "order_shimmer_$it" }) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -175,15 +175,13 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
                 modifier = Modifier
                     .size(60.dp)
                     .clip(RoundedCornerShape(AppRadius.sm))
-                    .background(Color.White)
-                    .clickable { onProductClick(order.product.id) },
+                    .background(Color.White),
                 contentScale = ContentScale.Crop
             )
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(AppRadius.sm))
-                    .clickable { onProductClick(order.product.id) }
                     .padding(vertical = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {

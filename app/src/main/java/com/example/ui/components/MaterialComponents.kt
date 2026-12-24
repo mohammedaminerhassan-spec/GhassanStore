@@ -34,8 +34,18 @@ fun GsCard(
     containerColor: Color = LocalAppColors.current.surface,
     contentColor: Color = LocalAppColors.current.onSurface,
     shape: Shape = RoundedCornerShape(AppRadius.lg),
+    glass: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (glass) {
+        GlassCard(
+            modifier = modifier,
+            shape = shape,
+            fill = LocalAppColors.current.glassFillStrong,
+            content = content
+        )
+        return
+    }
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(containerColor = containerColor, contentColor = contentColor),
@@ -133,6 +143,7 @@ fun GsIconButton(
     contentDescription: String? = null,
     tint: Color = LocalAppColors.current.onSurface,
     containerColor: Color = LocalAppColors.current.surfaceVariant,
+    glass: Boolean = false,
     shape: Shape = CircleShape,
     size: Dp = 48.dp,
     badge: Int? = null
@@ -140,7 +151,10 @@ fun GsIconButton(
     Box(modifier = modifier) {
         IconButton(
             onClick = onClick,
-            modifier = Modifier.size(size).background(containerColor, shape)
+            modifier = Modifier.size(size).then(
+                if (glass) Modifier.liquidGlass(shape, LocalAppColors.current.glassFillStrong)
+                else Modifier.background(containerColor, shape)
+            )
         ) {
             Icon(imageVector = icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(size * 0.5f))
         }

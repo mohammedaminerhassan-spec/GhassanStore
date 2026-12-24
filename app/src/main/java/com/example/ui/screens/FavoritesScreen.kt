@@ -138,7 +138,7 @@ fun FavoritesScreen(
                             contentPadding = PaddingValues(AppSpacing.md),
                             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
                         ) {
-                            items(4) {
+                            items(4, key = { "fav_shimmer_$it" }) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -180,7 +180,7 @@ fun FavoritesScreen(
                             contentPadding = PaddingValues(AppSpacing.md),
                             verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
                         ) {
-                            items(4) {
+                            items(4, key = { "fav_shimmer_$it" }) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()

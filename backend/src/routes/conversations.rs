@@ -83,6 +83,17 @@ pub fn message_json(row: &Value) -> Value {
         dup(obj, "mime_type", "mimeType");
         dup(obj, "thumbnail_url", "thumbnailUrl");
         dup(obj, "created_at", "createdAt");
+        // Location-only messages store their payload as JSON in message_text.
+        if obj.get("message_type").and_then(Value::as_str) == Some("location") {
+            if let Some(text) = obj.get("text").and_then(Value::as_str).map(str::to_string) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                    if parsed.is_object() {
+                        obj.insert("text".to_string(), Value::String(String::new()));
+                        obj.insert("location".to_string(), parsed);
+                    }
+                }
+            }
+        }
         if let Some(product) = obj.get("product_json").cloned() {
             if let Some(text) = product.as_str() {
                 if !text.is_empty() {
@@ -199,7 +210,7 @@ pub async fn persist_message(
     tx.commit().await?;
 
     // Push to the other party (best effort, never fails the send).
-    let recipient = if sender_id == user1 { &user2 } else { &user1 };
+    let recipient = if sender_id == user1 { user2.clone() } else { user1.clone() };
     let sender_name: String = sqlx::query_scalar("SELECT name FROM merchants WHERE id = $1")
         .bind(sender_id)
         .fetch_optional(&state.db)
@@ -216,22 +227,24 @@ pub async fn persist_message(
     } else {
         "📎 Media".to_string()
     };
-    crate::push::send_to_user(
-        state,
-        recipient,
-        if sender_name.is_empty() {
-            "New message"
-        } else {
-            &sender_name
-        },
-        &preview,
-        json!({
-            "type": "chat",
-            "conversation_id": conversation_id,
-            "sender_id": sender_id,
-        }),
-    )
-    .await;
+    let push_title = if sender_name.is_empty() {
+        "New message".to_string()
+    } else {
+        sender_name.clone()
+    };
+    let push_data = json!({
+        "type": "chat",
+        "title": push_title,
+        "body": preview,
+        "actor_name": push_title,
+        "actor_id": sender_id,
+        "conversation_id": conversation_id,
+        "sender_id": sender_id,
+    });
+    let push_state = state.clone();
+    tokio::spawn(async move {
+        crate::push::send_to_user(&push_state, &recipient, &push_title, &preview, push_data).await;
+    });
 
     Ok((message_json(&row), seq, false))
 }
@@ -271,6 +284,8 @@ pub async fn list(
         "SELECT row_to_json(c) FROM (\
          SELECT c.id, c.user1_id, c.user2_id, c.last_message, c.last_message_at, \
                 c.last_seq, c.created_at, c.updated_at, \
+                (c.last_seq - COALESCE((SELECT r.last_read_seq FROM conversation_reads r \
+                 WHERE r.conversation_id = c.id AND r.user_id = $1), 0)) AS unread_count, \
                 CASE WHEN c.user1_id = $1 THEN c.user2_id ELSE c.user1_id END AS other_user_id, \
                 o.name AS other_user_name, o.avatar_uri AS other_user_avatar \
          FROM conversations c JOIN merchants o \
@@ -291,17 +306,38 @@ pub async fn list(
     if has_more {
         items.truncate(limit as usize);
     }
+    let next_cursor_header: Option<String> = if has_more {
+        items.last().and_then(|item| {
+            let ms = item.get("last_message_at").and_then(Value::as_i64)?;
+            let id = item.get("id").and_then(Value::as_str)?;
+            Some(encode_cursor_ms_id(ms, id))
+        })
+    } else {
+        None
+    };
+    // Shape rows for the mobile client (camelCase DTO + computed unread count).
+    let items: Vec<Value> = items
+        .into_iter()
+        .map(|row| {
+            let get_str = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+            let last_ms = row.get("last_message_at").and_then(Value::as_i64).unwrap_or(0);
+            json!({
+                "id": get_str("id"),
+                "name": get_str("other_user_name"),
+                "otherUserId": get_str("other_user_id"),
+                "otherUserAvatar": get_str("other_user_avatar"),
+                "otherUserOnline": false,
+                "lastMessage": get_str("last_message"),
+                "time": last_ms.to_string(),
+                "unreadCount": row.get("unread_count").and_then(Value::as_i64).unwrap_or(0),
+                "lastSeq": row.get("last_seq").and_then(Value::as_i64).unwrap_or(0),
+            })
+        })
+        .collect();
     let mut response = HttpResponse::Ok();
     response.insert_header(("X-Has-More", if has_more { "1" } else { "0" }.to_string()));
-    if has_more {
-        if let Some(last) = items.last() {
-            if let (Some(ms), Some(id)) = (
-                last.get("last_message_at").and_then(Value::as_i64),
-                last.get("id").and_then(Value::as_str),
-            ) {
-                response.insert_header(("X-Next-Cursor", encode_cursor_ms_id(ms, id)));
-            }
-        }
+    if let Some(cursor) = next_cursor_header {
+        response.insert_header(("X-Next-Cursor", cursor));
     }
     Ok(response.json(items))
 }
@@ -468,6 +504,8 @@ pub async fn send_rest(
         persist_message(&state, &path, &auth.id, &body.to_outgoing()).await?;
     Ok(HttpResponse::Ok().json(json!({
         "message": message,
+        "id": message.get("id").cloned().unwrap_or(Value::Null),
+        "createdAt": message.get("createdAt").cloned().unwrap_or(Value::Null),
         "conversation_seq": seq,
         "duplicate": duplicate,
     })))
@@ -539,15 +577,25 @@ pub async fn get_or_create(
     .bind(&user2)
     .execute(&state.db)
     .await?;
-    let conversation: Value = sqlx::query_scalar(
-        "SELECT row_to_json(c) FROM (SELECT * FROM conversations \
-         WHERE user1_id = $1 AND user2_id = $2) c",
+    let (conversation_id, other_name, other_avatar): (String, String, String) = sqlx::query_as(
+        "SELECT c.id, o.name, COALESCE(o.avatar_uri, '') \
+         FROM conversations c JOIN merchants o ON o.id = $3 \
+         WHERE c.user1_id = $1 AND c.user2_id = $2",
     )
     .bind(&user1)
     .bind(&user2)
+    .bind(&other_id)
     .fetch_one(&state.db)
     .await?;
-    Ok(HttpResponse::Ok().json(conversation))
+    Ok(HttpResponse::Ok().json(json!({
+        "conversationId": conversation_id,
+        "id": conversation_id,
+        "otherUserId": other_id,
+        "otherUserName": other_name,
+        "name": other_name,
+        "otherUserAvatar": other_avatar,
+        "otherUserOnline": false,
+    })))
 }
 
 pub fn router(cfg: &mut web::ServiceConfig) {

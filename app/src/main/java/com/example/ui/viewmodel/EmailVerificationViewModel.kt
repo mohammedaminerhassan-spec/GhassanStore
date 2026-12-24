@@ -17,7 +17,9 @@ class EmailVerificationViewModel @Inject constructor(
     }
     suspend fun resendCode(email: String): Boolean {
         return try {
-            val resp = aiApiService.verifyEmail(VerifyEmailRequestDto(email, ""))
+            val resp = aiApiService.requestEmailVerification(
+                com.example.data.ai.dto.RequestEmailVerificationRequestDto(email)
+            )
             resp.isSuccessful
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { false }

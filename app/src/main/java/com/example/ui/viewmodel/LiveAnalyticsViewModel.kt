@@ -21,21 +21,35 @@ class LiveAnalyticsViewModel @Inject constructor(
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
     init {
         viewModelScope.launch {
-            chatWsClient.liveEvents.collect { event ->
-                when (event.eventType.lowercase()) {
-                    "view", "click", "search", "purchase" -> _liveViews.update { it + event.count }
-                    "favorite", "like" -> _liveLikes.update { it + event.count }
-                    else -> Unit
+            try {
+                chatWsClient.liveEvents.collect { event ->
+                    when (event.eventType.lowercase()) {
+                        "view", "click", "search", "purchase" -> _liveViews.update { it + event.count }
+                        "favorite", "like" -> _liveLikes.update { it + event.count }
+                        else -> Unit
+                    }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("LiveAnalytics", "liveEvents collection failed", e)
+                _isConnected.value = false
             }
         }
         viewModelScope.launch {
-            chatWsClient.connectionState.collect { connected ->
-                if (!connected) {
-                    _liveViews.value = 0
-                    _liveLikes.value = 0
+            try {
+                chatWsClient.connectionState.collect { connected ->
+                    if (!connected) {
+                        _liveViews.value = 0
+                        _liveLikes.value = 0
+                    }
+                    _isConnected.value = connected
                 }
-                _isConnected.value = connected
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("LiveAnalytics", "connectionState collection failed", e)
+                _isConnected.value = false
             }
         }
     }

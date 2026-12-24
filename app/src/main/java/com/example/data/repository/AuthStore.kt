@@ -78,6 +78,9 @@ class AuthStore(
         if (!isValidEmail(cleanEmail)) {
             return@withContext SignupResult.INVALID_GMAIL
         }
+        if (password.length < 8) {
+            return@withContext SignupResult.WEAK_PASSWORD
+        }
         try {
             val response = authApiService.register(
                 RegisterRequestDto(name, cleanEmail, phone.trim(), password)
@@ -96,8 +99,8 @@ class AuthStore(
                 return@withContext when {
                     code == 409 -> SignupResult.ALREADY_EXISTS
                     code == 400 && serverCode == "email_already_exists" -> SignupResult.ALREADY_EXISTS
-                    code == 400 && serverCode == "Password too short" -> SignupResult.WEAK_PASSWORD
-                    code == 400 && serverCode == "Invalid email" -> SignupResult.INVALID_GMAIL
+                    code == 400 && serverCode == "password_too_short" -> SignupResult.WEAK_PASSWORD
+                    code == 400 && serverCode == "invalid_email" -> SignupResult.INVALID_GMAIL
                     code == 422 -> SignupResult.INVALID_GMAIL
                     else -> SignupResult.NETWORK_ERROR
                 }
@@ -262,7 +265,9 @@ class AuthStore(
 
     suspend fun fetchMe(): UserDto? = withContext(Dispatchers.IO) {
         return@withContext try {
-            val token = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN) ?: return@withContext null
+            val token = com.example.core.security.TokenStore.getToken()
+                ?: secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
+                ?: return@withContext null
             val response = authApiService.getMe("Bearer $token")
             if (response.isSuccessful) response.body()?.user else {
                 android.util.Log.w("AuthStore", "fetchMe HTTP ${response.code()}")
@@ -276,8 +281,14 @@ class AuthStore(
     }
     suspend fun deleteAccount(password: String? = null): Boolean = withContext(Dispatchers.IO) {
         return@withContext try {
+            val cleanPassword = password?.takeIf { it.isNotBlank() }
+            // Social-only accounts have no password: authorize with the refresh
+            // token instead (backend supports both).
+            val refreshFallback = if (cleanPassword == null) {
+                secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
+            } else null
             val response = authApiService.deleteAccount(
-                com.example.data.ai.remote.DeleteAccountRequestDto(password?.takeIf { it.isNotBlank() })
+                com.example.data.ai.remote.DeleteAccountRequestDto(cleanPassword, refreshFallback)
             )
             if (response.isSuccessful) {
                 session.wipeLocalData()
@@ -313,7 +324,9 @@ class AuthStore(
                     )
                 } catch (_: Exception) {}
             }
-            try { secureStorage.remove(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN) } catch (_: Exception) {}
+            if (capturedOwner.isNullOrBlank() || session.currentUserValue()?.id == null) {
+                try { secureStorage.remove(com.example.core.security.StorageKeys.ACTIVE_FCM_TOKEN) } catch (_: Exception) {}
+            }
         }
         session.clearSessionLocal(capturedOwner)
     }
@@ -369,9 +382,11 @@ class AuthStore(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            shopDao.insertMerchant(current)
-            persistUserSession(current)
-            session.setCurrentUser(current)
+            if (session.currentUserValue()?.id == current.id) {
+                shopDao.insertMerchant(current)
+                persistUserSession(current)
+                session.setCurrentUser(current)
+            }
             throw e
         }
         Unit
@@ -408,13 +423,38 @@ class AuthStore(
     }
     suspend fun verifyPasswordResetCode(email: String, code: String): Boolean {
         return try {
-            authApiService
+            val resp = authApiService
                 .verifyResetCode(com.example.data.ai.remote.VerifyResetCodeRequestDto(email, code))
-                .isSuccessful
+            resp.isSuccessful && resp.body()?.valid == true
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
             false
+        }
+    }
+    suspend fun deactivateProfessionalMode(): Result<MerchantEntity> = withContext(Dispatchers.IO) {
+        return@withContext try {
+            val response = authApiService.deactivateProfessionalMode()
+            if (!response.isSuccessful) {
+                return@withContext Result.failure(Exception("HTTP ${response.code()}"))
+            }
+            val dto = response.body()?.user
+            val current = session.currentUserValue()
+                ?: return@withContext Result.failure(Exception("No active session"))
+            val updated = current.copy(
+                name = dto?.name?.takeIf { it.isNotBlank() } ?: current.name,
+                avatarUri = dto?.resolvedAvatar?.takeIf { it.isNotBlank() } ?: current.avatarUri,
+                coverUri = dto?.coverUri?.takeIf { it.isNotBlank() } ?: current.coverUri,
+                accountType = dto?.accountType?.takeIf { it.isNotBlank() } ?: "personal"
+            ).resolved()
+            shopDao.insertMerchant(updated)
+            persistUserSession(updated)
+            session.setCurrentUser(updated)
+            Result.success(updated)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
     suspend fun activateProfessionalMode(

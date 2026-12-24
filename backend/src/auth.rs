@@ -31,6 +31,18 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
     })
 }
 
+pub async fn hash_password_async(password: String) -> ApiResult<String> {
+    tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|err| ApiError::Internal(err.into()))?
+}
+
+pub async fn verify_password_async(password: String, hash: String) -> bool {
+    tokio::task::spawn_blocking(move || verify_password(&password, &hash))
+        .await
+        .unwrap_or(false)
+}
+
 pub fn sha256_hex(input: &str) -> String {
     let digest = Sha256::digest(input.as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
@@ -67,7 +79,6 @@ pub struct RefreshClaims {
 pub struct TokenPair {
     pub access_token: String,
     pub refresh_token: String,
-    pub refresh_jti: String,
 }
 
 fn now_secs() -> i64 {
@@ -207,7 +218,6 @@ pub async fn issue_token_pair(
     Ok(TokenPair {
         access_token,
         refresh_token,
-        refresh_jti: jti,
     })
 }
 

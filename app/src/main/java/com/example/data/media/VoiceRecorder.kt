@@ -71,7 +71,7 @@ class VoiceRecorder(
             MediaRecorder()
         }
     }
-    fun startRecording(): File? {
+    @Synchronized fun startRecording(): File? {
         if (_isRecording.value) {
             try { stopRecording()?.delete() } catch (_: Exception) {}
         }
@@ -117,11 +117,13 @@ class VoiceRecorder(
                 try { recorder?.reset() } catch (_: Exception) {}
                 try { recorder?.release() } catch (_: Exception) {}
                 recorder = null
+                try { outputFile?.delete() } catch (_: Exception) {}
+                outputFile = null
                 null
             }
         }
     }
-    fun stopRecording(): File? {
+    @Synchronized fun stopRecording(): File? {
         stopTicker()
         val rec = recorder
         recorder = null
@@ -142,7 +144,7 @@ class VoiceRecorder(
             null
         }
     }
-    fun startPlaying(filePath: String, onComplete: () -> Unit = {}) {
+    @Synchronized fun startPlaying(filePath: String, onComplete: () -> Unit = {}) {
         stopPlaying()
         var created: MediaPlayer? = null
         try {
@@ -174,7 +176,7 @@ class VoiceRecorder(
             Log.e("VoiceRecorder", "Play failed: ${e.message}")
         }
     }
-    fun startPlayingUri(uri: Uri, onComplete: () -> Unit = {}) {
+    @Synchronized fun startPlayingUri(uri: Uri, onComplete: () -> Unit = {}) {
         stopPlaying()
         var created: MediaPlayer? = null
         try {
@@ -206,7 +208,7 @@ class VoiceRecorder(
             Log.e("VoiceRecorder", "Play URI failed: ${e.message}")
         }
     }
-    fun stopPlaying() {
+    @Synchronized fun stopPlaying() {
         val p = player
         player = null
         if (p != null) {
@@ -215,7 +217,7 @@ class VoiceRecorder(
         }
         _isPlaying.value = false
     }
-    fun release() {
+    @Synchronized fun release() {
         try { stopRecording()?.delete() } catch (_: Exception) {}
         stopPlaying()
         stopTicker()

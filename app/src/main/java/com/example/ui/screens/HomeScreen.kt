@@ -85,6 +85,9 @@ fun HomeScreen(
             .collect { productViewModel.setSearchQuery(it) }
     }
     var activeCategory by rememberSaveable { mutableStateOf("الكل") }
+    LaunchedEffect(activeCategory) {
+        productViewModel.setActiveCategory(if (activeCategory == "الكل") "" else activeCategory)
+    }
     val localProductsFlow = remember(activeCategory, searchQuery) {
         productViewModel.pagedLocalProducts(
             if (activeCategory == "الكل") "" else activeCategory,
@@ -738,8 +741,7 @@ fun HomeAppBar(
                 onClick = onOpenDrawer,
                 modifier = Modifier
                     .size(48.dp)
-                    .background(LocalAppColors.current.surfaceVariant.copy(alpha = 0.9f), CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.06f), CircleShape)
+                    .liquidGlass(CircleShape, LocalAppColors.current.glassFillStrong)
             ) {
                 Icon(Icons.Default.Menu, contentDescription = "القائمة", tint = LocalAppColors.current.onBackground, modifier = Modifier.size(22.dp))
             }

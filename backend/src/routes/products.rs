@@ -64,19 +64,6 @@ pub async fn list(
         "(p.is_visible AND p.moderation_status = 'approved')"
     };
 
-    let total: i64 = sqlx::query_scalar(&format!(
-        "SELECT COUNT(*) FROM products p WHERE NOT p.is_deleted AND {visibility} \
-         AND ($1::text IS NULL OR p.merchant_id = $1) \
-         AND ($2::text IS NULL OR p.category = $2) \
-         AND ($3::text IS NULL OR p.search_vector @@ plainto_tsquery('simple', $3) \
-              OR p.title ILIKE '%' || $3 || '%')"
-    ))
-    .bind(&merchant_id)
-    .bind(&category)
-    .bind(&search)
-    .fetch_one(&state.db)
-    .await?;
-
     let rows: Vec<Value> = sqlx::query_scalar(&format!(
         "SELECT row_to_json(p) FROM (SELECT {PRODUCT_COLUMNS} FROM products p \
          WHERE NOT p.is_deleted AND {visibility} \
@@ -112,7 +99,11 @@ pub async fn list(
     };
 
     let mut response = HttpResponse::Ok();
-    response.insert_header(("X-Total-Count", total.to_string()));
+    if is_own_view {
+        response.insert_header(("Cache-Control", "private, no-store"));
+    } else {
+        response.insert_header(("Cache-Control", "public, max-age=15, stale-while-revalidate=60"));
+    }
     response.insert_header(("X-Has-More", has_more.to_string()));
     if let Some(cursor) = &next_cursor {
         response.insert_header(("X-Next-Cursor", cursor.clone()));
@@ -123,6 +114,7 @@ pub async fn list(
 
 #[derive(Deserialize)]
 pub struct ProductBody {
+    pub id: Option<String>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub category: Option<String>,
@@ -173,7 +165,7 @@ fn pick<'a>(a: Option<&'a String>, b: Option<&'a String>) -> Option<&'a String> 
 
 async fn load_product(state: &AppState, id: &str) -> ApiResult<Value> {
     sqlx::query_scalar::<_, Value>(&format!(
-        "SELECT row_to_json(p) FROM (SELECT {PRODUCT_COLUMNS} FROM products p WHERE p.id = $1) p"
+        "SELECT row_to_json(p) FROM (SELECT {PRODUCT_COLUMNS} FROM products p WHERE p.id = $1 AND NOT p.is_deleted) p"
     ))
     .bind(id)
     .fetch_optional(&state.db)
@@ -208,8 +200,13 @@ pub async fn create(
     let title = body.title.as_deref().unwrap_or_default().trim();
     let category = body.category.as_deref().unwrap_or_default().trim();
     let price = body.price.unwrap_or(0.0);
-    if title.is_empty() || category.is_empty() || price < 0.0 {
+    if title.is_empty() || category.is_empty() || !price.is_finite() || price < 0.0 {
         return Err(bad_request("invalid_product"));
+    }
+    if let Some(qty) = body.quantity {
+        if qty < 0 {
+            return Err(bad_request("invalid_quantity"));
+        }
     }
     let merchant_name: String =
         sqlx::query_scalar("SELECT name FROM merchants WHERE id = $1")
@@ -221,15 +218,44 @@ pub async fn create(
             .bind(&auth.id)
             .fetch_one(&state.db)
             .await?;
-    let id = Uuid::new_v4().to_string();
+    let id = match body.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(client_id) => {
+            if client_id.len() > 128
+                || !client_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err(bad_request("invalid_id"));
+            }
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM products WHERE id = $1)")
+                    .bind(client_id)
+                    .fetch_one(&state.db)
+                    .await?;
+            if exists {
+                return Err(ApiError::Conflict("product_id_conflict".to_string()));
+            }
+            client_id.to_string()
+        }
+        None => Uuid::new_v4().to_string(),
+    };
+    let images_uris = pick(body.images_uris.as_ref(), body.images_uris_camel.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    // Mobile clients send a single comma-separated images_uris string; derive
+    // the JSON array column from it when no explicit JSON payload was sent.
     let images_json = body
         .images_uris_json
         .clone()
         .or_else(|| body.images_uris_json_camel.clone())
-        .unwrap_or_else(|| json!([]));
-    let images_uris = pick(body.images_uris.as_ref(), body.images_uris_camel.as_ref())
-        .cloned()
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            let parts: Vec<&str> = images_uris
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            json!(parts)
+        });
     sqlx::query(
         "INSERT INTO products (id, title, description, category, quantity, price, currency, \
          logo_uri, images_uris, images_uris_json, reels_uri, merchant_id, merchant_name, \
@@ -309,12 +335,18 @@ pub async fn update(
     set_str!(builder, first, "barcode_image_uri", pick(body.barcode_image_uri.as_ref(), body.barcode_image_uri_camel.as_ref()));
     set_str!(builder, first, "barcode_type", pick(body.barcode_type.as_ref(), body.barcode_type_camel.as_ref()));
     if let Some(quantity) = body.quantity {
+        if quantity < 0 {
+            return Err(bad_request("invalid_quantity"));
+        }
         if !first { builder.push(", "); }
         first = false;
         builder.push("quantity = ");
         builder.push_bind(quantity);
     }
     if let Some(price) = body.price {
+        if !price.is_finite() || price < 0.0 {
+            return Err(bad_request("invalid_price"));
+        }
         if !first { builder.push(", "); }
         first = false;
         builder.push("price = ");
@@ -332,7 +364,14 @@ pub async fn update(
         builder.push("longitude = ");
         builder.push_bind(lng);
     }
-    if let Some(images) = body.images_uris_json.clone().or_else(|| body.images_uris_json_camel.clone()) {
+    let explicit_images = body.images_uris_json.clone().or_else(|| body.images_uris_json_camel.clone());
+    let derived_images = explicit_images.clone().or_else(|| {
+        pick(body.images_uris.as_ref(), body.images_uris_camel.as_ref()).map(|raw| {
+            let parts: Vec<&str> = raw.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+            json!(parts)
+        })
+    });
+    if let Some(images) = derived_images {
         if !first { builder.push(", "); }
         first = false;
         builder.push("images_uris_json = ");

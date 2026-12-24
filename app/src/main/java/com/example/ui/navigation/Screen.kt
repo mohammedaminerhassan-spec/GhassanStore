@@ -2,7 +2,6 @@ package com.example.ui.navigation
 
 import android.net.Uri
 sealed class Screen(val route: String) {
-    object Splash : Screen("splash")
     object Login : Screen("login")
     object ForgotPassword : Screen("forgot_password?email={email}") {
         fun createRoute(email: String = "") =
@@ -47,9 +46,6 @@ sealed class Screen(val route: String) {
     }
     object ContentManagement : Screen("content_management")
     object AddProduct : Screen("add_product")
-    object BarcodeDetail : Screen("barcode_detail/{productId}") {
-        fun createRoute(productId: String) = "barcode_detail/${Uri.encode(productId)}"
-    }
     object Orders : Screen("orders")
     object CategoriesBrowser : Screen("categories_browser")
     object ProfessionalMode : Screen("professional_mode")

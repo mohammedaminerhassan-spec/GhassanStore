@@ -32,6 +32,9 @@ import com.example.data.database.ReelEntity
 import com.example.ui.components.AppSpacing
 import com.example.ui.components.AppRadius
 import com.example.ui.components.GsBadge
+import com.example.ui.components.liquidGlass
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import com.example.ui.screens.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.AuthViewModel
@@ -241,6 +244,15 @@ LaunchedEffect(user, currentRoute) {
                 }
                 val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
                 val dir = if (isRtl) -1 else 1
+                // iPhone-like screen motion: critically-damped springs (no overshoot).
+                val screenSpring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy
+                )
+                val fadeSpring = androidx.compose.animation.core.spring<Float>(
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy
+                )
                 NavHost(
                         navController = navController,
                         startDestination = startDestination,
@@ -251,20 +263,20 @@ LaunchedEffect(user, currentRoute) {
                                 bottom = if (showBar) innerPadding.calculateBottomPadding() else 0.dp
                             ),
                         enterTransition = {
-                            slideInHorizontally(initialOffsetX = { dir * (it / 5) }, animationSpec = tween(180)) +
-                            fadeIn(animationSpec = tween(150))
+                            slideInHorizontally(initialOffsetX = { dir * (it / 5) }, animationSpec = screenSpring) +
+                            fadeIn(animationSpec = fadeSpring)
                         },
                         exitTransition = {
-                            slideOutHorizontally(targetOffsetX = { -dir * (it / 5) }, animationSpec = tween(150)) +
-                            fadeOut(animationSpec = tween(120))
+                            slideOutHorizontally(targetOffsetX = { -dir * (it / 5) }, animationSpec = screenSpring) +
+                            fadeOut(animationSpec = fadeSpring)
                         },
                         popEnterTransition = {
-                            slideInHorizontally(initialOffsetX = { -dir * (it / 5) }, animationSpec = tween(180)) +
-                            fadeIn(animationSpec = tween(150))
+                            slideInHorizontally(initialOffsetX = { -dir * (it / 5) }, animationSpec = screenSpring) +
+                            fadeIn(animationSpec = fadeSpring)
                         },
                         popExitTransition = {
-                            slideOutHorizontally(targetOffsetX = { dir * (it / 5) }, animationSpec = tween(150)) +
-                            fadeOut(animationSpec = tween(120))
+                            slideOutHorizontally(targetOffsetX = { dir * (it / 5) }, animationSpec = screenSpring) +
+                            fadeOut(animationSpec = fadeSpring)
                         }
                     ) {
                     composable(Screen.Home.route) {
@@ -343,7 +355,6 @@ LaunchedEffect(user, currentRoute) {
                         DashboardScreen(
                             authViewModel = authViewModel,
                             onNavigateToContentManagement = { navController.navigate(Screen.ContentManagement.route) },
-                            onNavigateToSubscription = { navController.navigate(Screen.Subscription.route) },
                             onOpenProduct = { navController.navigate(Screen.ProductDetails.createRoute(it)) },
                             onOpenReel = { navController.navigate(Screen.ReelView.createRoute(it)) }
                         )
@@ -464,7 +475,8 @@ LaunchedEffect(user, currentRoute) {
                                 navController.navigate(Screen.ReelView.createRoute(reelId))
                             },
                             onNavigateToAddProduct = { navController.navigate(Screen.AddProduct.route) },
-                            onNavigateToReelEditor = { navController.navigate(Screen.ReelEditor.route) }
+                            onNavigateToReelEditor = { navController.navigate(Screen.ReelEditor.route) },
+                            onNavigateToProfessionalMode = { navigateSingle(Screen.ProfessionalMode.route) }
                         )
                     }
                     composable(
@@ -684,23 +696,10 @@ LaunchedEffect(user, currentRoute) {
                                     navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
                                 }
                             },
-                            onOpenProduct = { scannedId ->
-                                navigateSingle(Screen.ProductDetails.createRoute(scannedId))
-                            },
-                            onBarcodeClick = { pid ->
-                                navController.navigate(Screen.BarcodeDetail.createRoute(pid))
-                            },
                             onNavigateToChat = { convId, otherId, otherName, otherAvatar ->
                                 navController.navigate(Screen.Chat.createRoute(convId, otherId, otherName, otherAvatar))
                             },
                             onNavigateToOrders = { navigateSingle(Screen.Orders.route) }
-                        )
-                    }
-                    composable(Screen.BarcodeDetail.route) { backStackEntry ->
-                        val productId = backStackEntry.arguments?.getString("productId") ?: ""
-                        com.example.ui.screens.BarcodeDetailScreen(
-                            productId = productId,
-                            onBack = { navController.popBackStack() }
                         )
                     }
                     composable(Screen.PrivacyPolicy.route) {
@@ -780,11 +779,19 @@ fun AppBottomNavigation(
     onAddClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val glassHighlight = LocalAppColors.current.glassHighlight
     NavigationBar(
-        modifier = modifier.fillMaxWidth(),
-        containerColor = LocalAppColors.current.surface,
+        modifier = modifier.fillMaxWidth().drawBehind {
+            drawLine(
+                color = glassHighlight,
+                start = Offset(0f, 0f),
+                end = Offset(size.width, 0f),
+                strokeWidth = 1.dp.toPx()
+            )
+        },
+        containerColor = LocalAppColors.current.glassFillStrong,
         contentColor = LocalAppColors.current.onSurface,
-        tonalElevation = 3.dp
+        tonalElevation = 0.dp
     ) {
         NavigationBarItem(
             selected = currentRoute == Screen.Home.route,
@@ -799,7 +806,7 @@ fun AppBottomNavigation(
             colors = NavigationBarItemDefaults.colors(
                 selectedIconColor = Brand,
                 selectedTextColor = Brand,
-                indicatorColor = Brand.copy(alpha = 0.12f),
+                indicatorColor = LocalAppColors.current.glassFill,
                 unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
                 unselectedTextColor = LocalAppColors.current.onSurfaceMuted
             )
@@ -817,28 +824,28 @@ fun AppBottomNavigation(
             colors = NavigationBarItemDefaults.colors(
                 selectedIconColor = Brand,
                 selectedTextColor = Brand,
-                indicatorColor = Brand.copy(alpha = 0.12f),
+                indicatorColor = LocalAppColors.current.glassFill,
                 unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
                 unselectedTextColor = LocalAppColors.current.onSurfaceMuted
             )
         )
+        if (isProfessional) {
         NavigationBarItem(
             selected = false,
             onClick = onAddClick,
             icon = {
-                Surface(
-                    shape = CircleShape,
-                    color = Brand,
-                    modifier = Modifier.size(44.dp)
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .liquidGlass(CircleShape, LocalAppColors.current.glassFillStrong),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = Localization.getString("nav_add", lang),
-                            tint = Color.White,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = Localization.getString("nav_add", lang),
+                        tint = Brand,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
             },
             label = {},
@@ -847,6 +854,7 @@ fun AppBottomNavigation(
                 indicatorColor = Color.Transparent
             )
         )
+        }
         if (isProfessional) {
             NavigationBarItem(
                 selected = currentRoute == Screen.Dashboard.route,
@@ -861,7 +869,7 @@ fun AppBottomNavigation(
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = Brand,
                     selectedTextColor = Brand,
-                    indicatorColor = Brand.copy(alpha = 0.12f),
+                    indicatorColor = LocalAppColors.current.glassFill,
                     unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
                     unselectedTextColor = LocalAppColors.current.onSurfaceMuted
                 )
@@ -880,7 +888,7 @@ fun AppBottomNavigation(
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = Brand,
                     selectedTextColor = Brand,
-                    indicatorColor = Brand.copy(alpha = 0.12f),
+                    indicatorColor = LocalAppColors.current.glassFill,
                     unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
                     unselectedTextColor = LocalAppColors.current.onSurfaceMuted
                 )
@@ -899,7 +907,7 @@ fun AppBottomNavigation(
             colors = NavigationBarItemDefaults.colors(
                 selectedIconColor = Brand,
                 selectedTextColor = Brand,
-                indicatorColor = Brand.copy(alpha = 0.12f),
+                indicatorColor = LocalAppColors.current.glassFill,
                 unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
                 unselectedTextColor = LocalAppColors.current.onSurfaceMuted
             )

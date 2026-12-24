@@ -222,15 +222,19 @@ fun MerchantsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (filteredMerchants.isEmpty() && !merchantsLoaded) {
-                items(4) {
+                item(key = "merchant_shimmer_group") {
                     com.example.ui.components.ShimmerEffectHost {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(150.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .shimmerEffect()
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            repeat(4) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(150.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .shimmerEffect()
+                                )
+                            }
+                        }
                     }
                 }
             }

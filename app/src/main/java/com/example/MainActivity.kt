@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
                     try {
                         if (!intentAlreadyConsumed(callIntent)) {
                             handleNotificationDeepLink(callIntent)
-                            handlePayPalDeepLink(callIntent, authViewModel, shopViewModel)
+                            handlePayPalDeepLink(callIntent, shopViewModel)
                         }
                     } catch (ce: CancellationException) {
                         throw ce
@@ -157,34 +157,34 @@ class MainActivity : ComponentActivity() {
         try { secureStorage.uiPrefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_PROMPTED, true).apply() } catch (_: Exception) {}
     }
 
-    private fun promptForFullScreenIntentIfNeeded() {
-        if (Build.VERSION.SDK_INT < 34) return
-        val prefs = try { secureStorage.uiPrefs } catch (_: Exception) { return }
-        if (prefs.getBoolean(KEY_FULL_SCREEN_INTENT_PROMPTED, false)) return
-        try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (nm.canUseFullScreenIntent()) return
-            prefs.edit().putBoolean(KEY_FULL_SCREEN_INTENT_PROMPTED, true).apply()
-            val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-                data = Uri.fromParts("package", packageName, null)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-        } catch (_: Exception) {
-            try {
-                startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                })
-            } catch (_: Throwable) { }
-        }
-    }
-
     private fun handleNotificationDeepLink(intent: Intent) {
         val action = intent.action ?: ""
         val notifType = intent.getStringExtra("notif_type")
             ?: intent.getStringExtra("type") ?: ""
         try {
             when {
+                action == "OPEN_CALL" || notifType == "call" || notifType == "call_incoming" -> {
+                    val callId = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CALL_ID)
+                        ?: intent.getStringExtra("call_id") ?: ""
+                    if (callId.isNotBlank()) {
+                        val peerName = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_NAME)
+                            ?: intent.getStringExtra("actor_name") ?: "User"
+                        com.example.data.websocket.CallSession.setIncoming(
+                            com.example.data.websocket.CallSession.Incoming(
+                                callId = callId,
+                                peerId = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_PEER_ID)
+                                    ?: intent.getStringExtra("actor_id") ?: "",
+                                peerName = peerName,
+                                peerInitial = peerName.firstOrNull()?.toString() ?: "?",
+                                isVideo = (intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CALL_TYPE)
+                                    ?: intent.getStringExtra("call_type") ?: "")
+                                    .equals("video", ignoreCase = true),
+                                channel = intent.getStringExtra(MyFirebaseMessagingService.EXTRA_CHANNEL)
+                                    ?: intent.getStringExtra("channel") ?: ""
+                            )
+                        )
+                    }
+                }
                 action == "OPEN_FOLLOW" || notifType == "follow" -> {
                     val uid = intent.getStringExtra(com.example.data.push.MyFirebaseMessagingService.EXTRA_PEER_ID)
                         ?: intent.getStringExtra("actor_id") ?: ""
@@ -220,7 +220,7 @@ class MainActivity : ComponentActivity() {
             }
         } catch (_: Exception) {}
     }
-    private fun handlePayPalDeepLink(intent: Intent?, authViewModel: AuthViewModel?, shopViewModel: ShopViewModel?) {
+    private fun handlePayPalDeepLink(intent: Intent?, shopViewModel: ShopViewModel?) {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
         val host = uri.host ?: return
@@ -238,7 +238,7 @@ class MainActivity : ComponentActivity() {
             android.util.Log.w("PayPal", "ignoring deep link with unverified order id")
         }
         when {
-            host == "payment" && path.contains("success") -> {
+            uri.scheme == "ghassanstore" && host == "payment" && path.contains("success") -> {
                 if (trustedOrderId != null) shopViewModel?.deepLinkCapturePayPal(trustedOrderId)
             }
             host == "ghassanstore.ma" && path.contains("payment/success") -> {
@@ -247,7 +247,7 @@ class MainActivity : ComponentActivity() {
             host == "api.ghassanstore.ma" && path.contains("payment/success") -> {
                 if (trustedOrderId != null) shopViewModel?.deepLinkCapturePayPal(trustedOrderId)
             }
-            host == "payment" && path.contains("cancel") -> {
+            uri.scheme == "ghassanstore" && host == "payment" && path.contains("cancel") -> {
                 android.util.Log.i("PayPal", "payment cancelled by user")
             }
             (host == "ghassanstore.ma" || host == "api.ghassanstore.ma") && path.contains("payment/cancel") -> {
@@ -300,12 +300,11 @@ class MainActivity : ComponentActivity() {
         try {
             secureStorage.uiPrefs.edit()
                 .putString(KEY_CONSUMED_INTENT_FINGERPRINT, fingerprint)
-                .commit()
+                .apply()
         } catch (_: Exception) {}
         return false
     }
     companion object {
-        private const val KEY_FULL_SCREEN_INTENT_PROMPTED = "full_screen_intent_prompted"
         private const val KEY_NOTIFICATION_PERMISSION_PROMPTED = "notif_permission_prompted"
         private const val KEY_CONSUMED_INTENT_FINGERPRINT = "consumed_intent_fingerprint"
     }

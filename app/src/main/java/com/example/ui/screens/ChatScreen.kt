@@ -66,6 +66,18 @@ import com.example.ui.components.LatLng
 import com.example.ui.components.LightMapView
 import com.example.ui.components.rememberThumbRequest
 import com.example.ui.components.formatPrice
+import com.example.ui.components.liquidGlass
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import com.example.data.media.VoiceRecorder
 import com.example.data.websocket.ChatMessageDto
 import com.example.data.websocket.ProductShareDto
@@ -102,22 +114,28 @@ fun ChatScreen(
     val chatError by chatViewModel.error.collectAsStateWithLifecycle()
     val chatSnackbar = remember { SnackbarHostState() }
     var textMessage by rememberSaveable { mutableStateOf("") }
+    // Throttle typing events: only send on state change or every 3s while typing,
+    // instead of firing a WebSocket event per keystroke.
+    var typingSent by remember { mutableStateOf(false) }
+    var lastTypingSentMs by remember { mutableStateOf(0L) }
     var pendingDraft by remember(conversationId) { mutableStateOf<String?>(null) }
     val failedSends = remember(conversationId) { mutableStateListOf<String>() }
     val uploadingFiles = remember(conversationId) { mutableStateListOf<String>() }
     var initialLoadError by remember(conversationId) { mutableStateOf<String?>(null) }
+    // Draft recovery is driven by the send callback (see send sites), NOT by
+    // matching Arabic substrings in error text — rewording a VM error string
+    // must never silently lose the user's typed message.
+    fun restoreDraftOnFailure() {
+        pendingDraft?.let { draft ->
+            if (draft !in failedSends) failedSends.add(0, draft)
+            if (textMessage.isBlank()) textMessage = draft
+            pendingDraft = null
+        }
+    }
     LaunchedEffect(chatError) {
         chatError?.let { errorText ->
-            val sendFailed = errorText.contains("إرسال الرسالة") || errorText.contains("رفع الرسالة") ||
-                errorText.contains("رفع الملف") || errorText.contains("إرسال الملف") ||
-                errorText.contains("إرسال المنتج") || errorText.contains("إرسال الموقع")
-            if (sendFailed) {
-                pendingDraft?.let { draft ->
-                    if (draft !in failedSends) failedSends.add(0, draft)
-                    if (textMessage.isBlank()) textMessage = draft
-                    pendingDraft = null
-                }
-            }
+            // Draft restore for failed text sends happens in the send callback;
+            // here we only surface the snackbar + initial-load failure state.
             if (messages.isEmpty() && errorText.contains("تحميل الرسائل")) {
                 initialLoadError = errorText
             }
@@ -133,7 +151,10 @@ fun ChatScreen(
     }
     val voiceRecorder = remember { VoiceRecorder(context) }
     DisposableEffect(Unit) {
-        onDispose { voiceRecorder.release() }
+        onDispose {
+            voiceRecorder.release()
+            ChatVoicePlayerHolder.release()
+        }
     }
     DisposableEffect(conversationId) {
         onDispose {
@@ -175,6 +196,8 @@ fun ChatScreen(
                 onFinished = { uploadingFiles.remove(it) }
             )
         } else if (!success) {
+            // Delete the orphaned temp capture so failed shots don't pile up in cache.
+            try { uri?.path?.let { java.io.File(it).delete() } } catch (_: Exception) {}
             android.widget.Toast.makeText(context, "تعذر التقاط الصورة", android.widget.Toast.LENGTH_SHORT).show()
         }
         pendingCameraUri = null
@@ -722,20 +745,22 @@ fun ChatScreen(
                 ) {
                     itemsIndexed(
                         failedSends,
-                        key = { i, _ -> "failed_$i" }
+                        key = { _, text -> "failed_$text" }
                     ) { idx, text ->
                         FailedSendBubble(
                             text = text,
                             onRetry = {
                                 failedSends.removeAt(idx)
                                 pendingDraft = text
-                                chatViewModel.sendTextMessage(conversationId, text)
+                                chatViewModel.sendTextMessage(conversationId, text) { sentOk ->
+                                    if (sentOk) pendingDraft = null else restoreDraftOnFailure()
+                                }
                             },
                             onDismiss = { failedSends.removeAt(idx) },
                             lang = lang
                         )
                     }
-                    items(uploadingFiles, key = { "upload_$it" }) { name ->
+                    itemsIndexed(uploadingFiles, key = { index, _ -> "upload_$index" }) { _, name ->
                         UploadingSendBubble(fileName = name, lang = lang)
                     }
                     items(messages, key = { it.id }) { msg ->
@@ -777,7 +802,7 @@ fun ChatScreen(
                                 .weight(1f)
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(24.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .liquidGlass(RoundedCornerShape(24.dp), LocalAppColors.current.glassFillSubtle)
                                 .padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -804,13 +829,46 @@ fun ChatScreen(
                             }
                         }
                         Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .clickable {
-                                    val dur = recorderDuration
+                        Box(contentAlignment = Alignment.Center) {
+                            // Pulsing halo while recording — transform+alpha only,
+                            // stays cheap at 120fps on weak devices.
+                            val pulseTransition = rememberInfiniteTransition(label = "recPulse")
+                            val pulseScale by pulseTransition.animateFloat(
+                                initialValue = 1f,
+                                targetValue = 1.35f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(1100, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "recPulseScale"
+                            )
+                            val pulseAlpha by pulseTransition.animateFloat(
+                                initialValue = 0.55f,
+                                targetValue = 0.08f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(1100, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "recPulseAlpha"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .graphicsLayer {
+                                        scaleX = pulseScale
+                                        scaleY = pulseScale
+                                        alpha = pulseAlpha
+                                    }
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .liquidGlass(CircleShape, LocalAppColors.current.glassFillStrong)
+                                    .clickable {
+                                        val dur = recorderDuration
                                     val file = voiceRecorder.stopRecording()
                                     isRecording = false
                                     if (file != null && dur >= 1) {
@@ -826,7 +884,8 @@ fun ChatScreen(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = Color.White, modifier = Modifier.size(22.dp))
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                            }
                         }
                     } else {
                         Row(
@@ -846,9 +905,15 @@ fun ChatScreen(
                             }
                             OutlinedTextField(
                                 value = textMessage,
-                                onValueChange = {
-                                    textMessage = it
-                                    chatViewModel.sendTyping(conversationId, it.isNotEmpty())
+                                onValueChange = { newText ->
+                                    textMessage = newText
+                                    val typing = newText.isNotEmpty()
+                                    val nowMs = System.currentTimeMillis()
+                                    if (typing != typingSent || (typing && nowMs - lastTypingSentMs >= 3000L)) {
+                                        typingSent = typing
+                                        lastTypingSentMs = nowMs
+                                        chatViewModel.sendTyping(conversationId, typing)
+                                    }
                                 },
                                 placeholder = { Text("اكتب رسالة...", color = LocalAppColors.current.onSurfaceMuted, fontSize = 14.sp) },
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -866,7 +931,9 @@ fun ChatScreen(
                                 keyboardActions = KeyboardActions(onSend = {
                                     if (textMessage.isNotBlank()) {
                                         pendingDraft = textMessage.trim()
-                                        chatViewModel.sendTextMessage(conversationId, textMessage)
+                                        chatViewModel.sendTextMessage(conversationId, textMessage) { sentOk ->
+                                            if (sentOk) pendingDraft = null else restoreDraftOnFailure()
+                                        }
                                         chatViewModel.sendTyping(conversationId, false)
                                         textMessage = ""
                                         lastSendAtMs = System.currentTimeMillis()
@@ -891,15 +958,34 @@ fun ChatScreen(
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         val hasText = textMessage.isNotBlank()
+                        val micInteractionSource = remember { MutableInteractionSource() }
+                        val micPressed by micInteractionSource.collectIsPressedAsState()
+                        val micScale by animateFloatAsState(
+                            targetValue = if (micPressed) 0.92f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "micScale"
+                        )
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
+                                .graphicsLayer {
+                                    scaleX = micScale
+                                    scaleY = micScale
+                                }
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .clickable {
+                                .then(
+                                    if (hasText) Modifier.background(MaterialTheme.colorScheme.primary, CircleShape)
+                                    else Modifier.liquidGlass(CircleShape, LocalAppColors.current.glassFillStrong)
+                                )
+                                .clickable(interactionSource = micInteractionSource, indication = null) {
                                     if (hasText) {
                                         pendingDraft = textMessage.trim()
-                                        chatViewModel.sendTextMessage(conversationId, textMessage)
+                                        chatViewModel.sendTextMessage(conversationId, textMessage) { sentOk ->
+                                            if (sentOk) pendingDraft = null else restoreDraftOnFailure()
+                                        }
                                         chatViewModel.sendTyping(conversationId, false)
                                         textMessage = ""
                                         lastSendAtMs = System.currentTimeMillis()
@@ -922,7 +1008,7 @@ fun ChatScreen(
                             Icon(
                                 if (hasText) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic,
                                 contentDescription = if (hasText) "إرسال" else "تسجيل",
-                                tint = Color.White,
+                                tint = if (hasText) Color.White else MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -1240,6 +1326,9 @@ private fun ChatVoiceBubble(
         }
         requestVoiceFocus()
         val needsPrepare = ChatVoicePlayerHolder.preparedId != msg.id
+        val localAudioPath: String? = if (needsPrepare && msg.mediaUrl.startsWith("http")) {
+            downloadVoiceToCache(context, msg)
+        } else null
         val prepared = if (!needsPrepare) {
             true
         } else {
@@ -1247,7 +1336,9 @@ private fun ChatVoiceBubble(
                 try {
                     mp.reset()
                     val uri = Uri.parse(msg.mediaUrl)
-                    if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
+                    if (localAudioPath != null) {
+                        mp.setDataSource(localAudioPath)
+                    } else if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
                         mp.setDataSource(context.applicationContext, uri)
                     } else if (msg.mediaUrl.startsWith("http")) {
                         val apiHost = runCatching { java.net.URI(com.example.BuildConfig.BASE_URL).host }.getOrNull()
@@ -1339,26 +1430,37 @@ private fun ChatVoiceBubble(
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.25f))
+                    val barHeights = remember(msg.id) {
+                        val seed = msg.id.hashCode()
+                        List(26) { i ->
+                            val v = kotlin.math.abs(kotlin.math.sin(i * 1.7 + (seed % 97)))
+                            (6f + v * 15f).dp
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.height(26.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(if (progress.isNaN()) 0f else progress)
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
+                        barHeights.forEachIndexed { index, barHeight ->
+                            val playedCount = ((if (progress.isNaN()) 0f else progress) * barHeights.lastIndex).toInt()
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(barHeight)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(
+                                        if (index <= playedCount) MaterialTheme.colorScheme.primary
+                                        else Color.White.copy(alpha = 0.35f)
+                                    )
+                            )
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
                         "${msg.durationSeconds}s",
-                        color = LocalAppColors.current.onSurfaceMuted,
-                        fontSize = 11.sp
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalAppColors.current.onSurfaceMuted
                     )
                 }
             }
@@ -1529,6 +1631,86 @@ private fun ChatAttachmentItem(
         Text(label, fontSize = 12.sp, color = LocalAppColors.current.onSurface, fontWeight = FontWeight.Medium)
     }
 }
+/**
+ * Downloads a remote voice note into the app cache with auth + tunnel headers.
+ * MediaPlayer's own HTTP stack cannot send the ngrok skip-warning header, so
+ * tunnel-hosted files otherwise arrive as an HTML interstitial and fail to
+ * prepare. Cached by message id; returns the local path or null on failure.
+ */
+private const val VOICE_CACHE_MAX_FILES = 100
+private const val VOICE_CACHE_MAX_BYTES = 50L * 1024L * 1024L
+
+private val voiceHttpClient: okhttp3.OkHttpClient by lazy {
+    okhttp3.OkHttpClient.Builder()
+        .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
+        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .apply { com.example.core.di.CertPinning.build()?.let { certificatePinner(it) } }
+        .build()
+}
+
+private fun pruneVoiceCache(dir: java.io.File) {
+    val files = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: return
+    var totalBytes = 0L
+    files.forEachIndexed { index, file ->
+        totalBytes += file.length()
+        if (index >= VOICE_CACHE_MAX_FILES || totalBytes > VOICE_CACHE_MAX_BYTES) {
+            runCatching { file.delete() }
+        }
+    }
+}
+
+private suspend fun downloadVoiceToCache(
+    context: android.content.Context,
+    msg: ChatMessageDto
+): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    var tmpFile: java.io.File? = null
+    try {
+        val dir = java.io.File(context.cacheDir, "voice_cache").apply { mkdirs() }
+        val safeId = msg.id.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val out = java.io.File(dir, "$safeId.m4a")
+        if (out.exists() && out.length() > 0L) {
+            runCatching { out.setLastModified(System.currentTimeMillis()) }
+            return@withContext out.absolutePath
+        }
+        val reqBuilder = okhttp3.Request.Builder()
+            .url(msg.mediaUrl)
+            .header("Accept", "audio/*")
+        val apiHost = runCatching { java.net.URI(com.example.BuildConfig.BASE_URL).host }.getOrNull()
+        val urlHost = runCatching { java.net.URI(msg.mediaUrl).host }.getOrNull()
+        if (apiHost != null && urlHost.equals(apiHost, ignoreCase = true)) {
+            val token = try { com.example.core.security.TokenStore.getToken() } catch (_: Exception) { null }
+            if (!token.isNullOrBlank()) reqBuilder.header("Authorization", "Bearer $token")
+        }
+        com.example.core.di.TunnelHeaders.apply(reqBuilder, urlHost)
+        voiceHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+            if (!response.isSuccessful) return@withContext null
+            val body = response.body ?: return@withContext null
+            tmpFile = java.io.File(dir, "$safeId.m4a.tmp")
+            body.byteStream().use { input ->
+                tmpFile!!.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        val downloaded = tmpFile ?: return@withContext null
+        if (downloaded.length() <= 0L) {
+            downloaded.delete()
+            return@withContext null
+        }
+        if (!downloaded.renameTo(out)) {
+            downloaded.copyTo(out, overwrite = true)
+            downloaded.delete()
+        }
+        pruneVoiceCache(dir)
+        out.absolutePath
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        tmpFile?.delete()
+        throw e
+    } catch (_: Exception) {
+        tmpFile?.delete()
+        null
+    }
+}
+
 private object ChatVoicePlayerHolder {
     @Volatile private var shared: android.media.MediaPlayer? = null
     @Volatile var preparedId: String? = null
@@ -1543,6 +1725,14 @@ private object ChatVoicePlayerHolder {
         val mp = shared ?: return
         runCatching { if (mp.isPlaying) mp.stop() }
         runCatching { mp.reset() }
+        preparedId = null
+    }
+    @Synchronized fun release() {
+        val mp = shared ?: return
+        runCatching { if (mp.isPlaying) mp.stop() }
+        runCatching { mp.reset() }
+        runCatching { mp.release() }
+        shared = null
         preparedId = null
     }
 }

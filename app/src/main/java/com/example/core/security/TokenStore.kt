@@ -35,7 +35,7 @@ object TokenStore {
                     )
                 }.isSuccess && secureStorage != null
             } else false
-            if (!refreshToken.isNullOrBlank()) accessStored || refreshStored else accessStored
+            if (!refreshToken.isNullOrBlank()) accessStored && refreshStored else accessStored
         }
     fun persistRefreshToken(refreshToken: String): Boolean =
         synchronized(TokenRefreshLock.syncLock) {
@@ -53,7 +53,14 @@ object TokenStore {
     }
     fun setUserId(userId: String?) {
         memoryUserId = userId?.takeIf { it.isNotBlank() }
-        if (userId.isNullOrBlank()) return
+        if (userId.isNullOrBlank()) {
+            synchronized(TokenRefreshLock.syncLock) {
+                runCatching {
+                    secureStorage?.remove(com.example.core.security.SecureStorage.KEY_USER_ID)
+                }.onFailure { android.util.Log.w("TokenStore", "could not remove user id: ${it.message}") }
+            }
+            return
+        }
         synchronized(TokenRefreshLock.syncLock) {
             runCatching {
                 secureStorage?.putString(com.example.core.security.SecureStorage.KEY_USER_ID, userId)
@@ -71,6 +78,7 @@ object TokenStore {
         memoryUserId = null
         try {
             secureStorage?.remove(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN)
+            secureStorage?.remove(com.example.core.security.SecureStorage.KEY_USER_ID)
         } catch (_: Exception) {}
     }
     fun clearUserId() {

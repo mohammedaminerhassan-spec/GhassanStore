@@ -146,8 +146,7 @@ class MessagingStore(
             val serverId = body?.id?.takeIf { it.isNotBlank() }
             val sentTs = body?.createdAt?.let { ServerTimestamp.parse(it, pending.timestamp) } ?: pending.timestamp
             if (serverId != null && serverId != pending.id) {
-                try { shopDao.deleteMessageById(pending.id) } catch (_: Exception) {}
-                shopDao.insertMessage(pending.copy(id = serverId, conversationId = targetId, status = "SENT", timestamp = sentTs, attemptCount = 0, nextRetryAt = 0L))
+                shopDao.replaceMessageId(pending.id, pending.copy(id = serverId, conversationId = targetId, status = "SENT", timestamp = sentTs, attemptCount = 0, nextRetryAt = 0L))
             } else {
                 shopDao.insertMessage(pending.copy(conversationId = targetId, status = "SENT", timestamp = sentTs, attemptCount = 0, nextRetryAt = 0L))
             }
@@ -254,10 +253,12 @@ class MessagingStore(
         return flushed
     }
     private fun isServerMediaUrl(u: String): Boolean =
-        u.startsWith("https://") || u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
+        u.startsWith("https://") ||
+            (com.example.BuildConfig.DEBUG && u.startsWith("http://")) ||
+            u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
     suspend fun sendMessage(conversationId: String, message: String, idempotencyKey: String? = null): Boolean {
         if (session.currentUserValue()?.id.isNullOrBlank() || conversationId.isBlank() || message.isBlank()) return false
-        if (message.trim().length > 4000) return false
+        if (message.trim().length > 2000) return false
         val targetId = resolveSendableConversationId(conversationId) ?: return false
         val idem = if (!idempotencyKey.isNullOrBlank()) idempotencyKey else java.util.UUID.randomUUID().toString()
         val text = message.trim()
@@ -618,8 +619,12 @@ class MessagingStore(
             }
             val response = aiApiService.getConversationMessages(conversationId, limit = page, cursor = cursor)
             if (!response.isSuccessful) return@withContext 0
-            val remote = response.body()?.messages.orEmpty()
-            if (remote.isEmpty()) {
+            val body = response.body() ?: return@withContext 0
+            val remote = body.messages.orEmpty()
+            // Trust the server's hasMore/nextCursor instead of marking history
+            // exhausted when a page happens to contain only already-cached rows.
+            val hasMoreServerHistory = body.hasMore && !body.nextCursor.isNullOrBlank()
+            if (remote.isEmpty() || !hasMoreServerHistory) {
                 try { shopDao.markConversationHistoryExhausted(conversationId) } catch (_: Exception) {}
                 return@withContext 0
             }
@@ -630,10 +635,7 @@ class MessagingStore(
                 .map { remoteToEntity(it, conversationId, myId) }
                 .sortedBy { it.conversationSeq }
             val insertedCount = entities.count { it.id !in existingIds }
-            if (entities.isEmpty() || insertedCount == 0) {
-                try { shopDao.markConversationHistoryExhausted(conversationId) } catch (_: Exception) {}
-                return@withContext 0
-            }
+            if (entities.isEmpty() || insertedCount == 0) return@withContext 0
             shopDao.insertMessages(entities)
             widenRecentWindow()
             insertedCount

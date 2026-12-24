@@ -104,7 +104,6 @@ fun DashboardScreen(
     liveAnalyticsViewModel: LiveAnalyticsViewModel = hiltViewModel(),
     modifier: Modifier = Modifier,
     onNavigateToContentManagement: () -> Unit = {},
-    onNavigateToSubscription: () -> Unit = {},
     onOpenProduct: (String) -> Unit = {},
     onOpenReel: (String) -> Unit = {}
 ) {
@@ -118,7 +117,14 @@ fun DashboardScreen(
         ?: currentUser?.productsCount
         ?: 0
     val merchantReelsCount = currentUser?.reelsCount ?: 0
-    var selectedPeriod by rememberSaveable { mutableStateOf(TimePeriod.WEEKLY) }
+    var selectedPeriod by rememberSaveable {
+        // Seed from the VM's persisted period so process-death restore can't
+        // desync the selector highlight from the loaded data range.
+        mutableStateOf(
+            TimePeriod.entries.firstOrNull { it.apiPath == dashboardViewModel.currentPeriod }
+                ?: TimePeriod.WEEKLY
+        )
+    }
     val chartData = remember(dashboardOverview) {
         buildChartData(dashboardOverview?.series ?: emptyList())
     }
@@ -132,16 +138,33 @@ fun DashboardScreen(
         )
         if (dashboardState.isLoading && dashboardOverview == null) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Column(
-                modifier = Modifier.fillMaxSize().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                repeat(4) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(110.dp)
-                            .clip(RoundedCornerShape(AppRadius.md))
-                            .background(LocalAppColors.current.surfaceVariant.copy(alpha = 0.6f))
+            com.example.ui.components.ShimmerEffectHost {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(com.example.ui.components.AppSpacing.screen),
+                    verticalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.md)
+                ) {
+                    com.example.ui.components.ShimmerPlaceholder(
+                        modifier = Modifier.fillMaxWidth().height(64.dp)
                     )
+                    com.example.ui.components.ShimmerPlaceholder(
+                        modifier = Modifier.fillMaxWidth().height(240.dp)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.md)) {
+                        com.example.ui.components.ShimmerPlaceholder(
+                            modifier = Modifier.weight(1f).height(110.dp)
+                        )
+                        com.example.ui.components.ShimmerPlaceholder(
+                            modifier = Modifier.weight(1f).height(110.dp)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.md)) {
+                        com.example.ui.components.ShimmerPlaceholder(
+                            modifier = Modifier.weight(1f).height(110.dp)
+                        )
+                        com.example.ui.components.ShimmerPlaceholder(
+                            modifier = Modifier.weight(1f).height(110.dp)
+                        )
+                    }
                 }
             }
         } else if (dashboardState.error != null && dashboardOverview == null) {
@@ -161,6 +184,37 @@ fun DashboardScreen(
             contentPadding = PaddingValues(bottom = 100.dp),
             modifier = Modifier.fillMaxSize()
         ) {
+            dashboardState.error?.let { errorText ->
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(AppRadius.md),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        modifier = Modifier.padding(
+                            horizontal = com.example.ui.components.AppSpacing.lg,
+                            vertical = com.example.ui.components.AppSpacing.sm
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(
+                                horizontal = com.example.ui.components.AppSpacing.md,
+                                vertical = com.example.ui.components.AppSpacing.sm
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.sm)
+                        ) {
+                            Text(
+                                text = errorText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { dashboardViewModel.refresh() }) {
+                                Text("إعادة المحاولة")
+                            }
+                        }
+                    }
+                }
+            }
             item {
                 DashboardHeader(
                     overview = dashboardOverview,
@@ -297,27 +351,63 @@ private fun MiniStatCard(
     growth: Double? = null
 ) {
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(AppRadius.md),
-        color = LocalAppColors.current.surfaceVariant,
+        modifier = modifier.border(
+            1.dp,
+            LocalAppColors.current.border,
+            RoundedCornerShape(AppRadius.lg)
+        ),
+        shape = RoundedCornerShape(AppRadius.lg),
+        color = LocalAppColors.current.surface,
         tonalElevation = 0.dp
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(com.example.ui.components.AppSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.xs)
         ) {
-            Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
-            Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(title, style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
-            if (growth != null && growth != 0.0) {
-                val positive = growth >= 0.0
-                Text(
-                    text = (if (positive) "+" else "") + String.format(java.util.Locale.US, "%.1f%%", growth),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (positive) LocalAppColors.current.success else MaterialTheme.colorScheme.error
-                )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(color.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = color, modifier = Modifier.size(18.dp))
+            }
+            Text(value, style = MaterialTheme.typography.titleLarge, color = LocalAppColors.current.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted, maxLines = 1)
+            Surface(
+                shape = RoundedCornerShape(AppRadius.pill),
+                color = when {
+                    growth != null && growth > 0 -> LocalAppColors.current.success.copy(alpha = 0.12f)
+                    growth != null && growth < 0 -> MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                    else -> LocalAppColors.current.surfaceVariant
+                }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = com.example.ui.components.AppSpacing.sm, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (growth != null && growth != 0.0) {
+                        Icon(
+                            if (growth > 0) Icons.Rounded.TrendingUp else Icons.Rounded.TrendingDown,
+                            contentDescription = null,
+                            tint = if (growth > 0) LocalAppColors.current.success else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
+                    Text(
+                        text = if (growth == null) "—" else (if (growth > 0) "+" else "") + String.format(java.util.Locale.US, "%.1f%%", growth),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            growth == null -> LocalAppColors.current.onSurfaceMuted
+                            growth > 0 -> LocalAppColors.current.success
+                            growth < 0 -> MaterialTheme.colorScheme.error
+                            else -> LocalAppColors.current.onSurfaceMuted
+                        }
+                    )
+                }
             }
         }
     }
@@ -327,25 +417,56 @@ private fun LiveStatusLine(liveAnalyticsViewModel: LiveAnalyticsViewModel = hilt
     val liveViews by liveAnalyticsViewModel.liveViews.collectAsStateWithLifecycle()
     val liveLikes by liveAnalyticsViewModel.liveLikes.collectAsStateWithLifecycle()
     val isConnected by liveAnalyticsViewModel.isConnected.collectAsStateWithLifecycle()
-    Row(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    Surface(
+        shape = RoundedCornerShape(AppRadius.pill),
+        color = if (isConnected) LocalAppColors.current.success.copy(alpha = 0.12f)
+            else LocalAppColors.current.surfaceVariant,
+        modifier = Modifier.padding(
+            horizontal = com.example.ui.components.AppSpacing.lg,
+            vertical = com.example.ui.components.AppSpacing.sm
+        )
     ) {
-        Box(
-            modifier = Modifier.size(8.dp)
-                .background(
-                    if (isConnected) LocalAppColors.current.success
-                    else LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.5f),
-                    CircleShape
-                )
-        )
-        Text(
-            if (isConnected) "مباشر الآن · $liveViews مشاهدة · $liveLikes إعجاب"
-            else "غير متصل — ستتحدث البيانات دوريًا",
-            style = MaterialTheme.typography.labelSmall,
-            color = LocalAppColors.current.onSurfaceMuted
-        )
+        Row(
+            modifier = Modifier.padding(
+                horizontal = com.example.ui.components.AppSpacing.md,
+                vertical = com.example.ui.components.AppSpacing.sm
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.sm)
+        ) {
+            val pulseScale = if (isConnected) {
+                val pulseTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "livePulse")
+                pulseTransition.animateFloat(
+                    initialValue = 0.85f,
+                    targetValue = 1.15f,
+                    animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                        animation = androidx.compose.animation.core.tween(900),
+                        repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                    ),
+                    label = "livePulseScale"
+                ).value
+            } else {
+                1f
+            }
+            Box(
+                modifier = Modifier.size(8.dp)
+                    .graphicsLayer {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                    }
+                    .background(
+                        if (isConnected) LocalAppColors.current.success
+                        else LocalAppColors.current.onSurfaceMuted.copy(alpha = 0.5f),
+                        CircleShape
+                    )
+            )
+            Text(
+                if (isConnected) "مباشر الآن · ${formatAnalyticsCount(liveViews.toLong())} مشاهدة · ${formatAnalyticsCount(liveLikes.toLong())} إعجاب"
+                else "غير متصل — ستتحدث البيانات دوريًا",
+                style = MaterialTheme.typography.labelMedium,
+                color = LocalAppColors.current.onSurfaceMuted
+            )
+        }
     }
 }
 @Composable
@@ -353,14 +474,17 @@ private fun KpiRow(overview: DashboardOverview?) {
     val totals = overview?.totals
     val growth = overview?.growth
     Column(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = Modifier.padding(
+            horizontal = com.example.ui.components.AppSpacing.lg,
+            vertical = com.example.ui.components.AppSpacing.sm
+        ),
+        verticalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.md)
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.md), modifier = Modifier.fillMaxWidth()) {
             MiniStatCard("المشاهدات", totals?.views?.let { formatAnalyticsCount(it) } ?: "—", MaterialTheme.colorScheme.tertiary, Icons.Default.Visibility, Modifier.weight(1f), growth = growth?.views)
             MiniStatCard("النقرات", totals?.let { formatAnalyticsCount(it.clicks) } ?: "—", MaterialTheme.colorScheme.primary, Icons.Default.TouchApp, Modifier.weight(1f), growth = growth?.clicks)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.md), modifier = Modifier.fillMaxWidth()) {
             MiniStatCard("الطلبات", totals?.let { formatAnalyticsCount(it.orders) } ?: "—", LocalAppColors.current.warning, Icons.Default.ShoppingCart, Modifier.weight(1f), growth = growth?.orders)
             MiniStatCard("الإيراد", totals?.let { String.format(java.util.Locale.US, "%.0f %s", it.revenue, it.currency) } ?: "—", LocalAppColors.current.success, Icons.Default.Payments, Modifier.weight(1f), growth = growth?.revenue)
         }
@@ -370,7 +494,7 @@ private fun KpiRow(overview: DashboardOverview?) {
 private fun TimePeriodSelector(selectedPeriod: TimePeriod, onPeriodChange: (TimePeriod) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(AppRadius.md))
+            .clip(RoundedCornerShape(AppRadius.pill))
             .background(LocalAppColors.current.surfaceVariant)
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -381,7 +505,7 @@ private fun TimePeriodSelector(selectedPeriod: TimePeriod, onPeriodChange: (Time
                 onClick = { onPeriodChange(period) },
                 modifier = Modifier.weight(1f).height(48.dp)
                     .semantics { set(androidx.compose.ui.semantics.SemanticsProperties.Selected, isSelected) },
-                shape = RoundedCornerShape(AppRadius.sm),
+                shape = RoundedCornerShape(AppRadius.pill),
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -417,10 +541,15 @@ private fun SingleChartWithRatio(
     }
     val axisMax = data.axisMax(metric)
     val total = remember(values) { values.sum() }
-    val animProgress = remember { Animatable(0f) }
-    LaunchedEffect(data, metric) {
+    val animProgress = remember { Animatable(1f) }
+    // Replay the grow animation only when the underlying data changes;
+    // switching metrics must not collapse and regrow the chart.
+    LaunchedEffect(data) {
         animProgress.snapTo(0f)
-        animProgress.animateTo(1f, tween(700))
+        animProgress.animateTo(
+            1f,
+            tween(600, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+        )
     }
     var selectedIndex by remember(data, metric, displayValues.size) { mutableStateOf(-1) }
     val textMeasurer = rememberTextMeasurer()
@@ -432,20 +561,29 @@ private fun SingleChartWithRatio(
         ChartMetric.FAVORITES -> MaterialTheme.colorScheme.error
         ChartMetric.REVENUE -> LocalAppColors.current.success
     }
+    val animatedMetricColor by androidx.compose.animation.animateColorAsState(
+        targetValue = metricColor,
+        animationSpec = androidx.compose.animation.core.tween(
+            300,
+            easing = androidx.compose.animation.core.FastOutSlowInEasing
+        ),
+        label = "metricColor"
+    )
     val density = androidx.compose.ui.platform.LocalDensity.current
     val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current ==
         androidx.compose.ui.unit.LayoutDirection.Rtl
+    val axisLabelStyle = MaterialTheme.typography.labelSmall.copy(color = axisColor)
     val axisLayouts = remember(values, axisMax, metric, axisColor, density) {
         (0..4).map { i ->
             textMeasurer.measure(
                 text = formatAxisValue(axisMax * i / 4, metric),
-                style = TextStyle(fontSize = 10.sp, color = axisColor)
+                style = axisLabelStyle
             )
         }
     }
     val xLabelLayouts = remember(displayLabels, axisColor, density) {
         displayLabels.map { label ->
-            textMeasurer.measure(text = label, style = TextStyle(fontSize = 10.sp, color = axisColor))
+            textMeasurer.measure(text = label, style = axisLabelStyle)
         }
     }
     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -462,14 +600,14 @@ private fun SingleChartWithRatio(
             )
             Surface(
                 shape = RoundedCornerShape(AppRadius.pill),
-                color = metricColor.copy(alpha = 0.14f)
+                color = animatedMetricColor.copy(alpha = 0.14f)
             ) {
                 Text(
                     text = "الإجمالي: ${formatAxisValue(total, metric)} ${metric.unitAr}",
-                    color = metricColor,
-                    fontSize = 12.sp,
+                    color = animatedMetricColor,
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    modifier = Modifier.padding(horizontal = com.example.ui.components.AppSpacing.md, vertical = 5.dp)
                 )
             }
         }
@@ -482,7 +620,7 @@ private fun SingleChartWithRatio(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 200.dp)
-                    .clip(RoundedCornerShape(AppRadius.md))
+                    .clip(RoundedCornerShape(AppRadius.lg))
                     .background(LocalAppColors.current.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
@@ -526,21 +664,36 @@ private fun SingleChartWithRatio(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(AppRadius.md))
-                    .background(LocalAppColors.current.surfaceVariant)
-                    .padding(start = 10.dp, end = 12.dp, top = 14.dp, bottom = 10.dp)
+                    .clip(RoundedCornerShape(AppRadius.lg))
+                    .background(LocalAppColors.current.surface)
+                    .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(AppRadius.lg))
+                    .padding(
+                        start = com.example.ui.components.AppSpacing.sm,
+                        end = com.example.ui.components.AppSpacing.md,
+                        top = com.example.ui.components.AppSpacing.md,
+                        bottom = com.example.ui.components.AppSpacing.sm
+                    )
             ) {
-                Text(
-                    readout,
-                    color = LocalAppColors.current.onSurface,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(AppRadius.pill),
+                    color = animatedMetricColor.copy(alpha = 0.12f),
+                    modifier = Modifier.padding(bottom = com.example.ui.components.AppSpacing.xs)
+                ) {
+                    Text(
+                        readout,
+                        color = LocalAppColors.current.onSurface,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(
+                            horizontal = com.example.ui.components.AppSpacing.md,
+                            vertical = com.example.ui.components.AppSpacing.xs
+                        )
+                    )
+                }
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp)
+                        .height(208.dp)
                         .pointerInput(displayValues.size, metric, isRtl) {
                             fun indexForX(x: Float): Int {
                                 val count = displayValues.size
@@ -570,13 +723,18 @@ private fun SingleChartWithRatio(
                     val plotHeight = (h - 20.dp.toPx()).coerceAtLeast(1f)
                     val stepX = if (displayValues.size > 1) plotWidth / (displayValues.size - 1) else 0f
                     val gridSteps = 4
+                    val dashEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                        intervals = floatArrayOf(4.dp.toPx(), 4.dp.toPx()),
+                        phase = 0f
+                    )
                     for (i in 0..gridSteps) {
                         val y = plotHeight - (i * (plotHeight / gridSteps))
                         drawLine(
-                            color = gridColor,
+                            color = if (i == 0) gridColor else gridColor.copy(alpha = 0.55f),
                             start = Offset(baseX(0f), y),
                             end = Offset(baseX(plotWidth), y),
-                            strokeWidth = 1f
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = if (i == 0) null else dashEffect
                         )
                         val layout = axisLayouts.getOrNull(i) ?: continue
                         drawText(
@@ -587,9 +745,15 @@ private fun SingleChartWithRatio(
                             )
                         )
                     }
-                    val labelEvery = (displayValues.size / 4).coerceAtLeast(1)
+                    val labelIndices = setOf(
+                        0,
+                        displayLabels.size / 4,
+                        displayLabels.size / 2,
+                        (displayLabels.size * 3) / 4,
+                        displayLabels.lastIndex,
+                    )
                     displayLabels.forEachIndexed { i, _ ->
-                        if (i % labelEvery == 0 || i == displayLabels.lastIndex) {
+                        if (i in labelIndices) {
                             val layout = xLabelLayouts.getOrNull(i) ?: return@forEachIndexed
                             val centerX = baseX(i * stepX)
                             val x = (centerX - layout.size.width / 2f)
@@ -619,41 +783,49 @@ private fun SingleChartWithRatio(
                         drawPath(
                             path = areaPath,
                             brush = Brush.verticalGradient(
-                                colors = listOf(metricColor.copy(alpha = 0.28f), metricColor.copy(alpha = 0.02f)),
+                                colors = listOf(animatedMetricColor.copy(alpha = 0.20f), animatedMetricColor.copy(alpha = 0.0f)),
                                 startY = 0f,
                                 endY = plotHeight
                             )
                         )
                     }
 
+                    // Catmull-Rom smoothing: the curve passes through points with
+                    // natural slopes (midpoint-cubic flattened every point into a shelf).
                     val linePath = Path().apply {
                         moveTo(points[0].x, points[0].y)
                         for (i in 1 until points.size) {
-                            val prev = points[i - 1]
-                            val curr = points[i]
-                            val cx = (prev.x + curr.x) / 2f
-                            cubicTo(cx, prev.y, cx, curr.y, curr.x, curr.y)
+                            val p0 = points.getOrElse(i - 2) { points[i - 1] }
+                            val p1 = points[i - 1]
+                            val p2 = points[i]
+                            val p3 = points.getOrElse(i + 1) { p2 }
+                            val c1x = p1.x + (p2.x - p0.x) / 6f
+                            val c1y = p1.y + (p2.y - p0.y) / 6f
+                            val c2x = p2.x - (p3.x - p1.x) / 6f
+                            val c2y = p2.y - (p3.y - p1.y) / 6f
+                            cubicTo(c1x, c1y, c2x, c2y, p2.x, p2.y)
                         }
                     }
                     drawPath(
                         path = linePath,
-                        color = metricColor,
+                        color = animatedMetricColor,
                         style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                     )
-                    points.forEach { p ->
-                        drawCircle(color = metricColor, radius = 3.dp.toPx(), center = p)
-                        drawCircle(color = metricColor.copy(alpha = 0.25f), radius = 6.dp.toPx(), center = p)
+                    // No per-point dots (beaded-necklace look); emphasize only the latest point.
+                    points.lastOrNull()?.let { p ->
+                        drawCircle(color = animatedMetricColor.copy(alpha = 0.18f), radius = 7.dp.toPx(), center = p)
+                        drawCircle(color = animatedMetricColor, radius = 3.5.dp.toPx(), center = p)
                     }
                     if (selectedIndex in points.indices) {
                         val p = points[selectedIndex]
                         drawLine(
-                            color = metricColor.copy(alpha = 0.5f),
+                            color = animatedMetricColor.copy(alpha = 0.5f),
                             start = Offset(p.x, 0f),
                             end = Offset(p.x, plotHeight),
                             strokeWidth = 1.5f
                         )
                         drawCircle(color = Color.White, radius = 5.dp.toPx(), center = p)
-                        drawCircle(color = metricColor, radius = 3.5.dp.toPx(), center = p)
+                        drawCircle(color = animatedMetricColor, radius = 3.5.dp.toPx(), center = p)
                     }
                 }
             }
@@ -666,7 +838,7 @@ private fun MetricSwitcher(selected: ChartMetric, onSelect: (ChartMetric) -> Uni
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(AppRadius.md))
+            .clip(RoundedCornerShape(AppRadius.pill))
             .background(LocalAppColors.current.surfaceVariant)
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -677,7 +849,7 @@ private fun MetricSwitcher(selected: ChartMetric, onSelect: (ChartMetric) -> Uni
                 onClick = { onSelect(metric) },
                 modifier = Modifier.weight(1f).height(48.dp)
                     .semantics { set(androidx.compose.ui.semantics.SemanticsProperties.Selected, isSelected) },
-                shape = RoundedCornerShape(AppRadius.sm),
+                shape = RoundedCornerShape(AppRadius.pill),
                 color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -712,25 +884,28 @@ private fun TopProductsSection(products: List<DashboardTopProduct>, onProductCli
                 Column(
                     modifier = Modifier
                         .width(150.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(LocalAppColors.current.surfaceVariant)
+                        .clip(RoundedCornerShape(AppRadius.md))
+                        .background(LocalAppColors.current.surface)
+                        .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
                         .clickable { onProductClick(product.productId) }
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .padding(com.example.ui.components.AppSpacing.md),
+                    verticalArrangement = Arrangement.spacedBy(com.example.ui.components.AppSpacing.sm)
                 ) {
                     if (product.logoUri.isNotBlank()) {
                         coil3.compose.AsyncImage(
                             model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
                                 .data(product.logoUri).crossfade(true).size(400, 400).build(),
+                            placeholder = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
+                            error = androidx.compose.ui.res.painterResource(id = com.example.R.drawable.ic_image_placeholder),
                             contentDescription = product.title,
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(8.dp))
+                            modifier = Modifier.fillMaxWidth().height(80.dp).clip(RoundedCornerShape(AppRadius.sm))
                         )
                     }
                     Text(
                         product.title,
                         color = LocalAppColors.current.onBackground,
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -738,11 +913,11 @@ private fun TopProductsSection(products: List<DashboardTopProduct>, onProductCli
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             Icon(Icons.Rounded.Visibility, contentDescription = "مشاهدات", tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(12.dp))
-                            Text(formatAnalyticsCount(product.views), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                            Text(formatAnalyticsCount(product.views), style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                             Icon(Icons.Rounded.TouchApp, contentDescription = "نقرات", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
-                            Text(formatAnalyticsCount(product.clicks), color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                            Text(formatAnalyticsCount(product.clicks), style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
                         }
                     }
                 }
@@ -762,6 +937,9 @@ private fun TopReelsSection(
     onOpenReel: (String) -> Unit
 ) {
     val allReelsState by reelViewModel.reels.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) {
+        if (allReelsState.isEmpty()) reelViewModel.loadReels()
+    }
     val topReels = remember(allReelsState, merchantId) {
         allReelsState
             .filter { it.merchantId == merchantId }
@@ -779,7 +957,7 @@ private fun TopPerformingReelsSection(reels: List<ReelEntity>, onReelClick: (Str
         Spacer(Modifier.height(10.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(reels, key = { it.id }) { reel ->
-                Box(modifier = Modifier.width(130.dp).height(180.dp).clip(RoundedCornerShape(10.dp)).background(LocalAppColors.current.surfaceVariant).clickable { onReelClick(reel.id) }) {
+                Box(modifier = Modifier.width(130.dp).height(180.dp).clip(RoundedCornerShape(AppRadius.md)).background(LocalAppColors.current.surfaceVariant).clickable { onReelClick(reel.id) }) {
                     if (reel.thumbnailUri.isNotBlank()) {
                         coil3.compose.AsyncImage(
                             model = coil3.request.ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(480, 480).build(),
@@ -789,13 +967,13 @@ private fun TopPerformingReelsSection(reels: List<ReelEntity>, onReelClick: (Str
                     }
                     Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f)))))
                     Column(modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)) {
-                        Text(reel.description, color = Color.White, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(reel.description, color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Rounded.Visibility, contentDescription = "مشاهدات", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(10.dp))
-                            Text("${reel.viewsCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 10.sp)
-                            Icon(Icons.Rounded.Favorite, contentDescription = "إعجابات", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(10.dp))
-                            Text("${reel.likesCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 10.sp)
+                            Icon(Icons.Rounded.Visibility, contentDescription = "مشاهدات", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
+                            Text(formatAnalyticsCount(reel.viewsCount.toLong()), color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
+                            Icon(Icons.Rounded.Favorite, contentDescription = "إعجابات", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
+                            Text(formatAnalyticsCount(reel.likesCount.toLong()), color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }

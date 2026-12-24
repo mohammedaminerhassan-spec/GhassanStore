@@ -25,7 +25,7 @@ enum class SubscriptionTier(
     ),
     PREMIUM_MONTHLY(
         displayNameAr = "بريميوم",
-        planIds = listOf("premium_monthly"),
+        planIds = listOf("premium_monthly", "monthly"),
         hasAds = false,
         hasAdvancedAnalytics = true,
         hasAiAssistant = true,
@@ -37,7 +37,7 @@ enum class SubscriptionTier(
     ),
     GOLD_YEARLY(
         displayNameAr = "ذهبي",
-        planIds = listOf("premium_yearly", "gold_yearly"),
+        planIds = listOf("premium_yearly", "gold_yearly", "yearly"),
         hasAds = false,
         hasAdvancedAnalytics = true,
         hasAiAssistant = true,

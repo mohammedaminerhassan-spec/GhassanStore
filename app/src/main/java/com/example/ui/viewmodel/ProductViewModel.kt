@@ -98,13 +98,21 @@ class ProductViewModel @Inject constructor(
     @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun pagedLocalProducts(category: String, query: String = ""): Flow<PagingData<ProductEntity>> =
         repository.getPagedLocalProducts(category, query).cachedIn(viewModelScope)
+    private val _activeCategory = MutableStateFlow("")
+    fun setActiveCategory(category: String) {
+        _activeCategory.value = category
+    }
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
-    val pagedProducts: Flow<PagingData<ProductEntity>> = _searchQuery
+    val pagedProducts: Flow<PagingData<ProductEntity>> = combine(_searchQuery, _activeCategory) { q, cat -> q to cat }
         .debounce(300)
         .distinctUntilChanged()
-        .flatMapLatest { q ->
+        .flatMapLatest { (q, cat) ->
             Pager(PagingConfig(pageSize = 20, enablePlaceholders = false, initialLoadSize = 20)) {
-                ServerProductPagingSource(aiApiService = aiApiService, query = q)
+                ServerProductPagingSource(
+                    aiApiService = aiApiService,
+                    query = q,
+                    category = cat.ifBlank { null }
+                )
             }.flow
         }
         .cachedIn(viewModelScope)
@@ -182,14 +190,20 @@ class ProductViewModel @Inject constructor(
         productsExhausted = false
         viewModelScope.launch {
             try {
-                try { repository.syncProductsFromServer(maxPages = 1) } catch (_: Exception) { }
+                try {
+                    repository.syncProductsFromServer(maxPages = 1)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) { }
                 loadAllProducts()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) { }
             finally { _isRefreshing.value = false }
         }
     }
-    private var loadingMoreProducts = false
-    private var productsExhausted = false
+    @Volatile private var loadingMoreProducts = false
+    @Volatile private var productsExhausted = false
     private val _serverPageRevision = MutableStateFlow(0)
     val serverPageRevision: StateFlow<Int> = _serverPageRevision.asStateFlow()
     fun hasMoreServerProductPages(): Boolean = !productsExhausted && repository.hasMoreProductPages()
@@ -288,7 +302,15 @@ class ProductViewModel @Inject constructor(
         }
     }
     fun toggleFavorite(productId: String) {
-        viewModelScope.launch { engagementRepository.toggleFavorite(productId) }
+        viewModelScope.launch {
+            try {
+                engagementRepository.toggleFavorite(productId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ProductViewModel", "toggleFavorite failed", e)
+            }
+        }
     }
     fun toggleShowOnlyFavorites() {
         _showOnlyFavorites.value = !_showOnlyFavorites.value

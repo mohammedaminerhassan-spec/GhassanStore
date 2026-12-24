@@ -92,7 +92,7 @@ class SecureStorage @Inject constructor(
                     return prefs
                 } catch (e: Exception) {
                     last = e
-                    if (attempt < MAX_INIT_RETRIES) Thread.sleep(RETRY_BACKOFF_MS)
+                    if (attempt < MAX_INIT_RETRIES && !onMainThread()) Thread.sleep(RETRY_BACKOFF_MS)
                 }
             }
             secureBrokenUntilMs = System.currentTimeMillis() + BROKEN_BACKOFF_MS

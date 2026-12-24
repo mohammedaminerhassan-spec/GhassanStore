@@ -18,6 +18,20 @@ mod state;
 use error::ApiError;
 use state::AppState;
 
+fn url_host(origin: &str) -> Result<&str, ()> {
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .ok_or(())?;
+    let host_port = rest.split('/').next().ok_or(())?;
+    let host = host_port.split(':').next().ok_or(())?;
+    if host.is_empty() {
+        Err(())
+    } else {
+        Ok(host)
+    }
+}
+
 #[actix_web::main]
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
@@ -32,13 +46,22 @@ async fn main() -> anyhow::Result<()> {
                 let client = redis::Client::open(url.clone())?;
                 client.get_connection_manager().await
             };
-            match connect.await {
-                Ok(conn) => Some(conn),
-                Err(err) => {
+            // ConnectionManager retries unreachable hosts for minutes; cap the
+            // startup wait so a missing Redis never blocks the API from binding.
+            match tokio::time::timeout(std::time::Duration::from_secs(5), connect).await {
+                Ok(Ok(conn)) => Some(conn),
+                Ok(Err(err)) => {
                     if cfg.redis_required {
                         return Err(err).context("connecting to Redis (required)");
                     }
                     log::warn!("redis unavailable, continuing without it: {err}");
+                    None
+                }
+                Err(_elapsed) => {
+                    if cfg.redis_required {
+                        return Err(anyhow::anyhow!("connecting to Redis (required): timed out"));
+                    }
+                    log::warn!("redis unavailable (connect timed out), continuing without it");
                     None
                 }
             }
@@ -75,18 +98,34 @@ async fn main() -> anyhow::Result<()> {
         ws_senders: Arc::new(Mutex::new(HashMap::new())),
         paypal_token: Arc::new(Mutex::new(None)),
         fcm_token: Arc::new(Mutex::new(None)),
+        fcm_sa: Arc::new(Mutex::new(None)),
     });
 
     HttpServer::new(move || {
         let cors_origin = data.cfg.cors_origin.clone();
+        let is_prod = std::env::var("DEPLOY_ENV")
+            .map(|v| v.eq_ignore_ascii_case("prod") || v.eq_ignore_ascii_case("production"))
+            .unwrap_or(false);
         let cors = Cors::default()
             .allowed_origin_fn(move |origin, _req| {
                 let origin = origin.to_str().unwrap_or_default();
-                origin == cors_origin
-                    || origin.ends_with("ghassanstore.ma")
-                    || origin.contains("localhost")
-                    || origin.contains("ngrok")
-                    || origin.contains("trycloudflare")
+                let exact_match = origin == cors_origin
+                    || origin == "https://ghassanstore.ma"
+                    || origin == "https://www.ghassanstore.ma"
+                    || (origin.starts_with("https://") && origin.ends_with(".ghassanstore.ma"));
+                if exact_match {
+                    return true;
+                }
+                if !is_prod {
+                    if let Ok(parsed) = url_host(origin) {
+                        return parsed == "localhost"
+                            || parsed == "127.0.0.1"
+                            || parsed.ends_with(".ngrok-free.dev")
+                            || parsed.ends_with(".ngrok-free.app")
+                            || parsed.ends_with(".trycloudflare.com");
+                    }
+                }
+                false
             })
             .allowed_methods(vec!["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
             .allowed_headers(vec![
@@ -109,7 +148,7 @@ async fn main() -> anyhow::Result<()> {
             .app_data(web::PayloadConfig::new(17 * 1024 * 1024))
             .app_data(
                 web::JsonConfig::default()
-                    .limit(1024 * 1024)
+                    .limit(512 * 1024)
                     .error_handler(|_err, _req| {
                         actix_web::error::InternalError::new(
                             ApiError::BadRequest("invalid_json".to_string()),
@@ -138,6 +177,10 @@ async fn main() -> anyhow::Result<()> {
             )
             .wrap(middleware::Logger::default())
             .wrap(middleware::Compress::default())
+            .wrap(middleware::DefaultHeaders::new()
+                .add(("X-Content-Type-Options", "nosniff"))
+                .add(("X-Frame-Options", "DENY"))
+                .add(("Referrer-Policy", "no-referrer")))
             .wrap(cors)
             .configure(routes::health::router)
             .configure(routes::auth::router)
@@ -152,9 +195,37 @@ async fn main() -> anyhow::Result<()> {
             .configure(routes::social::router)
             .configure(routes::admin::router)
             .configure(routes::ai::router)
+            .service(
+                actix_files::Files::new(
+                    "/product",
+                    format!("{}/product", data.cfg.upload_dir),
+                )
+                .prefer_utf8(true),
+            )
+            .service(
+                actix_files::Files::new(
+                    "/reel",
+                    format!("{}/reel", data.cfg.upload_dir),
+                )
+                .prefer_utf8(true),
+            )
+            .service(
+                actix_files::Files::new(
+                    "/avatar",
+                    format!("{}/avatar", data.cfg.upload_dir),
+                )
+                .prefer_utf8(true),
+            )
+            .service(
+                actix_files::Files::new(
+                    "/comment",
+                    format!("{}/comment", data.cfg.upload_dir),
+                )
+                .prefer_utf8(true),
+            )
     })
     .workers(workers)
-    .keep_alive(Duration::from_secs(75))
+    .keep_alive(Duration::from_secs(30))
     .bind(&bind_addr)
     .with_context(|| format!("binding {bind_addr}"))?
     .run()

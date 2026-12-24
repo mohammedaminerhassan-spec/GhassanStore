@@ -44,15 +44,16 @@ fun EmailVerificationScreen(
     lang: AppLanguage = AppLanguage.ARABIC,
     viewModel: EmailVerificationViewModel = hiltViewModel()
 ) {
-    var enteredCode by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+    var enteredCode by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
     var resendAvailableAt by rememberSaveable(email) {
         mutableLongStateOf(System.currentTimeMillis() + 60_000L)
     }
     var resendTimer by remember { mutableIntStateOf(60) }
-    var attempts by remember { mutableIntStateOf(0) }
+    var attempts by rememberSaveable { mutableIntStateOf(0) }
     val canResend = resendTimer <= 0
     var verifying by remember { mutableStateOf(false) }
+    var lastSubmittedCode by rememberSaveable { mutableStateOf("") }
     var otpErrorTrigger by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val backInteractionSource = remember { MutableInteractionSource() }
@@ -164,7 +165,10 @@ fun EmailVerificationScreen(
             )
             val emailVerificationContext = androidx.compose.ui.platform.LocalContext.current
             LaunchedEffect(enteredCode) {
-                if (enteredCode.length == 6 && !verifying) {
+                // Auto-submit once per distinct code: after a failed attempt,
+                // editing back to the same 6 digits must not re-submit.
+                if (enteredCode.length == 6 && !verifying && enteredCode != lastSubmittedCode) {
+                    lastSubmittedCode = enteredCode
                     verifying = true
                     val ok = try {
                         viewModel.verifyEmail(email, enteredCode)
@@ -180,7 +184,10 @@ fun EmailVerificationScreen(
                     } else {
                         otpErrorTrigger++
                         attempts++
-                        error = if (!com.example.core.util.ConnectivityUtil.isOnline(emailVerificationContext)) {
+                        val offline = !com.example.core.util.ConnectivityUtil.isOnline(emailVerificationContext)
+                        // Allow retry of the same code once back online.
+                        if (offline) lastSubmittedCode = ""
+                        error = if (offline) {
                             Localization.getString("error_network", lang)
                                 .takeIf { it != "error_network" }
                                 ?: "لا يوجد اتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً."

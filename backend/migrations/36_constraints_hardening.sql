@@ -68,6 +68,10 @@ BEGIN
     END IF;
 END $$;
 
+-- Legacy (Drogon-created) merchants tables may lack fcm_platform: 01_schema
+-- declares it, 56 drops it again. Ensure it exists before constraining it.
+ALTER TABLE merchants ADD COLUMN IF NOT EXISTS fcm_platform TEXT DEFAULT 'android';
+
 DO $$
 DECLARE
     v_bad bigint := 0;

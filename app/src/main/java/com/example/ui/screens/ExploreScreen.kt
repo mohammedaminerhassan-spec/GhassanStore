@@ -96,9 +96,9 @@ fun ExploreScreen(
     val fallbackLang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val effectiveLang = lang ?: fallbackLang
     val reels = viewModel.pagedReels.collectAsLazyPagingItems()
+    LaunchedEffect(Unit) { viewModel.refreshReels() }
     val likedReelIds by viewModel.likedReelIds.collectAsStateWithLifecycle()
     val savedReelIds by viewModel.savedReelIds.collectAsStateWithLifecycle()
-    val reelReactions by viewModel.reelReactions.collectAsStateWithLifecycle()
     val reelsLoading by viewModel.reelsLoading.collectAsStateWithLifecycle()
     var showCommentsForReelId by remember { mutableStateOf<String?>(null) }
     var sharePayload by remember { mutableStateOf<com.example.ui.components.SharePayload?>(null) }
@@ -162,7 +162,7 @@ fun ExploreScreen(
                     state = pagerState,
                     modifier = Modifier.fillMaxSize(),
                     key = { pageIndex -> reels.peek(pageIndex)?.id ?: pageIndex },
-                    beyondViewportPageCount = 2,
+                    beyondViewportPageCount = 1,
                     pageSpacing = 0.dp
                 ) { pageIndex ->
                     val reel = reels[pageIndex] ?: return@VerticalPager
@@ -414,7 +414,7 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
                     modifier = Modifier
                         .size(88.dp)
                         .background(
-                            Brush.linearGradient(listOf(Brand, Color(0xFF4F46E5))),
+                            Brush.linearGradient(listOf(Brand, BrandLight)),
                             CircleShape
                         ),
                     contentAlignment = Alignment.Center
@@ -525,36 +525,20 @@ fun ReelFullScreenItem(
         if (!isActive) return@LaunchedEffect
         try { viewModel.reportReelViewOncePerDay(reel.id) } catch (_: Exception) {}
     }
-    var isPrepared by remember(reel.id, reel.videoUri) { mutableStateOf(false) }
+    var isPrepared by remember(reel.id, reel.videoUri, isActive) { mutableStateOf(false) }
     val hasValidVideo = remember(reel.videoUri) {
         reel.videoUri.isNotBlank() && !reel.videoUri.equals("null", ignoreCase = true)
     }
-    var mediaPlayer by remember(reel.id, reel.videoUri) { mutableStateOf<android.media.MediaPlayer?>(null) }
+    var activePlayer by remember(reel.id, reel.videoUri, isActive) {
+        mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null)
+    }
     val latestMuted by rememberUpdatedState(isMuted)
-    val reelVideoView = remember(reel.id, reel.videoUri) {
-        android.widget.VideoView(context).apply {
-            setOnPreparedListener { mp ->
-                mediaPlayer = mp
-                try { mp.isLooping = true } catch (_: Exception) {}
-                try { mp.setVolume(if (latestMuted) 0f else 1f, if (latestMuted) 0f else 1f) } catch (_: Exception) {}
-                isPrepared = true
-                if (isPlaying) start()
-            }
-            setOnErrorListener { _, _, _ ->
-                videoError = true
-                true
-            }
-            val resolvedVideoUrl = com.example.core.util.MediaUtils.resolveMediaUrl(reel.videoUri)
-            setVideoURI(Uri.parse(resolvedVideoUrl))
-        }
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    LaunchedEffect(isMuted, activePlayer) {
+        try { activePlayer?.volume = if (isMuted) 0f else 1f } catch (_: Exception) {}
     }
-    LaunchedEffect(isMuted, mediaPlayer) {
-        try { mediaPlayer?.setVolume(if (isMuted) 0f else 1f, if (isMuted) 0f else 1f) } catch (_: Exception) {}
-    }
-    DisposableEffect(reelVideoView, isActive) {
-        onDispose {
-            try { if (!isActive) reelVideoView.pause() } catch (_: Exception) {}
-        }
+    LaunchedEffect(isPlaying, activePlayer) {
+        try { activePlayer?.playWhenReady = isPlaying } catch (_: Exception) {}
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val latestIsActive by rememberUpdatedState(isActive)
@@ -592,19 +576,51 @@ fun ReelFullScreenItem(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
+                val resolvedVideoUrl = remember(reel.videoUri) {
+                    com.example.core.util.MediaUtils.resolveMediaUrl(reel.videoUri)
+                }
                 androidx.compose.ui.viewinterop.AndroidView(
-                    factory = { reelVideoView },
-                    update = { view ->
-                        try {
-                            if (isPlaying) {
-                                if (!view.isPlaying) view.start()
-                            } else if (view.isPlaying) {
-                                view.pause()
-                            }
-                        } catch (_: Exception) {}
+                    factory = { ctx ->
+                        val exoPlayer = com.example.data.media.ReelVideoCache.createReelPlayer(ctx).apply {
+                            volume = if (latestMuted) 0f else 1f
+                            addListener(object : androidx.media3.common.Player.Listener {
+                                override fun onPlaybackStateChanged(playbackState: Int) {
+                                    if (playbackState == androidx.media3.common.Player.STATE_READY) {
+                                        isPrepared = true
+                                    }
+                                }
+                                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                                    videoError = true
+                                }
+                            })
+                            setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(resolvedVideoUrl)))
+                            prepare()
+                            playWhenReady = latestIsPlaying
+                        }
+                        activePlayer = exoPlayer
+                        androidx.media3.ui.PlayerView(ctx).apply {
+                            useController = false
+                            resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            setKeepContentOnPlayerReset(true)
+                            player = exoPlayer
+                        }
                     },
-                    onRelease = { view ->
-                        try { view.pause(); view.stopPlayback() } catch (_: Exception) {}
+                    update = { playerView ->
+                        val p = playerView.player as? androidx.media3.exoplayer.ExoPlayer ?: return@AndroidView
+                        if (p.playWhenReady != isPlaying) {
+                            p.playWhenReady = isPlaying
+                        }
+                        val targetVol = if (isMuted) 0f else 1f
+                        if (p.volume != targetVol) {
+                            p.volume = targetVol
+                        }
+                    },
+                    onRelease = { playerView ->
+                        val p = playerView.player
+                        playerView.player = null
+                        try { p?.release() } catch (_: Exception) {}
+                        if (activePlayer === p) activePlayer = null
+                        isPrepared = false
                     },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -913,8 +929,11 @@ fun ReelFullScreenItem(
             ReelProgressBar(
                 isPrepared = isPrepared,
                 isPlaying = isPlaying,
-                getPositionMs = { runCatching { reelVideoView.currentPosition.toFloat() }.getOrDefault(0f) },
-                getDurationMs = { runCatching { reelVideoView.duration.toFloat() }.getOrDefault(1f) },
+                getPositionMs = { runCatching { activePlayer?.currentPosition?.toFloat() ?: 0f }.getOrDefault(0f) },
+                getDurationMs = {
+                    val d = runCatching { activePlayer?.duration ?: 1L }.getOrDefault(1L)
+                    if (d > 0L) d.toFloat() else 1f
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.dp)

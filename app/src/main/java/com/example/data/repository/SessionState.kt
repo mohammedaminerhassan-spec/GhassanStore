@@ -30,14 +30,15 @@ class SessionState(
     @Volatile private var pendingLocalClear: Job? = null
     private val clearGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val ownerLock = Any()
-    private fun enqueueClear(block: suspend () -> Unit): Job {
+    private val clearQueueLock = Any()
+    private fun enqueueClear(block: suspend () -> Unit): Job = synchronized(clearQueueLock) {
         val previous = pendingLocalClear
         val job = scope.launch(Dispatchers.IO) {
             try { previous?.join() } catch (_: Exception) {}
             try { block() } catch (_: Exception) {}
         }
         pendingLocalClear = job
-        return job
+        job
     }
     fun currentClearGeneration(): Long = clearGeneration.get()
     @Volatile private var cachedOwnerId: String? = null
@@ -120,6 +121,8 @@ class SessionState(
                 secureStorage.remove(StorageKeys.LOGGED_IN_PHONE)
                 secureStorage.remove(StorageKeys.LOGGED_IN_AVATAR)
                 secureStorage.remove(StorageKeys.LOGGED_IN_COVER)
+                secureStorage.remove(StorageKeys.LOGGED_IN_RESPONSE_TIME)
+                secureStorage.remove(StorageKeys.LOGGED_IN_PAYMENT_INFO)
                 secureStorage.remove(SecureStorage.KEY_USER_ID)
             }
             _sessionResolved.value = true
@@ -139,7 +142,14 @@ class SessionState(
         pendingLocalClear?.join()
     }
     fun updateCurrentUser(transform: (MerchantEntity?) -> MerchantEntity?) {
-        _currentUser.value = transform(_currentUser.value)
+        val updated = transform(_currentUser.value)
+        _currentUser.value = updated
+        // Keep owner-derived state in sync like setCurrentUser does; otherwise
+        // cachedOwnerId/orders owner go stale if the transform changes the id.
+        synchronized(ownerLock) {
+            cachedOwnerId = updated?.id?.takeIf { it.isNotBlank() }
+        }
+        try { ordersRepository.bindOwner(updated?.id) } catch (_: Exception) {}
     }
     private fun prefs(): SharedPreferences =
         context.getSharedPreferences("ghassanstore_cursor", Context.MODE_PRIVATE)

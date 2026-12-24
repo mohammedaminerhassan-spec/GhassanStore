@@ -13,12 +13,21 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material.icons.filled.Call
+import com.example.ui.components.liquidGlass
+import com.example.ui.theme.LocalAppColors
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -87,8 +96,15 @@ fun CallScreen(
     val callTypeStr = if (isVideo) "video" else "voice"
     var ended by remember { mutableStateOf(false) }
     var connected by remember { mutableStateOf(false) }
+    var pageLoaded by remember { mutableStateOf(false) }
+    var elapsedSeconds by remember { mutableIntStateOf(0) }
     var muted by remember { mutableStateOf(false) }
     var camOn by remember { mutableStateOf(isVideo) }
+    var iceServersJson by remember { mutableStateOf("[]") }
+    val latestIceServers by rememberUpdatedState(iceServersJson)
+    LaunchedEffect(Unit) {
+        iceServersJson = chatViewModel.fetchIceServersJson()
+    }
 
     fun finish(sendHangup: Boolean = true) {
         if (ended) return
@@ -133,8 +149,20 @@ fun CallScreen(
                     } catch (_: Exception) {
                         JSONObject()
                     }
-                    if (type == "answer") connected = true
                     chatViewModel.sendCallSignal(peerId, type, obj, callId, callTypeStr, channel)
+                }
+            }
+
+            @JavascriptInterface
+            fun onConnected() {
+                scope.launch { connected = true }
+            }
+
+            @JavascriptInterface
+            fun onStateChange(state: String) {
+                Log.d("CallWeb", "RTC state=$state")
+                if (state == "connected") {
+                    scope.launch { connected = true }
                 }
             }
 
@@ -163,22 +191,36 @@ fun CallScreen(
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     view?.evaluateJavascript(
-                        "window.CallConfig={video:$isVideo,initiator:${!isIncoming}}; if(window.startCall) window.startCall();",
+                        "window.CallConfig={video:$isVideo,initiator:${!isIncoming},iceServers:$latestIceServers}; if(window.startCall) window.startCall();",
                         null
                     )
+                    pageLoaded = true
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
             }
             addJavascriptInterface(bridge, "AndroidBridge")
-            loadUrl("file:///android_asset/call.html")
         }
     }
 
-    LaunchedEffect(webView) {
+    // Only load call.html once camera/mic permissions are granted; otherwise
+    // getUserMedia() fails immediately and hangs up the call.
+    LaunchedEffect(webView, permGranted) {
+        if (permGranted && webView.url.isNullOrBlank()) {
+            webView.loadUrl("file:///android_asset/call.html")
+        }
+    }
+
+    // Wait until call.html finishes loading so window.onCallSignal exists
+    // before draining buffered offer/ICE signals.
+    LaunchedEffect(webView, pageLoaded) {
+        if (!pageLoaded) return@LaunchedEffect
+        CallSession.drainPendingSignals(callId).forEach { sig ->
+            val js = "window.onCallSignal(${JSONObject.quote(sig.signalType)}, ${JSONObject.quote(sig.payload.toString())});"
+            webView.evaluateJavascript(js, null)
+        }
         CallSession.signals.collect { sig ->
             if (sig.callId == callId) {
-                if (sig.signalType == "answer") connected = true
                 val js = "window.onCallSignal(${JSONObject.quote(sig.signalType)}, ${JSONObject.quote(sig.payload.toString())});"
                 webView.evaluateJavascript(js, null)
             }
@@ -190,8 +232,22 @@ fun CallScreen(
         if (!connected && !ended) finish()
     }
 
+    LaunchedEffect(connected) {
+        if (!connected) return@LaunchedEffect
+        while (true) {
+            delay(1000)
+            elapsedSeconds++
+        }
+    }
+
     DisposableEffect(webView) {
         onDispose {
+            try { webView.evaluateJavascript("if(window.hangup) window.hangup();", null) } catch (_: Exception) {}
+            if (!ended) {
+                ended = true
+                chatViewModel.sendCallSignal(peerId, "hangup", JSONObject(), callId, callTypeStr, channel)
+                CallSession.clearIncoming(callId)
+            }
             try { webView.destroy() } catch (_: Exception) {}
         }
     }
@@ -222,12 +278,43 @@ fun CallScreen(
             }
         }
 
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(210.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                    )
+                )
+        )
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 48.dp),
+                .padding(top = 52.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Box(
+                modifier = Modifier
+                    .size(84.dp)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary)
+                        ),
+                        CircleShape
+                    )
+                    .border(2.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = peerInitial,
+                    color = Color.White,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(12.dp))
             Text(
                 text = peerName,
                 color = Color.White,
@@ -236,39 +323,66 @@ fun CallScreen(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = if (connected) peerName else Localization.getString("calling", lang),
+                text = when {
+                    connected -> String.format(java.util.Locale.US, "%02d:%02d", elapsedSeconds / 60, elapsedSeconds % 60)
+                    isIncoming -> Localization.getString(if (isVideo) "video_call" else "voice_call", lang)
+                    else -> Localization.getString("calling", lang)
+                },
                 color = Color.White.copy(alpha = 0.75f),
                 style = MaterialTheme.typography.bodyMedium
             )
         }
 
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(170.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+                    )
+                )
+        )
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 36.dp),
+                .padding(bottom = 40.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FloatingActionButton(
-                onClick = {
-                    muted = !muted
-                    webView.evaluateJavascript("window.toggleMute()", null)
-                },
-                shape = CircleShape,
-                modifier = Modifier.size(56.dp)
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (muted) Modifier.background(MaterialTheme.colorScheme.error, CircleShape)
+                        else Modifier.liquidGlass(CircleShape, LocalAppColors.current.glassFillStrong)
+                    )
+                    .clickable {
+                        muted = !muted
+                        webView.evaluateJavascript("window.toggleMute()", null)
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                Icon(if (muted) Icons.Default.MicOff else Icons.Default.Mic, contentDescription = null)
+                Icon(if (muted) Icons.Default.MicOff else Icons.Default.Mic, contentDescription = null, tint = Color.White)
             }
             if (isVideo) {
-                FloatingActionButton(
-                    onClick = {
-                        camOn = !camOn
-                        webView.evaluateJavascript("window.toggleCam()", null)
-                    },
-                    shape = CircleShape,
-                    modifier = Modifier.size(56.dp)
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .then(
+                            if (camOn) Modifier.liquidGlass(CircleShape, LocalAppColors.current.glassFillStrong)
+                            else Modifier.background(MaterialTheme.colorScheme.error, CircleShape)
+                        )
+                        .clickable {
+                            camOn = !camOn
+                            webView.evaluateJavascript("window.toggleCam()", null)
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(if (camOn) Icons.Default.Videocam else Icons.Default.VideocamOff, contentDescription = null)
+                    Icon(if (camOn) Icons.Default.Videocam else Icons.Default.VideocamOff, contentDescription = null, tint = Color.White)
                 }
             }
             FloatingActionButton(
@@ -300,45 +414,77 @@ fun IncomingCallOverlay(
         contentAlignment = Alignment.BottomCenter
     ) {
         Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            shape = RoundedCornerShape(28.dp),
+            colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.glassFillStrong),
+            border = androidx.compose.foundation.BorderStroke(1.dp, LocalAppColors.current.glassBorder)
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary)
+                            ),
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = session.peerInitial,
+                        color = Color.White,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
                 Text(
                     text = session.peerName,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = LocalAppColors.current.onBackground
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = Localization.getString(if (session.isVideo) "video_call" else "voice_call", lang),
-                    style = MaterialTheme.typography.bodyMedium
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LocalAppColors.current.onSurfaceMuted
                 )
-                Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                chatViewModel.respondCall(session.callId.toLongOrNull() ?: 0L, "decline")
-                                CallSession.clearIncoming(session.callId)
-                            }
-                        }
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(60.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.error)
+                            .clickable {
+                                scope.launch {
+                                    chatViewModel.respondCall(session.callId.toLongOrNull() ?: 0L, "decline")
+                                    CallSession.clearIncoming(session.callId)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(Localization.getString("decline_call", lang))
+                        Icon(Icons.Default.CallEnd, contentDescription = Localization.getString("decline_call", lang), tint = Color.White)
                     }
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                chatViewModel.respondCall(session.callId.toLongOrNull() ?: 0L, "accept")
-                                CallSession.clearIncoming(session.callId)
-                                onAccept(session)
-                            }
-                        }
+                    Box(
+                        modifier = Modifier
+                            .size(60.dp)
+                            .clip(CircleShape)
+                            .background(LocalAppColors.current.success)
+                            .clickable {
+                                scope.launch {
+                                    chatViewModel.respondCall(session.callId.toLongOrNull() ?: 0L, "accept")
+                                    CallSession.clearIncoming(session.callId)
+                                    onAccept(session)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(Localization.getString("accept_call", lang))
+                        Icon(Icons.Default.Call, contentDescription = Localization.getString("accept_call", lang), tint = Color.White)
                     }
                 }
             }

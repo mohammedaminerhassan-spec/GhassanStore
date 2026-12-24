@@ -29,7 +29,7 @@ pub struct ListParams {
 
 async fn load_reel(state: &AppState, id: &str) -> ApiResult<Value> {
     sqlx::query_scalar::<_, Value>(&format!(
-        "SELECT row_to_json(r) FROM (SELECT {REEL_COLUMNS} FROM reels r WHERE r.id = $1) r"
+        "SELECT row_to_json(r) FROM (SELECT {REEL_COLUMNS} FROM reels r WHERE r.id = $1 AND NOT r.is_deleted) r"
     ))
     .bind(id)
     .fetch_optional(&state.db)
@@ -51,14 +51,6 @@ pub async fn list(
         .filter(|v| !v.is_empty())
         .map(str::to_string);
     let cursor = params.cursor.as_deref().and_then(decode_cursor_ms_id);
-
-    let total: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM reels r WHERE NOT r.is_deleted AND r.is_visible \
-         AND r.moderation_status = 'approved' AND ($1::text IS NULL OR r.merchant_id = $1)",
-    )
-    .bind(&merchant_id)
-    .fetch_one(&state.db)
-    .await?;
 
     let rows: Vec<Value> = sqlx::query_scalar(&format!(
         "SELECT row_to_json(r) FROM (SELECT {REEL_COLUMNS} FROM reels r \
@@ -90,7 +82,7 @@ pub async fn list(
     };
 
     let mut response = HttpResponse::Ok();
-    response.insert_header(("X-Total-Count", total.to_string()));
+    response.insert_header(("Cache-Control", "public, max-age=15, stale-while-revalidate=60"));
     response.insert_header(("X-Has-More", has_more.to_string()));
     if let Some(cursor) = &next_cursor {
         response.insert_header(("X-Next-Cursor", cursor.clone()));
@@ -100,6 +92,7 @@ pub async fn list(
 
 #[derive(Deserialize)]
 pub struct ReelBody {
+    pub id: Option<String>,
     pub product_id: Option<String>,
     #[serde(alias = "productId")]
     pub product_id_camel: Option<String>,
@@ -130,6 +123,9 @@ pub struct ReelBody {
     pub duration_seconds_camel: Option<i64>,
     pub width: Option<i64>,
     pub height: Option<i64>,
+    pub moderation_frame_urls: Option<Vec<String>>,
+    #[serde(alias = "moderationFrameUrls")]
+    pub moderation_frame_urls_camel: Option<Vec<String>>,
 }
 
 fn pick<'a>(a: Option<&'a String>, b: Option<&'a String>) -> Option<&'a String> {
@@ -158,15 +154,42 @@ pub async fn create(
             .bind(&auth.id)
             .fetch_one(&state.db)
             .await?;
-    let id = Uuid::new_v4().to_string();
+    let id = match body.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(client_id) => {
+            if client_id.len() > 128
+                || !client_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            {
+                return Err(bad_request("invalid_id"));
+            }
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1)")
+                    .bind(client_id)
+                    .fetch_one(&state.db)
+                    .await?;
+            if exists {
+                return Err(ApiError::Conflict("reel_id_conflict".to_string()));
+            }
+            client_id.to_string()
+        }
+        None => Uuid::new_v4().to_string(),
+    };
     let product_id = pick(body.product_id.as_ref(), body.product_id_camel.as_ref())
         .filter(|s| !s.is_empty())
         .cloned();
+    let moderation_frames = body
+        .moderation_frame_urls
+        .clone()
+        .or_else(|| body.moderation_frame_urls_camel.clone())
+        .unwrap_or_default();
+    let moderation_frames_json =
+        serde_json::to_string(&moderation_frames).unwrap_or_else(|_| "[]".to_string());
     sqlx::query(
         "INSERT INTO reels (id, product_id, video_uri, thumbnail_uri, audio_uri, description, \
          title, category, language, media_type, mime_type, file_size, duration_seconds, width, \
-         height, merchant_id, merchant_name, merchant_avatar, moderation_status) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'approved')",
+         height, merchant_id, merchant_name, merchant_avatar, moderation_status, moderation_frame_urls) \
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'approved',$19)",
     )
     .bind(&id)
     .bind(product_id)
@@ -186,6 +209,7 @@ pub async fn create(
     .bind(&auth.id)
     .bind(&merchant_name)
     .bind(&merchant_avatar)
+    .bind(&moderation_frames_json)
     .execute(&state.db)
     .await?;
     let reel = load_reel(&state, &id).await?;
@@ -293,6 +317,27 @@ pub async fn delete(
     Ok(HttpResponse::Ok().json(json!({})))
 }
 
+// Bounded in-process fallback when Redis is unavailable so view counts are not
+// inflated by retries at 1 OCPU / 1 GB free-tier deployments.
+static VIEW_DEDUP: std::sync::OnceLock<
+    std::sync::Mutex<
+        std::collections::HashMap<(String, String), std::time::Instant>,
+    >,
+> = std::sync::OnceLock::new();
+
+fn memory_dedup_view(user_id: &str, reel_id: &str) -> bool {
+    let cache = VIEW_DEDUP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let now = std::time::Instant::now();
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() > 10_000 {
+        map.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_secs(600));
+        if map.len() > 10_000 {
+            map.clear();
+        }
+    }
+    map.insert((user_id.to_string(), reel_id.to_string()), now).is_none()
+}
+
 pub async fn record_view(
     state: web::Data<AppState>,
     auth: AuthUser,
@@ -302,6 +347,7 @@ pub async fn record_view(
     let id = path.into_inner();
     let _ = load_reel(&state, &id).await?;
     let mut counted = true;
+    let mut redis_ok = false;
     if let Some(mut conn) = state.redis.clone() {
         let acquired: Option<String> = redis::cmd("SET")
             .arg(format!("view:{}:{}", auth.id, id))
@@ -311,8 +357,14 @@ pub async fn record_view(
             .arg(86_400)
             .query_async(&mut conn)
             .await
-            .unwrap_or(None);
-        counted = acquired.is_some();
+            .ok();
+        if let Some(acquired) = acquired {
+            redis_ok = true;
+            counted = acquired.is_some();
+        }
+    }
+    if !redis_ok {
+        counted = memory_dedup_view(&auth.id, &id);
     }
     if counted {
         sqlx::query("UPDATE reels SET views_count = views_count + 1 WHERE id = $1")
@@ -320,7 +372,19 @@ pub async fn record_view(
             .execute(&state.db)
             .await?;
     }
-    Ok(HttpResponse::Ok().json(json!({"counted": counted})))
+    let views_count: i64 =
+        sqlx::query_scalar("SELECT views_count::bigint FROM reels WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&state.db)
+            .await?;
+    Ok(HttpResponse::Ok().json(json!({
+        "ok": true,
+        "counted": counted,
+        "deduped": !counted,
+        "queued": false,
+        "durable": true,
+        "views_count": views_count,
+    })))
 }
 
 pub fn router(cfg: &mut web::ServiceConfig) {

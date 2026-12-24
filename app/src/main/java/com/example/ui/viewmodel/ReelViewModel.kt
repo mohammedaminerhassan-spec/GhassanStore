@@ -78,7 +78,13 @@ class ReelViewModel @Inject constructor(
     }
     fun toggleLike(reelId: String, productId: String?) {
         viewModelScope.launch {
-            reelRepository.toggleReelLike(reelId, productId)
+            try {
+                reelRepository.toggleReelLike(reelId, productId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ReelViewModel", "toggleLike failed", e)
+            }
         }
     }
     fun clearError() { _error.value = null }
@@ -114,7 +120,13 @@ class ReelViewModel @Inject constructor(
     }
     fun retryReelUpload(reelId: String) {
         viewModelScope.launch {
-            reelRepository.retryReelUpload(reelId)
+            try {
+                reelRepository.retryReelUpload(reelId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("ReelViewModel", "retryReelUpload failed", e)
+            }
         }
     }
 }

@@ -244,19 +244,27 @@ class SocialStore(
     private fun isRemoteOrServerPath(u: String): Boolean =
         u.startsWith("http://") || u.startsWith("https://") ||
             u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
-    suspend fun flushAllPendingComments(ownerId: String) {
-        if (ownerId.isBlank()) return
+    suspend fun flushAllPendingComments(ownerId: String): Int {
+        if (ownerId.isBlank()) return 0
         val since = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
         val reelIds = try { shopDao.getOwnCommentReelIds(ownerId, since, limit = 50) }
             catch (_: Exception) { emptyList() }
+        var synced = 0
         for (reelId in reelIds) {
-            try { syncCommentsFromServer(reelId) } catch (_: Exception) {}
+            try {
+                syncCommentsFromServer(reelId)
+                synced++
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {}
         }
+        return synced
     }
-    suspend fun flushPendingDeletes(ownerId: String) {
-        if (ownerId.isBlank()) return
+    suspend fun flushPendingDeletes(ownerId: String): Int {
+        if (ownerId.isBlank()) return 0
         val pending = try { shopDao.getPendingDeletesForMerchant(ownerId, limit = 100) }
             catch (_: Exception) { emptyList() }
+        var deleted = 0
         for (item in pending) {
             val resp = try {
                 aiApiService.deleteReelComment(item.reelId, item.commentId)
@@ -265,8 +273,10 @@ class SocialStore(
             if (resp?.isSuccessful == true || resp?.code() == 404) {
                 try { shopDao.deleteCommentById(item.commentId) } catch (_: Exception) {}
                 try { shopDao.deletePendingDelete(item.id) } catch (_: Exception) {}
+                deleted++
             }
         }
+        return deleted
     }
 
     suspend fun addComment(reelId: String, commentText: String, imageUri: android.net.Uri? = null): com.example.data.database.CommentEntity {
@@ -274,7 +284,7 @@ class SocialStore(
         val commentId = java.util.UUID.randomUUID().toString()
         var uploadedImageUrl = ""
         var imageUploadFailed = false
-        if (imageUri != null) {
+        if (user != null && imageUri != null) {
             try {
                 val raw = media.uploadToCdn(imageUri.toString(), kind = "comment")
                 uploadedImageUrl = if (isRemoteOrServerPath(raw)) raw else ""
@@ -300,6 +310,13 @@ class SocialStore(
             imageUrl = if (imageUploadFailed) imageUri?.toString().orEmpty() else uploadedImageUrl
         )
         shopDao.insertComment(comment)
+        if (user == null) {
+            // Anonymous (session cleared mid-compose): keep the comment
+            // local-only. Posting it would attribute it server-side to a
+            // spoofable "guest_user" identity. (The auth gate normally
+            // prevents ever reaching here signed-out.)
+            return comment
+        }
         if (imageUploadFailed) {
             scheduleCommentRetry(reelId)
             return comment

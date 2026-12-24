@@ -12,16 +12,24 @@ pub mod products;
 pub mod reels;
 pub mod social;
 
-use actix_web::HttpRequest;
+use actix_web::{web, HttpRequest};
 
-/// Client IP for rate-limit keys (first forwarded hop behind nginx).
+/// Client IP for rate-limit keys. Only trusts X-Forwarded-For when explicitly
+/// enabled behind a trusted reverse proxy (`TRUST_PROXY_HEADERS=1`); otherwise a
+/// client could spoof the header to bypass every rate limit.
 pub fn client_ip(req: &HttpRequest) -> String {
-    if let Some(forwarded) = req.headers().get("x-forwarded-for") {
-        if let Ok(value) = forwarded.to_str() {
-            if let Some(first) = value.split(',').next() {
-                let first = first.trim();
-                if !first.is_empty() {
-                    return first.to_string();
+    let trusted = req
+        .app_data::<web::Data<crate::state::AppState>>()
+        .map(|s| s.cfg.trust_proxy_headers)
+        .unwrap_or(false);
+    if trusted {
+        if let Some(forwarded) = req.headers().get("x-forwarded-for") {
+            if let Ok(value) = forwarded.to_str() {
+                if let Some(first) = value.split(',').next() {
+                    let first = first.trim();
+                    if !first.is_empty() && first.parse::<std::net::IpAddr>().is_ok() {
+                        return first.to_string();
+                    }
                 }
             }
         }

@@ -51,9 +51,6 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 private val OtpPurple = Color(0xFF8B5CF6)
 private val OtpPurpleDeep = Color(0xFF7C3AED)
-fun normalizeMoroccanPhone(raw: String): String = com.example.core.util.normalizeMoroccanPhone(raw)
-fun isValidNormalizedPhone(normalized: String): Boolean =
-    com.example.core.util.isValidNormalizedPhone(normalized)
 @Composable
 fun OtpBoxes(
     otp: String,

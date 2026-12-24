@@ -13,13 +13,13 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import com.example.core.localization.AppLanguage
 private val DarkColorScheme = darkColorScheme(
     primary = BrandLight,
-    onPrimary = Color(0xFF1E1033),
-    primaryContainer = Color(0xFF3B1E8C),
-    onPrimaryContainer = Color(0xFFE9D8FF),
-    secondary = AccentLight,
-    onSecondary = Color(0xFF0A0060),
-    secondaryContainer = Color(0xFF1E1E6B),
-    onSecondaryContainer = Color(0xFFD8D8FF),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF1E3A8A),
+    onPrimaryContainer = Color(0xFFDBEAFE),
+    secondary = Color(0xFF94A3B8),
+    onSecondary = Color(0xFF0F172A),
+    secondaryContainer = Color(0xFF1E293B),
+    onSecondaryContainer = Color(0xFFE2E8F0),
     tertiary = GoldLight,
     onTertiary = Color(0xFF2D1B00),
     tertiaryContainer = Color(0xFF3D2800),
@@ -40,24 +40,24 @@ private val DarkColorScheme = darkColorScheme(
     surfaceContainerHigh = DarkSurfaceHigh,
     surfaceContainerHighest = DarkSurfaceHigh,
     surfaceBright = DarkSurfaceHigh,
-    surfaceDim = Color(0xFF101018),
+    surfaceDim = Color(0xFF080A0F),
     outline = DarkBorderBright,
     outlineVariant = DarkBorder,
     scrim = Color(0xFF000000),
-    inverseSurface = Color(0xFFE8EAFF),
-    inverseOnSurface = Color(0xFF0D0D1F),
-    inversePrimary = Color(0xFFA78BFA),
+    inverseSurface = Color(0xFFF1F5F9),
+    inverseOnSurface = Color(0xFF0F172A),
+    inversePrimary = Color(0xFF60A5FA),
     surfaceTint = BrandLight
 )
 private val LightColorScheme = lightColorScheme(
     primary = Brand,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFEDE0FF),
-    onPrimaryContainer = Color(0xFF21005E),
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
     secondary = Accent,
-    onSecondary = Color(0xFF0A0060),
-    secondaryContainer = Color(0xFFE0E0FF),
-    onSecondaryContainer = Color(0xFF0A0060),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE2E8F0),
+    onSecondaryContainer = Color(0xFF0F172A),
     tertiary = Gold,
     onTertiary = Color(0xFF2D1B00),
     tertiaryContainer = Color(0xFFFFF0C8),
@@ -81,9 +81,9 @@ private val LightColorScheme = lightColorScheme(
     surfaceDim = LightSurfaceVariant,
     outline = LightOnSurfaceMuted,
     outlineVariant = LightCardBorder,
-    inverseSurface = Color(0xFF111111),
-    inverseOnSurface = Color(0xFFF0EFFE),
-    inversePrimary = BrandDark,
+    inverseSurface = Color(0xFF0F172A),
+    inverseOnSurface = Color(0xFFF8FAFC),
+    inversePrimary = BrandLight,
     surfaceTint = Brand
 )
 @Composable
@@ -103,11 +103,9 @@ fun MyApplicationTheme(
         else -> LightColorScheme
     }
     val appColors = if (darkTheme) DarkAppColors else LightAppColors
-    val appStrings = remember(language) { buildAppStrings(language) }
     val layoutDirection = if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
     CompositionLocalProvider(
         LocalAppColors provides appColors,
-        LocalAppStrings provides appStrings,
         LocalLayoutDirection provides layoutDirection
     ) {
         MaterialTheme(

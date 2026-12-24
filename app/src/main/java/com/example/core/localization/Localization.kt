@@ -1062,7 +1062,8 @@ object Localization {
             "chat_delivered" to "Yettwazen",
             "chat_send_failed" to "Azen yuḥel",
             "chat_retry" to "Aḥawel tikelt",
-            "chat_delete_failed_message" to "Kkes izlan yuḥlen"
+            "chat_delete_failed_message" to "Kkes izlan yuḥlen",
+            "call_permission_required" to "Yettwaḥwaj tesriḥ n usiwel"
         )
     )
     fun getString(key: String, language: AppLanguage): String {

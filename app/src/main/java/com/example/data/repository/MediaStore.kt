@@ -16,6 +16,9 @@ class MediaStore(
     private val session: SessionState,
     private val storageClient: okhttp3.OkHttpClient
 ) {
+    // Set once the backend answers 501 to presign: skip the wasted round-trip
+    // on every subsequent upload in this process.
+    private val presignUnavailable = java.util.concurrent.atomic.AtomicBoolean(false)
     companion object {
         const val TAG = "MediaStore"
         internal fun isTransientUploadFailure(code: Int): Boolean =
@@ -43,7 +46,7 @@ class MediaStore(
             tempPath = null
         }
         try {
-            if (!privateMedia) {
+            if (!privateMedia && !presignUnavailable.get()) {
                 when (val direct = uploadDirect(fileUri, mimeType, onProgress, kind, existingPresignKey, existingPresignSize, onPresigned)) {
                     is DirectOutcome.Done -> return@withContext direct.url
                     is DirectOutcome.Failed -> {
@@ -63,6 +66,21 @@ class MediaStore(
             if (localPath.startsWith("file://")) {
                 localPath = Uri.parse(localPath).path ?: localPath
             }
+            // Downscale large photos before upload: multi-MB originals over weak
+            // connections were timing out (backend logged 400 aborts). Images
+            // above 1600px longest side are recompressed as JPEG q82 — typically
+            // 5-10x smaller at indistinguishable display quality.
+            var effectiveMime = mimeType
+            if (mimeType.startsWith("image/")) {
+                val src = java.io.File(localPath)
+                if (src.exists()) {
+                    downscaleImageFile(src)?.let { scaled ->
+                        tempPath = scaled.absolutePath
+                        localPath = scaled.absolutePath
+                        effectiveMime = "image/jpeg"
+                    }
+                }
+            }
             val file = java.io.File(localPath)
             if (!file.exists() || !file.isFile) return@withContext null
             if (file.length() <= 0L) return@withContext null
@@ -70,7 +88,7 @@ class MediaStore(
                 android.util.Log.w(TAG, "backend fallback upload refused: ${file.length()} bytes > 16MB cap")
                 return@withContext null
             }
-            val baseBody = file.asRequestBody(mimeType.toMediaTypeOrNull())
+            val baseBody = file.asRequestBody(effectiveMime.toMediaTypeOrNull())
             val requestFile: okhttp3.RequestBody =
                 if (onProgress != null) CountingRequestBody(baseBody, onProgress) else baseBody
             val body = okhttp3.MultipartBody.Part.createFormData("file", file.name, requestFile)
@@ -82,6 +100,49 @@ class MediaStore(
             null
         } finally {
             discardTemp()
+        }
+    }
+    private fun downscaleImageFile(source: java.io.File): java.io.File? {
+        var decoded: android.graphics.Bitmap? = null
+        var scaled: android.graphics.Bitmap? = null
+        return try {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(source.absolutePath, bounds)
+            val maxDim = 1600
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            if (maxOf(bounds.outWidth, bounds.outHeight) <= maxDim) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDim) sample *= 2
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            decoded = android.graphics.BitmapFactory.decodeFile(source.absolutePath, opts) ?: return null
+            val src = decoded!!
+            val scale = maxDim.toFloat() / maxOf(src.width, src.height)
+            scaled = if (scale < 1f) {
+                android.graphics.Bitmap.createScaledBitmap(
+                    src,
+                    (src.width * scale).toInt().coerceAtLeast(1),
+                    (src.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else src
+            val out = java.io.File(
+                MediaStorage.getTempDir(context),
+                "img_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(6)}.jpg"
+            )
+            out.outputStream().use { stream ->
+                scaled!!.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, stream)
+            }
+            if (out.length() > 0L && out.length() < source.length()) out else {
+                out.delete()
+                null
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (scaled != null && scaled !== decoded) scaled?.recycle()
+            decoded?.recycle()
         }
     }
     private suspend fun uploadDirect(
@@ -151,7 +212,7 @@ class MediaStore(
             discardTemp()
             return DirectOutcome.NotAvailable
         }
-        if (presign.code() == 501) { discardTemp(); return DirectOutcome.NotAvailable }
+        if (presign.code() == 501) { presignUnavailable.set(true); discardTemp(); return DirectOutcome.NotAvailable }
         if (!presign.isSuccessful) {
             discardTemp()
             return if (isTransientUploadFailure(presign.code())) {
@@ -295,14 +356,18 @@ class MediaStore(
                 val buffer = ByteArray(64 * 1024)
                 var remaining = length
                 while (true) {
+                    // Never write more than the declared contentLength: OkHttp rejects
+                    // bodies longer than declared (ProtocolException). If the source
+                    // stream is longer than length, truncate at length.
+                    if (length > 0 && remaining <= 0) break
                     val wanted =
-                        if (remaining > 0) minOf(buffer.size.toLong(), remaining).toInt() else buffer.size
+                        if (length > 0) minOf(buffer.size.toLong(), remaining).toInt() else buffer.size
                     val read = stream.read(buffer, 0, wanted)
                     if (read <= 0) break
                     sink.write(buffer, 0, read)
-                    if (remaining > 0) remaining -= read
+                    if (length > 0) remaining -= read
                 }
-                if (remaining > 0) throw java.io.IOException("stream ended $remaining bytes early")
+                if (length > 0 && remaining > 0) throw java.io.IOException("stream ended $remaining bytes early")
             }
         }
     }

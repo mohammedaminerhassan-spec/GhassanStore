@@ -155,12 +155,9 @@ object NetworkModule {
                 if (RefreshFailFast.isBlocked(refreshToken)) return@attempt null
                 val (newToken, nextRefresh) = performRefresh(refreshClient, refreshToken)
                     ?: return@attempt null
-                com.example.core.security.TokenStore.cacheToken(newToken)
                 val latest = secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN)
                 if (!latest.isNullOrBlank() && latest != sentToken && latest != newToken) {
-                    if (!nextRefresh.isNullOrBlank()) {
-                        com.example.core.security.TokenStore.persistRefreshToken(nextRefresh)
-                    }
+                    com.example.core.security.TokenStore.cacheToken(latest)
                     return@attempt latest
                 }
                 com.example.core.security.TokenStore.setTokenPair(newToken, nextRefresh)
@@ -185,7 +182,10 @@ object NetworkModule {
             .header("Accept", "application/json")
             .header("X-App-Version", BuildConfig.VERSION_NAME)
             .header("X-Platform", "android")
-            .apply { TunnelHeaders.apply(this, java.net.URI(BuildConfig.BASE_URL).host) }
+            .apply {
+                val host = runCatching { java.net.URI(BuildConfig.BASE_URL).host }.getOrNull()
+                TunnelHeaders.apply(this, host)
+            }
             .build()
         return try {
             client.newCall(request).execute().use { refreshResp ->
@@ -232,6 +232,7 @@ object NetworkModule {
         "/api/v1/auth/facebook-login",
         "/api/v1/auth/firebase-login",
         "/api/v1/auth/refresh",
+        "/api/v1/auth/request-email-verification",
         "/api/v1/auth/check-email",
         "/api/v1/auth/verify-email",
         "/api/v1/auth/request-password-reset",
@@ -286,6 +287,8 @@ object NetworkModule {
                     addInterceptor(HttpLoggingInterceptor().apply {
                         level = HttpLoggingInterceptor.Level.HEADERS
                         redactHeader("Authorization")
+                        redactHeader("Cookie")
+                        redactHeader("Set-Cookie")
                     })
                 }
             }

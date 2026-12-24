@@ -88,7 +88,7 @@ class ShopViewModel @Inject constructor(
             }
         }
     }
-    private var syncedUserId: String? = null
+    @Volatile private var syncedUserId: String? = null
     fun onSessionChanged(userId: String?) {
         val marker = userId?.takeIf { it.isNotBlank() } ?: return
         if (syncedUserId == marker) return
@@ -140,8 +140,8 @@ class ShopViewModel @Inject constructor(
         loadingMoreProducts = false
         loadingMoreReels = false
     }
-    private var loadingMoreMerchants = false
-    private var merchantsExhausted = false
+    @Volatile private var loadingMoreMerchants = false
+    @Volatile private var merchantsExhausted = false
     fun loadMoreMerchants() {
         if (loadingMoreMerchants || merchantsExhausted) return
         loadingMoreMerchants = true
@@ -158,8 +158,8 @@ class ShopViewModel @Inject constructor(
             }
         }
     }
-    private var loadingMoreProducts = false
-    private var productsExhausted = false
+    @Volatile private var loadingMoreProducts = false
+    @Volatile private var productsExhausted = false
     fun loadMoreProducts() {
         if (loadingMoreProducts || productsExhausted) return
         loadingMoreProducts = true
@@ -176,8 +176,8 @@ class ShopViewModel @Inject constructor(
             }
         }
     }
-    private var loadingMoreReels = false
-    private var reelsExhausted = false
+    @Volatile private var loadingMoreReels = false
+    @Volatile private var reelsExhausted = false
     fun loadMoreReels() {
         if (loadingMoreReels || reelsExhausted) return
         loadingMoreReels = true
@@ -234,7 +234,7 @@ class ShopViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                initialSyncDone = true
+                // Do NOT mark initial sync as done on failure; allow it to retry later.
                 _error.value = "تعذر تحميل الريلز، تحقق من الاتصال"
             } finally {
                 _reelsLoading.value = false
@@ -319,7 +319,10 @@ class ShopViewModel @Inject constructor(
                         prefs.edit().putLong(key, System.currentTimeMillis()).apply()
                     }
                 }
-            } catch (_: Exception) {}
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
     }
     suspend fun fetchReelById(reelId: String): Boolean =
@@ -357,27 +360,57 @@ class ShopViewModel @Inject constructor(
     suspend fun fetchProductById(productId: String): ProductEntity? =
         repository.fetchProductById(productId)
     fun toggleReelLike(reelId: String, productId: String?) { viewModelScope.launch {
-            val isLikedNow = engagementRepository.toggleLikedReel(reelId)
-            if (productId != null) {
-                val category = repository.fetchProductById(productId)?.category
-                if (category != null) {
-                    engagementRepository.updateLikedCategory(category, if (isLikedNow) 1 else -1)
+            try {
+                val isLikedNow = engagementRepository.toggleLikedReel(reelId)
+                if (productId != null) {
+                    val category = repository.fetchProductById(productId)?.category
+                    if (category != null) {
+                        engagementRepository.updateLikedCategory(category, if (isLikedNow) 1 else -1)
+                    }
                 }
+                repository.toggleReelLike(reelId, productId, isLikedNow)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("ShopViewModel", "toggleReelLike failed", e)
             }
-            repository.toggleReelLike(reelId, productId, isLikedNow)
         }
     }
     fun toggleFavoriteProduct(productId: String) {
-        viewModelScope.launch { engagementRepository.toggleFavorite(productId) }
+        viewModelScope.launch {
+            try {
+                engagementRepository.toggleFavorite(productId)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("ShopViewModel", "toggleFavoriteProduct failed", e)
+            }
+        }
     }
     fun toggleSavedReel(reelId: String) {
-        viewModelScope.launch { engagementRepository.toggleSavedReel(reelId) }
+        viewModelScope.launch {
+            try {
+                engagementRepository.toggleSavedReel(reelId)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("ShopViewModel", "toggleSavedReel failed", e)
+            }
+        }
     }
     fun getCommentsForReel(reelId: String): Flow<List<CommentEntity>> {
         return repository.getCommentsForReel(reelId)
     }
     fun syncCommentsFromServer(reelId: String) {
-        viewModelScope.launch { repository.syncCommentsFromServer(reelId) }
+        viewModelScope.launch {
+            try {
+                repository.syncCommentsFromServer(reelId)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                android.util.Log.w("ShopViewModel", "syncCommentsFromServer failed", e)
+            }
+        }
     }
     private val _pendingComments = MutableStateFlow<List<CommentEntity>>(emptyList())
     val pendingComments: StateFlow<List<CommentEntity>> = _pendingComments.asStateFlow()

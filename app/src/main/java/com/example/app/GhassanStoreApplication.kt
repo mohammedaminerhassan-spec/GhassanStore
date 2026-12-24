@@ -11,7 +11,6 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import okio.Path.Companion.toOkioPath
 import com.example.BuildConfig
-import com.example.core.di.CertPinning
 import com.example.core.security.TokenStore
 import com.example.data.sync.SyncManager
 import com.example.core.common.ApplicationScope
@@ -33,6 +32,8 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     @Inject
     @ApplicationScope
     lateinit var appScope: CoroutineScope
+    @Inject
+    lateinit var okHttpClient: OkHttpClient
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -40,8 +41,11 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         val baseUrl = BuildConfig.BASE_URL.trimEnd('/')
         val apiHost = baseUrl.toHttpUrlOrNull()?.host.orEmpty()
-        val okHttp = OkHttpClient.Builder()
-            .apply { CertPinning.build()?.let { certificatePinner(it) } }
+        // Share the singleton OkHttpClient's ConnectionPool, Dispatcher, HTTP/2,
+        // and CertificatePinner; disable OkHttp's HTTP cache so Coil's own
+        // DiskCache is the single source of truth for cached image bytes.
+        val okHttp = okHttpClient.newBuilder()
+            .cache(null)
             .addInterceptor { chain ->
                 val original = chain.request()
                 val url = original.url.toString()
@@ -57,7 +61,8 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
                     val isFirstPartyHost = apiHost.isNotEmpty() &&
                         targetUrl.host.equals(apiHost, ignoreCase = true)
                     if (isFirstPartyHost &&
-                        targetUrl.encodedPath.contains("/media/private/")
+                        targetUrl.encodedPath.contains("/media/private/") &&
+                        resolved.header("Authorization").isNullOrBlank()
                     ) {
                         val token = TokenStore.getToken()
                         if (!token.isNullOrBlank()) {
@@ -101,7 +106,12 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     private fun installCrashHandler() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            var writeCrashReport = true
             try {
+                writeCrashReport = getSharedPreferences("ghassanstore_ui_prefs", android.content.Context.MODE_PRIVATE)
+                    .getBoolean("crashlytics_enabled", true)
+            } catch (_: Throwable) { }
+            if (writeCrashReport) try {
                 val dir = java.io.File(filesDir, "crashes").apply { mkdirs() }
                 val stamp = java.text.SimpleDateFormat(
                     "yyyyMMdd-HHmmss-SSS", java.util.Locale.US

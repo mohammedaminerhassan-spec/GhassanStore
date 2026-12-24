@@ -46,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+private const val SUPPORT_EMAIL = "support@ghassanstore.ma"
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -404,12 +405,12 @@ fun SettingsScreen(
             Column {
                 SettingsRow(
                     title = Localization.getString("support_label", lang),
-                    subtitle = "support@ghassanstore.ma",
+                    subtitle = SUPPORT_EMAIL,
                     icon = Icons.Rounded.Email,
                     tint = MaterialTheme.colorScheme.error,
                     onClick = {
                         val intent = Intent(Intent.ACTION_SENDTO).apply {
-                            data = Uri.parse("mailto:support@ghassanstore.ma")
+                            data = Uri.parse("mailto:$SUPPORT_EMAIL")
                             putExtra(Intent.EXTRA_SUBJECT, "${Localization.getString("support_label", lang)} - Ghassanstore")
                         }
                         try {

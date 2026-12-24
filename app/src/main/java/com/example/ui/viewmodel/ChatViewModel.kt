@@ -42,7 +42,8 @@ data class ConversationUiModel(
 class ChatViewModel @Inject constructor(
     private val secureStorage: SecureStorage,
     private val wsClient: ChatWebSocketClient,
-    private val shopRepository: com.example.data.repository.ShopRepository
+    private val shopRepository: com.example.data.repository.ShopRepository,
+    private val authApiService: com.example.data.ai.remote.AuthApiService
 ) : ViewModel() {
     private val _conversations = MutableStateFlow<List<ConversationUiModel>>(emptyList())
     val conversations: StateFlow<List<ConversationUiModel>> = _conversations.asStateFlow()
@@ -92,7 +93,12 @@ class ChatViewModel @Inject constructor(
     @Volatile private var cachedMyId: String = try {
         secureStorage.getStringSafe(SecureStorage.KEY_USER_ID).orEmpty()
     } catch (_: Exception) { "" }
-    private val myId: String get() = cachedMyId
+    private val myId: String get() = cachedMyId.ifBlank {
+        // cachedMyId can still be blank right after process start (before the
+        // currentUser collector runs); fall back to the in-memory token store
+        // id so optimistic messages don't get a bogus "me" sender.
+        try { com.example.core.security.TokenStore.getUserId().orEmpty() } catch (_: Exception) { "" }
+    }
     val currentUserId: String get() = myId
     private val pendingKeyToTempId = java.util.concurrent.ConcurrentHashMap<String, String>()
     private fun registerPendingKey(tempId: String, conversationId: String) {
@@ -108,8 +114,6 @@ class ChatViewModel @Inject constructor(
         val millis = if (value < 100_000_000_000L) value * 1000L else value
         return formatTime(millis)
     }
-    private fun otherName(senderId: String): String =
-        if (senderId == myId) "أنا" else "—"
     private suspend fun handleNewMessage(event: ChatWsEvent.NewMessage) {
         var inserted = false
         try {
@@ -388,8 +392,9 @@ class ChatViewModel @Inject constructor(
     private fun idempotencyKeyFor(conversationId: String, tempId: String): String =
         java.util.UUID.nameUUIDFromBytes("$conversationId:$tempId".toByteArray(Charsets.UTF_8)).toString()
     private fun clearIdempotencyKey(conversationId: String, tempId: String) {
+        pendingKeyToTempId.remove(idempotencyKeyFor(conversationId, tempId))
     }
-    fun sendTextMessage(conversationId: String, text: String) {
+    fun sendTextMessage(conversationId: String, text: String, onResult: ((Boolean) -> Unit)? = null) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         val nowTime = formatTime(System.currentTimeMillis())
@@ -422,12 +427,15 @@ class ChatViewModel @Inject constructor(
             val idem = idempotencyKeyFor(conversationId, tempId)
             val sentOk = shopRepository.sendMessage(conversationId, clean, idem)
             if (!sentOk) {
+                clearIdempotencyKey(conversationId, tempId)
                 _messages.value = _messages.value.filterNot { it.id == tempId }
                 _error.value = "تعذر إرسال الرسالة حالياً"
+                onResult?.invoke(false)
                 return@launch
             }
             clearIdempotencyKey(conversationId, tempId)
-            try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+            try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
+            onResult?.invoke(true)
         }
     }
     suspend fun sendTextMessageAwait(conversationId: String, text: String, idempotencyKey: String = java.util.UUID.randomUUID().toString()): Boolean {
@@ -436,7 +444,7 @@ class ChatViewModel @Inject constructor(
         val idem = idempotencyKey
         val sentOk = shopRepository.sendMessage(conversationId, clean, idem)
         if (sentOk) {
-            try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (_: Exception) {}
+            try { shopRepository.syncMessagesFromServer(conversationId, 20) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) {}
         }
         return sentOk
     }
@@ -635,12 +643,36 @@ class ChatViewModel @Inject constructor(
             if (now - last < 2000L) return
             typingGate[conversationId] = now
         } else {
-            typingGate[conversationId] = 0L
+            // Remove instead of zeroing: the map is keyed by conversation and
+            // would otherwise grow unboundedly (zeroed entries are never pruned).
+            typingGate.remove(conversationId)
+        }
+        if (typingGate.size > 64) {
+            val cutoff = now - 30_000L
+            val stale = typingGate.entries.filter { it.value < cutoff }.map { it.key }
+            typingGate.keys.removeAll(stale.toSet())
         }
         wsClient.sendTyping(conversationId, isTyping)
     }
     fun markAsRead(conversationId: String) {
         wsClient.sendMarkRead(conversationId)
+    }
+    suspend fun fetchIceServersJson(): String {
+        return try {
+            val resp = authApiService.getIceServers()
+            if (!resp.isSuccessful) return "[]"
+            val arr = org.json.JSONArray()
+            resp.body()?.iceServers?.forEach { s ->
+                val o = org.json.JSONObject()
+                o.put("urls", org.json.JSONArray(s.urls))
+                s.username?.let { o.put("username", it) }
+                s.credential?.let { o.put("credential", it) }
+                arr.put(o)
+            }
+            arr.toString()
+        } catch (_: Exception) {
+            "[]"
+        }
     }
     suspend fun createCall(calleeId: String, callType: String): com.example.data.ai.remote.CallDto? =
         shopRepository.createCall(calleeId, callType)

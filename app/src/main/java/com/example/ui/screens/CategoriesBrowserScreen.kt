@@ -70,6 +70,7 @@ fun CategoriesBrowserScreen(
     var isFetching by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var retryTick by remember { mutableIntStateOf(0) }
+    var fetchFailed by remember { mutableStateOf(false) }
     val baseCategories = com.example.ui.state.CategoryConstants.ALL
 
     val allCategories = remember(localProducts, baseCategories) {
@@ -88,6 +89,7 @@ fun CategoriesBrowserScreen(
     LaunchedEffect(selectedCategory, searchQuery, retryTick) {
         delay(if (searchQuery.isBlank()) 50L else 280L)
         isFetching = true
+        fetchFailed = false
         try {
             val (fetched, cursor) = productViewModel.fetchCatalogProducts(
                 category = selectedCategory,
@@ -99,6 +101,9 @@ fun CategoriesBrowserScreen(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
+            // Surface network/parse failures instead of rendering them as
+            // "no products match" — the empty state shows an error + retry.
+            fetchFailed = true
         } finally {
             isFetching = false
         }
@@ -319,7 +324,7 @@ fun CategoriesBrowserScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(6) { index ->
+                        items(6, key = { "cat_shimmer_$it" }) { index ->
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -346,7 +351,7 @@ fun CategoriesBrowserScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = Localization.getString("catalog_empty_title", lang),
+                        text = if (fetchFailed) "تعذر تحميل المنتجات" else Localization.getString("catalog_empty_title", lang),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.onSurface,
@@ -354,7 +359,7 @@ fun CategoriesBrowserScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = Localization.getString("catalog_empty_subtitle", lang),
+                        text = if (fetchFailed) "تحقق من اتصالك بالإنترنت وحاول مجدداً" else Localization.getString("catalog_empty_subtitle", lang),
                         fontSize = 12.sp,
                         color = colors.onSurfaceMuted,
                         textAlign = TextAlign.Center

@@ -567,15 +567,11 @@ private fun AuthSegmentedTabs(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val tabWidth = maxWidth / 2
-            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            // Modifier.offset is layout-direction aware: a positive x moves
+            // toward the layout "end" side, which is where the second tab
+            // (login) sits in both LTR and RTL. Signup is the first tab.
             val pillOffset by animateDpAsState(
-                targetValue = if (isSignupMode) {
-                    0.dp
-                } else if (isRtl) {
-                    -tabWidth
-                } else {
-                    tabWidth
-                },
+                targetValue = if (isSignupMode) 0.dp else tabWidth,
                 animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
                 label = "pill_offset"
             )

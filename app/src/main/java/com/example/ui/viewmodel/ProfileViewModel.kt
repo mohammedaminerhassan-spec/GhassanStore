@@ -241,7 +241,8 @@ class ProfileViewModel @Inject constructor(
                         currency = dto.currency, logoUri = dto.logoUri, imagesUris = dto.imagesUris,
                         reelsUri = "", merchantId = dto.merchantId, merchantName = dto.merchantName,
                         merchantPhone = "", likes = dto.likes, rating = dto.rating,
-                        dateAdded = dto.dateAdded
+                        dateAdded = dto.dateAdded, isVisible = dto.isVisible ?: false,
+                        moderationStatus = dto.moderationStatus ?: "unknown"
                     ).resolved()
                 }
                 val (nextCursor, more) = parseCursorHeaders(resp.headers())
@@ -338,20 +339,15 @@ class ProfileViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 _error.value = userErrorString(e)
+            } finally {
+                _isUpdatingProfile.value = false
             }
-            _isUpdatingProfile.value = false
             onDone?.invoke(ok)
         }
     }
-    private var createConversationJob: Job? = null
-    private val pendingConversationCallbacks = mutableListOf<(String?) -> Unit>()
     fun createConversation(userId: String, otherUserName: String, otherUserAvatar: String, onComplete: (String?) -> Unit) {
-        synchronized(pendingConversationCallbacks) {
-            pendingConversationCallbacks.add(onComplete)
-            if (createConversationJob?.isActive == true) return
-        }
         _isCreatingConversation.value = true
-        createConversationJob = viewModelScope.launch {
+        viewModelScope.launch {
             var convId: String? = null
             try {
                 convId = shopRepository.getOrCreateConversation(userId, otherUserName, otherUserAvatar)
@@ -362,12 +358,7 @@ class ProfileViewModel @Inject constructor(
             } finally {
                 _isCreatingConversation.value = false
             }
-            val callbacks: List<(String?) -> Unit>
-            synchronized(pendingConversationCallbacks) {
-                callbacks = pendingConversationCallbacks.toList()
-                pendingConversationCallbacks.clear()
-            }
-            callbacks.forEach { it(convId) }
+            onComplete(convId)
         }
     }
     fun clearError() { _error.value = null }

@@ -8,8 +8,10 @@ use crate::auth::{require_active, AuthUser};
 use crate::error::{bad_request, not_found, ApiError, ApiResult};
 use crate::state::AppState;
 
-const ORDER_COLUMNS: &str = "o.id, o.buyer_id, o.merchant_id, o.product_id, o.quantity, \
-    o.unit_price, o.total_price, o.currency, o.status, o.idempotency_key, o.created_at, o.updated_at";
+const ORDER_COLUMNS: &str = "o.id, o.buyer_id, o.merchant_id, o.product_id, \
+    (SELECT p.title FROM products p WHERE p.id = o.product_id) AS product_title, \
+    o.quantity, o.unit_price, o.total_price, o.currency, o.status, o.idempotency_key, \
+    o.created_at, o.updated_at";
 
 #[derive(Deserialize)]
 pub struct CreateOrderRequest {
@@ -17,7 +19,6 @@ pub struct CreateOrderRequest {
     #[serde(alias = "productId")]
     pub product_id_camel: Option<String>,
     pub quantity: Option<i64>,
-    pub currency: Option<String>,
     pub idempotency_key: Option<String>,
     #[serde(alias = "idempotencyKey")]
     pub idempotency_key_camel: Option<String>,
@@ -83,23 +84,37 @@ pub async fn create(
         .fetch_optional(&state.db)
         .await?;
         if let Some(order) = existing {
-            return Ok(HttpResponse::Ok().json(order));
+            return Ok(HttpResponse::Ok().json(json!({"order": order, "duplicate": true})));
         }
     }
 
-    let product: Option<(String, f64, String)> = sqlx::query_as(
-        "SELECT merchant_id, price::float8, currency FROM products \
-         WHERE id = $1 AND NOT is_deleted AND is_visible AND moderation_status = 'approved'",
+    let mut tx = state.db.begin().await?;
+    let product: Option<(String, f64, String, i64)> = sqlx::query_as(
+        "SELECT merchant_id, price::float8, currency, quantity FROM products \
+         WHERE id = $1 AND NOT is_deleted AND is_visible AND moderation_status = 'approved' \
+         FOR UPDATE",
     )
     .bind(&product_id)
-    .fetch_optional(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
-    let Some((merchant_id, unit_price, currency)) = product else {
+    let Some((merchant_id, unit_price, currency, stock)) = product else {
         return Err(not_found("product_not_found"));
     };
-    let currency = body.currency.clone().unwrap_or(currency);
-    let total_price = unit_price * quantity as f64;
+    if merchant_id == auth.id {
+        return Err(bad_request("cannot_buy_own_product"));
+    }
+    if stock < quantity {
+        return Err(ApiError::Conflict("insufficient_stock".to_string()));
+    }
+    // Always use the product's authoritative currency and round to 2 decimals.
+    let total_price = ((unit_price * quantity as f64) * 100.0).round() / 100.0;
     let id = Uuid::new_v4().to_string();
+
+    sqlx::query("UPDATE products SET quantity = quantity - $2 WHERE id = $1")
+        .bind(&product_id)
+        .bind(quantity)
+        .execute(&mut *tx)
+        .await?;
 
     let result = sqlx::query(
         "INSERT INTO orders (id, buyer_id, merchant_id, product_id, quantity, unit_price, \
@@ -115,13 +130,14 @@ pub async fn create(
     .bind(total_price)
     .bind(&currency)
     .bind(&idempotency_key)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await;
 
     match result {
         Ok(_) => {
+            tx.commit().await?;
             let order = load_order(&state, &id).await?;
-            Ok(HttpResponse::Ok().json(order))
+            Ok(HttpResponse::Ok().json(json!({"order": order, "duplicate": false})))
         }
         Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
             // Concurrent duplicate submission: return the original order.
@@ -134,7 +150,7 @@ pub async fn create(
             .fetch_optional(&state.db)
             .await?
             .ok_or_else(|| ApiError::Conflict("payment_conflict".to_string()))?;
-            Ok(HttpResponse::Ok().json(existing))
+            Ok(HttpResponse::Ok().json(json!({"order": existing, "duplicate": true})))
         }
         Err(err) => Err(err.into()),
     }
@@ -204,14 +220,18 @@ pub async fn list(
          WHERE o.{party_column} = $1 ORDER BY o.created_at DESC, o.id DESC LIMIT $2 OFFSET $3) o"
     ))
     .bind(&auth.id)
-    .bind(limit)
+    .bind(limit + 1)
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    let has_more = rows.len() as i64 == limit;
+    let has_more = rows.len() as i64 > limit;
+    let mut items = rows;
+    if has_more {
+        items.truncate(limit as usize);
+    }
     let mut response = HttpResponse::Ok();
     response.insert_header(("Deprecation", "true"));
-    Ok(response.json(json!({"orders": rows, "hasMore": has_more})))
+    Ok(response.json(json!({"orders": items, "hasMore": has_more})))
 }
 
 pub async fn detail(
@@ -222,7 +242,7 @@ pub async fn detail(
     require_active(&state, &auth.id).await?;
     let order = load_order(&state, &path).await?;
     party_check(&order, &auth.id)?;
-    Ok(HttpResponse::Ok().json(order))
+    Ok(HttpResponse::Ok().json(json!({"order": order})))
 }
 
 #[derive(Deserialize)]
@@ -244,19 +264,62 @@ pub async fn update_status(
         return Err(bad_request("invalid_status"));
     }
     let id = path.into_inner();
-    let order = load_order(&state, &id).await?;
-    party_check(&order, &auth.id)?;
-    let is_merchant = order.get("merchant_id").and_then(Value::as_str) == Some(auth.id.as_str());
-    if !is_merchant && status != "cancelled" {
+    let mut tx = state.db.begin().await?;
+    use sqlx::Row;
+    let locked = sqlx::query(
+        "SELECT buyer_id, merchant_id, product_id, quantity, status FROM orders o \
+         WHERE o.id = $1 FOR UPDATE OF o",
+    )
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| not_found("order_not_found"))?;
+    let buyer_id: String = locked.try_get("buyer_id")?;
+    let locked_merchant: String = locked.try_get("merchant_id")?;
+    if buyer_id != auth.id && locked_merchant != auth.id {
+        drop(tx);
         return Err(ApiError::Forbidden("order_not_owned".to_string()));
+    }
+    let current_status: String = locked.try_get("status")?;
+    let current_status = current_status.to_lowercase();
+    if current_status == "delivered" || current_status == "cancelled" {
+        drop(tx);
+        return Err(ApiError::Conflict("order_already_final".to_string()));
+    }
+    let is_merchant = locked_merchant == auth.id;
+    if !is_merchant && (status != "cancelled" || current_status != "pending") {
+        drop(tx);
+        return Err(ApiError::Forbidden("order_not_owned".to_string()));
+    }
+    let allowed_transition = matches!(
+        (current_status.as_str(), status.as_str()),
+        ("pending", "confirmed")
+            | ("pending", "cancelled")
+            | ("confirmed", "shipped")
+            | ("confirmed", "cancelled")
+            | ("shipped", "delivered")
+    );
+    if !allowed_transition {
+        drop(tx);
+        return Err(bad_request("invalid_status_transition"));
     }
     sqlx::query("UPDATE orders SET status = $2 WHERE id = $1")
         .bind(&id)
         .bind(&status)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
+    if status == "cancelled" {
+        let pid: String = locked.try_get("product_id")?;
+        let qty: i32 = locked.try_get("quantity")?;
+        sqlx::query("UPDATE products SET quantity = quantity + $2 WHERE id = $1")
+            .bind(&pid)
+            .bind(qty)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     let updated = load_order(&state, &id).await?;
-    Ok(HttpResponse::Ok().json(updated))
+    Ok(HttpResponse::Ok().json(json!({"order": updated})))
 }
 
 pub fn router(cfg: &mut web::ServiceConfig) {

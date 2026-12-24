@@ -278,16 +278,10 @@ fun ForgotPasswordFlow(
                 }
             }
         } else {
-            val normalized = try {
-                normalizeMoroccanPhone(target)
-            } catch (_: Exception) {
-                ""
-            }
-            if (normalized.isBlank() || !isValidNormalizedPhone(normalized)) {
-                toast("أدخل رقم هاتف مغربي صحيح (مثال: 06XXXXXXXX)")
-                return
-            }
-            sendFirebaseSms(normalized, isResend = false)
+            // Backend password reset is email-based only: there is no server-side
+            // SMS verification token for phone numbers, so accepting an OTP here
+            // would always fail at verify-reset-code / reset-password.
+            toast("استعادة كلمة المرور متاحة حالياً عبر البريد الإلكتروني فقط", true)
         }
     }
     fun onResendClicked() {
@@ -308,16 +302,7 @@ fun ForgotPasswordFlow(
                 }
             }
         } else {
-            val normalized = try {
-                normalizeMoroccanPhone(target)
-            } catch (_: Exception) {
-                ""
-            }
-            if (!isValidNormalizedPhone(normalized)) {
-                toast("رقم الهاتف غير صالح")
-                return
-            }
-            sendFirebaseSms(normalized, isResend = true)
+            toast("استعادة كلمة المرور متاحة حالياً عبر البريد الإلكتروني فقط", true)
         }
     }
     fun onConfirmCodeClicked() {
@@ -490,15 +475,14 @@ fun ForgotPasswordFlow(
     }
 }
 @Composable private fun FpStepEmailPhone(identifier: String, onIdentifierChange: (String) -> Unit, isLoading: Boolean, onSend: () -> Unit) {
-    FpStepShell(Icons.Default.Email, "نسيت كلمة السر؟", "أدخل بريدك الإلكتروني أو رقم هاتفك — سنرسل لك رمزاً مؤقتاً") {
-        val isEmail = identifier.contains('@')
+    FpStepShell(Icons.Default.Email, "نسيت كلمة السر؟", "أدخل بريدك الإلكتروني — سنرسل لك رمزاً مؤقتاً") {
         FpOutlinedField(
             value = identifier,
             onValueChange = onIdentifierChange,
-            placeholder = "البريد الإلكتروني أو رقم الهاتف",
+            placeholder = "البريد الإلكتروني",
             leadingIcon = { Icon(Icons.Default.Email, null, tint = FpPurple.copy(.7f), modifier = Modifier.size(20.dp)) },
             keyboardOptions = KeyboardOptions(
-                keyboardType = if (isEmail) KeyboardType.Email else KeyboardType.Phone,
+                keyboardType = KeyboardType.Email,
                 imeAction = ImeAction.Done
             ),
             keyboardActions = KeyboardActions(onDone = { if (!isLoading) onSend() })

@@ -37,6 +37,7 @@ pub async fn initiate(
     body: web::Json<InitiateRequest>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
+    check_rate_limit(&state, "call", &auth.id, 10, 60).await?;
     let callee_id = body
         .callee_id
         .as_deref()
@@ -94,29 +95,36 @@ pub async fn initiate(
         "callId": id.to_string(),
     });
     crate::routes::chat_ws::push_to_user(&state, &callee_id, &incoming_frame.to_string());
-    crate::push::send_to_user(
-        &state,
-        &callee_id,
-        &caller_name,
-        if call_type == "video" {
-            "Incoming video call"
-        } else {
-            "Incoming voice call"
-        },
-        json!({
-            "type": "call_incoming",
-            "call_id": id.to_string(),
-            "channel": channel,
-            "call_type": call_type,
-            "actor_id": auth.id,
-            "actor_name": caller_name,
-            "actor_avatar": caller_avatar,
-        }),
-    )
-    .await;
+    let push_state = state.clone();
+    let push_callee = callee_id.clone();
+    let push_caller_name = caller_name.clone();
+    let push_body = if call_type == "video" {
+        "Incoming video call"
+    } else {
+        "Incoming voice call"
+    };
+    let push_data = json!({
+        "type": "call_incoming",
+        "call_id": id.to_string(),
+        "channel": channel,
+        "call_type": call_type,
+        "actor_id": auth.id,
+        "actor_name": caller_name,
+        "actor_avatar": caller_avatar,
+    });
+    tokio::spawn(async move {
+        crate::push::send_to_user(
+            &push_state,
+            &push_callee,
+            &push_caller_name,
+            push_body,
+            push_data,
+        )
+        .await;
+    });
 
     let call = load_call(&state, id).await?;
-    Ok(HttpResponse::Ok().json(call))
+    Ok(HttpResponse::Ok().json(json!({"call": call})))
 }
 
 #[derive(Deserialize)]
@@ -136,31 +144,41 @@ pub async fn respond(
     if call.get("callee_id").and_then(Value::as_str) != Some(auth.id.as_str()) {
         return Err(ApiError::Forbidden("forbidden".to_string()));
     }
-    match body.action.trim() {
+    let action = body.action.trim();
+    let updated_rows = match action {
         "accept" => {
             sqlx::query(
-                "UPDATE calls SET status = 'accepted', accepted_at = NOW() WHERE id = $1 AND status = 'ringing'",
+                "UPDATE calls SET status = 'accepted', accepted_at = NOW() \
+                 WHERE id = $1 AND status = 'ringing' \
+                   AND (ring_expires_at IS NULL OR ring_expires_at > NOW())",
             )
             .bind(id)
             .execute(&state.db)
-            .await?;
+            .await?
+            .rows_affected()
         }
         "decline" => {
             sqlx::query(
-                "UPDATE calls SET status = 'declined', ended_at = NOW() WHERE id = $1 AND status = 'ringing'",
+                "UPDATE calls SET status = 'declined', ended_at = NOW() \
+                 WHERE id = $1 AND status = 'ringing' \
+                   AND (ring_expires_at IS NULL OR ring_expires_at > NOW())",
             )
             .bind(id)
             .execute(&state.db)
-            .await?;
+            .await?
+            .rows_affected()
         }
         _ => return Err(bad_request("invalid_action")),
+    };
+    if updated_rows == 0 && call.get("status").and_then(Value::as_str) == Some("ringing") {
+        return Err(ApiError::Conflict("call_expired".to_string()));
     }
     let caller_id = call
         .get("caller_id")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    if !caller_id.is_empty() {
+    if updated_rows > 0 && !caller_id.is_empty() {
         let signal_type = if body.action.trim() == "accept" {
             "call_accepted"
         } else {
@@ -280,7 +298,17 @@ pub async fn agora_token(
         .or_else(|| body.channel_name.clone())
         .or_else(|| body.channel_name_camel.clone())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("call-{}", auth.id));
+        .ok_or_else(|| bad_request("invalid_channel"))?;
+    let authorized: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM calls WHERE channel = $1 AND (caller_id = $2 OR callee_id = $2))",
+    )
+    .bind(&channel)
+    .bind(&auth.id)
+    .fetch_one(&state.db)
+    .await?;
+    if !authorized {
+        return Err(ApiError::Forbidden("forbidden".to_string()));
+    }
     let uid = body.uid.unwrap_or(0);
     let publisher = !matches!(
         body.role.as_deref(),
@@ -390,15 +418,33 @@ fn build_agora_token(
     )
 }
 
+pub async fn ice_servers(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let mut servers = vec![
+        json!({"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun2.l.google.com:19302"]}),
+    ];
+    if !state.cfg.turn_urls.is_empty() {
+        if let (Some(username), Some(credential)) = (&state.cfg.turn_user, &state.cfg.turn_pass) {
+            servers.push(json!({
+                "urls": state.cfg.turn_urls,
+                "username": username,
+                "credential": credential,
+            }));
+        } else {
+            servers.push(json!({"urls": state.cfg.turn_urls}));
+        }
+    }
+    Ok(HttpResponse::Ok().json(json!({"iceServers": servers})))
+}
+
 pub fn router(cfg: &mut web::ServiceConfig) {
     cfg.route("/api/v1/calls/initiate", web::post().to(initiate))
+        .route("/api/v1/calls/ice-servers", web::get().to(ice_servers))
         .route("/api/v1/calls/{id}/respond", web::post().to(respond))
         .route("/api/v1/calls/{id}/end", web::post().to(end))
         .route("/api/v1/calls/history", web::get().to(history))
         .route("/api/v1/agora/token", web::post().to(agora_token));
-}
-
-// Helper kept for symmetry with the C++ service layer timestamps.
-pub fn now_ms() -> i64 {
-    Utc::now().timestamp_millis()
 }

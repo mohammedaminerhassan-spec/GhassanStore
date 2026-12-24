@@ -25,6 +25,7 @@ class SyncStore(
     private val flushMutex = Mutex()
     private fun isServerUrl(u: String): Boolean =
         u.startsWith("https://") ||
+            (com.example.BuildConfig.DEBUG && u.startsWith("http://")) ||
             u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
     private fun retryDelayMs(attempts: Int): Long {
         val exp = (1L shl attempts.coerceIn(0, 10)) * 60_000L

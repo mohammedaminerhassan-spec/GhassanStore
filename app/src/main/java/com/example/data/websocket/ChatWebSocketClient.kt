@@ -13,6 +13,7 @@ import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 sealed class ChatWsEvent {
@@ -88,8 +89,7 @@ class ChatWebSocketClient @Inject constructor(
     private var scope: CoroutineScope? = null
     @Volatile
     private var targetUrl: String = ""
-    @Volatile
-    private var reconnectAttempt = 0
+    private val reconnectAttempt = AtomicInteger(0)
     @Volatile
     private var hadConnectedBefore = false
     private val maxReconnectDelay = 30_000L
@@ -124,14 +124,19 @@ class ChatWebSocketClient @Inject constructor(
     var onReconnected: (() -> Unit)? = null
     fun connect(url: String) {
         if (currentToken().isNullOrBlank()) return
-        if (url.toHttpUrlOrNull() == null) {
+        val httpCandidate = when {
+            url.startsWith("wss://", ignoreCase = true) -> "https://" + url.substring(6)
+            url.startsWith("ws://", ignoreCase = true) -> "http://" + url.substring(5)
+            else -> url
+        }
+        if (httpCandidate.toHttpUrlOrNull() == null) {
             Log.w("ChatWS", "refusing to connect to an invalid WebSocket URL")
             return
         }
         if (targetUrl == url && webSocket != null && _connectionState.value) return
         targetUrl = url
         scope = appScope
-        reconnectAttempt = 0
+        reconnectAttempt.set(0)
         doConnect()
     }
     fun connectDefault() {
@@ -162,8 +167,8 @@ class ChatWebSocketClient @Inject constructor(
                 if (gen != generation.get()) return
                 _connectionState.value = true
                 _events.tryEmit(ChatWsEvent.Connected)
-                val wasReconnect = reconnectAttempt > 0 || hadConnectedBefore
-                reconnectAttempt = 0
+                val wasReconnect = reconnectAttempt.get() > 0 || hadConnectedBefore
+                reconnectAttempt.set(0)
                 hadConnectedBefore = true
                 val snapshot: List<String> = synchronized(subscribedConversations) {
                     subscribedConversations.toList()
@@ -182,6 +187,7 @@ class ChatWebSocketClient @Inject constructor(
                 }
             }
             override fun onMessage(ws: WebSocket, text: String) {
+                if (gen != generation.get()) return
                 try {
                     val json = JSONObject(text)
                     val type = json.optString("type", "")
@@ -228,7 +234,6 @@ class ChatWebSocketClient @Inject constructor(
                             val codeField = json.optString("code", "")
                             if (errField == "unauthorized" || codeField == "unauthorized") {
                                 _events.tryEmit(ChatWsEvent.AuthExpired)
-                                scheduleReconnect()
                             } else if (codeField.isNotBlank()) {
                                 val detail = json.optString("reason", "")
                                     .ifBlank { json.optString("message", "") }
@@ -264,7 +269,6 @@ class ChatWebSocketClient @Inject constructor(
                 _connectionState.value = false
                 if (response?.code == 401) {
                     _events.tryEmit(ChatWsEvent.AuthExpired)
-                    scheduleReconnect()
                     return
                 }
                 _events.tryEmit(ChatWsEvent.Disconnected)
@@ -276,7 +280,6 @@ class ChatWebSocketClient @Inject constructor(
                 _connectionState.value = false
                 if (code == 4401) {
                     _events.tryEmit(ChatWsEvent.AuthExpired)
-                    scheduleReconnect()
                     return
                 }
                 _events.tryEmit(ChatWsEvent.Disconnected)
@@ -426,7 +429,7 @@ class ChatWebSocketClient @Inject constructor(
         if (currentToken().isNullOrBlank()) return
         reconnectJob?.cancel()
         val delay = calculateBackoff()
-        reconnectAttempt++
+        reconnectAttempt.incrementAndGet()
         val gen = generation.get()
         reconnectJob = scope?.launch {
             while (true) {
@@ -445,7 +448,7 @@ class ChatWebSocketClient @Inject constructor(
     }
     private fun calculateBackoff(): Long {
         val base = 1_000L
-        val exponential = base * (1L shl reconnectAttempt.coerceAtMost(5))
+        val exponential = base * (1L shl reconnectAttempt.get().coerceAtMost(5))
         return (exponential.coerceAtMost(maxReconnectDelay)
             + kotlin.random.Random.nextLong(0L, 1_000L))
             .coerceAtMost(maxReconnectDelay + 1_000L)
@@ -456,7 +459,7 @@ class ChatWebSocketClient @Inject constructor(
         reconnectJob = null
         try { webSocket?.close(1000, "User disconnected") } catch (_: Throwable) {}
         webSocket = null
-        reconnectAttempt = 0
+        reconnectAttempt.set(0)
         hadConnectedBefore = false
         _connectionState.value = false
     }
@@ -474,7 +477,7 @@ class ChatWebSocketClient @Inject constructor(
     fun onAppForeground() {
         if (!targetUrl.isNullOrBlank() && webSocket == null &&
             !currentToken().isNullOrBlank()) {
-            reconnectAttempt = 0
+            reconnectAttempt.set(0)
             doConnect()
         }
     }

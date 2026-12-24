@@ -28,14 +28,12 @@ class DraftRepository @Inject constructor(
     private val persistLock = Any()
     private val generation = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var persistJob: kotlinx.coroutines.Job? = null
-    @Volatile private var loaded = false
 
     init {
         persistScope.launch {
             val restored = loadDraft()
             synchronized(persistLock) {
                 if (_draftState.value == DraftState()) _draftState.value = restored
-                loaded = true
             }
         }
     }
@@ -95,15 +93,18 @@ class DraftRepository @Inject constructor(
         persistJob?.cancel()
         persistJob = null
         _draftState.value = DraftState()
-        try {
-            synchronized(persistLock) {
-                secureStorage.remove(StorageKeys.DRAFT_TITLE)
-                secureStorage.remove(StorageKeys.DRAFT_PRICE)
-                secureStorage.remove(StorageKeys.DRAFT_VIDEO_URL)
-                secureStorage.remove(StorageKeys.DRAFT_DESCRIPTION)
-                secureStorage.remove(StorageKeys.DRAFT_CATEGORY_INDEX)
-            }
-        } catch (_: Exception) {}
+        // Encrypted-storage removes are disk I/O: keep them off the caller's thread.
+        persistScope.launch {
+            try {
+                synchronized(persistLock) {
+                    secureStorage.remove(StorageKeys.DRAFT_TITLE)
+                    secureStorage.remove(StorageKeys.DRAFT_PRICE)
+                    secureStorage.remove(StorageKeys.DRAFT_VIDEO_URL)
+                    secureStorage.remove(StorageKeys.DRAFT_DESCRIPTION)
+                    secureStorage.remove(StorageKeys.DRAFT_CATEGORY_INDEX)
+                }
+            } catch (_: Exception) {}
+        }
     }
     suspend fun flush() {
         persistJob?.cancel()

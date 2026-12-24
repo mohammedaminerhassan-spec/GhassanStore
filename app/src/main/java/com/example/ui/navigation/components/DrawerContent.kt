@@ -36,8 +36,6 @@ import com.example.data.database.MerchantEntity
 import com.example.ui.navigation.Screen
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.AuthViewModel
-import com.example.ui.viewmodel.ProfileViewModel
-import com.example.ui.viewmodel.ProductViewModel
 @Composable
 fun DrawerContent(
     authViewModel: AuthViewModel,

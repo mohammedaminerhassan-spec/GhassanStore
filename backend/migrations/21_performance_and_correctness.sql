@@ -32,14 +32,19 @@ DECLARE
     current_type TEXT;
     v_bad BIGINT;
 BEGIN
-    SELECT count(*) INTO v_bad
-    FROM notifications
-    WHERE metadata_json IS NOT NULL
-      AND metadata_json <> ''
-      AND NOT (metadata_json ~ '^\s*[\[{]');
     SELECT data_type INTO current_type
     FROM information_schema.columns
     WHERE table_name = 'notifications' AND column_name = 'metadata_json';
+    -- Only inspect row contents for text columns: on json/jsonb columns the
+    -- '' comparison itself fails ('' is not valid JSON). Legacy Drogon DBs
+    -- already created this column as jsonb.
+    IF current_type NOT IN ('jsonb', 'json') THEN
+        SELECT count(*) INTO v_bad
+        FROM notifications
+        WHERE metadata_json IS NOT NULL
+          AND metadata_json::text <> ''
+          AND NOT (metadata_json::text ~ '^\s*[\[{]');
+    END IF;
     -- Only convert when the table is actually clean. If it is not, leave the
     -- column as TEXT and let 25_notifications_jsonb_safety.sql quarantine the
     -- bad rows and perform the cast.

@@ -112,6 +112,10 @@ interface AiApiService {
     suspend fun verifyEmail(
         @Body request: VerifyEmailRequestDto
     ): Response<VerifyEmailResponseDto>
+    @POST("api/v1/auth/request-email-verification")
+    suspend fun requestEmailVerification(
+        @Body request: com.example.data.ai.dto.RequestEmailVerificationRequestDto
+    ): Response<com.example.data.ai.dto.OkResponseDto>
     @GET("api/v1/users")
     suspend fun getMerchants(
         @Query("page") page: Int? = null,

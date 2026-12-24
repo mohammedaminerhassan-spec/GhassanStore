@@ -49,6 +49,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.example.R
 import com.example.core.localization.Localization
+import com.example.ui.components.AppRadius
+import com.example.ui.components.GsTextField
 import com.example.ui.theme.Brand
 import com.example.ui.theme.BrandLight
 import com.example.ui.theme.LocalAppColors
@@ -74,7 +76,7 @@ fun ProfessionalModeScreen(
     var isSubmitting by remember { mutableStateOf(false) }
     var nameError by remember { mutableStateOf<String?>(null) }
     val scrollState = rememberScrollState()
-    val nameFocusRequester = androidx.compose.ui.focus.FocusRequester()
+    val nameFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
     var storeName by androidx.compose.runtime.saveable.rememberSaveable(user?.id) { mutableStateOf(user?.name.orEmpty()) }
     var storeDescription by androidx.compose.runtime.saveable.rememberSaveable(user?.id) { mutableStateOf(user?.storeDescription.orEmpty()) }
@@ -99,14 +101,26 @@ fun ProfessionalModeScreen(
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
-            avatarUri = uri.toString()
-            formEdited = true
+            // Persist immediately: GetContent grants are temporary, and a raw
+            // content:// string in saveable state is unreadable after process death.
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val copied = com.example.data.media.MediaStorage.copyUriToPersistent(context, uri, "profile_avatar")
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    avatarUri = copied
+                    formEdited = true
+                }
+            }
         }
     }
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
-            coverUri = uri.toString()
-            formEdited = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val copied = com.example.data.media.MediaStorage.copyUriToPersistent(context, uri, "profile_cover")
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    coverUri = copied
+                    formEdited = true
+                }
+            }
         }
     }
     if (showSubmitLeaveConfirm) {
@@ -314,10 +328,13 @@ fun ProfessionalModeScreen(
                             )
                         } else {
                             Text(
-                                text = Localization.getString("pro_mode_switch_btn", lang),
+                                text = Localization.getString(
+                                    if (alreadyPro) "pro_mode_update_btn" else "pro_mode_switch_btn",
+                                    lang
+                                ),
                                 color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -405,21 +422,21 @@ fun ProfessionalModeScreen(
                 ) {
                         Text(
                             text = Localization.getString("pro_setup_card_title", lang),
+                            style = MaterialTheme.typography.titleMedium,
                             color = LocalAppColors.current.onBackground,
-                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(130.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(AppRadius.md))
                                 .background(LocalAppColors.current.surfaceVariant)
                                 .clickable { coverPicker.launch("image/*") }
                         ) {
                             if (coverUri.isNotBlank()) {
                                 AsyncImage(
-                                    model = coverUri,
+                                    model = com.example.core.util.MediaUtils.resolveMediaUrl(coverUri),
                                     contentDescription = Localization.getString("pro_cover_label", lang),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -429,11 +446,11 @@ fun ProfessionalModeScreen(
                                     modifier = Modifier.align(Alignment.Center),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = BrandLight)
+                                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     Text(
                                         text = Localization.getString("pro_cover_label", lang),
-                                        color = LocalAppColors.current.onSurfaceMuted,
-                                        fontSize = 12.sp
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = LocalAppColors.current.onSurfaceMuted
                                     )
                                 }
                             }
@@ -444,13 +461,13 @@ fun ProfessionalModeScreen(
                                     .size(64.dp)
                                     .clip(CircleShape)
                                     .background(LocalAppColors.current.surfaceHigh)
-                                    .border(2.dp, BrandLight, CircleShape)
+                                    .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
                                     .clickable { avatarPicker.launch("image/*") },
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (avatarUri.isNotBlank()) {
                                     AsyncImage(
-                                        model = avatarUri,
+                                        model = com.example.core.util.MediaUtils.resolveMediaUrl(avatarUri),
                                         contentDescription = Localization.getString("pro_avatar_label", lang),
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
@@ -461,66 +478,40 @@ fun ProfessionalModeScreen(
                             }
                         }
 
-                        OutlinedTextField(
+                        GsTextField(
                             value = storeName,
                             onValueChange = { storeName = it; nameError = null; formEdited = true },
-                            label = { Text(Localization.getString("pro_store_name_label", lang)) },
+                            label = Localization.getString("pro_store_name_label", lang),
                             singleLine = true,
                             isError = nameError != null,
-                            supportingText = nameError?.let { { Text(it, color = MaterialTheme.colorScheme.error) } },
+                            errorText = nameError,
                             modifier = Modifier.fillMaxWidth()
                                 .bringIntoViewRequester(bringIntoViewRequester)
                                 .focusRequester(nameFocusRequester)
-                                .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = LocalAppColors.current.onBackground,
-                                unfocusedTextColor = LocalAppColors.current.onBackground,
-                                focusedBorderColor = BrandLight,
-                                unfocusedBorderColor = LocalAppColors.current.border,
-                                focusedLabelColor = BrandLight,
-                                unfocusedLabelColor = LocalAppColors.current.onSurfaceMuted
-                            )
+                                .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } }
                         )
 
-                        OutlinedTextField(
+                        GsTextField(
                             value = storeDescription,
                             onValueChange = { storeDescription = it; formEdited = true },
-                            label = { Text(Localization.getString("pro_store_desc_label", lang)) },
-                            minLines = 2,
+                            label = Localization.getString("pro_store_desc_label", lang),
+                            singleLine = false,
+                            minHeight = 96.dp,
                             maxLines = 4,
                             modifier = Modifier.fillMaxWidth()
                                 .bringIntoViewRequester(bringIntoViewRequester)
-                                .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = LocalAppColors.current.onBackground,
-                                unfocusedTextColor = LocalAppColors.current.onBackground,
-                                focusedBorderColor = BrandLight,
-                                unfocusedBorderColor = LocalAppColors.current.border,
-                                focusedLabelColor = BrandLight,
-                                unfocusedLabelColor = LocalAppColors.current.onSurfaceMuted
-                            )
+                                .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } }
                         )
 
-                        OutlinedTextField(
+                        GsTextField(
                             value = storeAddress,
                             onValueChange = { storeAddress = it; formEdited = true },
-                            label = { Text(Localization.getString("pro_store_location_label", lang)) },
-                            leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null, tint = BrandLight) },
+                            label = Localization.getString("pro_store_location_label", lang),
+                            leadingIcon = Icons.Default.LocationOn,
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                                 .bringIntoViewRequester(bringIntoViewRequester)
-                                .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
-                            shape = RoundedCornerShape(14.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = LocalAppColors.current.onBackground,
-                                unfocusedTextColor = LocalAppColors.current.onBackground,
-                                focusedBorderColor = BrandLight,
-                                unfocusedBorderColor = LocalAppColors.current.border,
-                                focusedLabelColor = BrandLight,
-                                unfocusedLabelColor = LocalAppColors.current.onSurfaceMuted
-                            )
+                                .onFocusEvent { if (it.isFocused) scope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } }
                         )
                     }
             }

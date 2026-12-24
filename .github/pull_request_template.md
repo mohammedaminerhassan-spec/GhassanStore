@@ -11,8 +11,8 @@
 
 - [ ] Android app (`app/`)
 - [ ] Backend (`backend/src/`)
-- [ ] Database schema or migrations (`backend/database/`)
-- [ ] Infrastructure (Docker, NGINX, Compose, scripts)
+- [ ] Database schema or migrations (`backend/migrations/`)
+- [ ] Infrastructure (Docker, Compose, CI)
 - [ ] Documentation or community files
 
 ## Testing performed

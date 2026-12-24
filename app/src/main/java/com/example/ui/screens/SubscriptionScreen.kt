@@ -137,7 +137,12 @@ fun SubscriptionScreen(
         val yearlySaves = monthly != null && yearly != null && monthly.price * MONTHS_PER_YEAR > yearly.price
         val recommendedId = if (yearlySaves) yearly?.id else monthly?.id
         serverPlans.mapNotNull { sp ->
-            val local = PLANS.firstOrNull { it.id == sp.id }
+            val localId = when (sp.id) {
+                "monthly" -> "premium_monthly"
+                "yearly" -> "premium_yearly"
+                else -> sp.id
+            }
+            val local = PLANS.firstOrNull { it.id == localId }
             Plan(
                 id = sp.id,
                 title = sp.name.ifBlank { local?.title ?: sp.id },
@@ -148,7 +153,17 @@ fun SubscriptionScreen(
                     "year" -> "${sp.currency} / سنة"
                     else -> local?.period ?: ""
                 },
-                badge = local?.badge,
+                // Savings badge must reflect the SERVER prices actually shown,
+                // not the hardcoded local constants (which may not match).
+                badge = when {
+                    sp.interval == "year" && monthly != null && monthly.price * MONTHS_PER_YEAR > sp.price -> {
+                        val savesMad = monthly.price * MONTHS_PER_YEAR - sp.price
+                        val savesPct = (savesMad / (monthly.price * MONTHS_PER_YEAR) * 100).roundToInt()
+                        "توفير ${savesMad.toInt()} درهم — $savesPct% خصم"
+                    }
+                    sp.interval == "month" -> local?.badge
+                    else -> null
+                },
                 features = sp.features.ifEmpty { local?.features ?: emptyList() },
                 recommended = sp.id == recommendedId
             )
@@ -373,8 +388,8 @@ fun SubscriptionScreen(
 @Composable
 private fun ActiveSubscriptionCard(planId: String, onCancel: () -> Unit) {
     val name = when (planId) {
-        "premium_monthly" -> "الاحترافية الشهرية"
-        "premium_yearly" -> "المؤسسة السنوية"
+        "premium_monthly", "monthly" -> "الاحترافية الشهرية"
+        "premium_yearly", "gold_yearly", "yearly" -> "المؤسسة السنوية"
         else -> planId.ifBlank { "الخطة المهنية" }
     }
     GsCard(containerColor = MaterialTheme.colorScheme.primaryContainer) {
@@ -565,7 +580,7 @@ private fun PaymentConfirmationDialog(plan: Plan, isInFlight: Boolean = false, o
                         SummaryRow("الخطة", plan.title)
                         SummaryRow("المبلغ الإجمالي", "${plan.price} ${plan.period}")
                         SummaryRow("طريقة الدفع", "PayPal (آمن)")
-                        SummaryRow("الفوترة", if (plan.id == "premium_monthly") "شهرية متجددة" else "سنوية متجددة")
+                        SummaryRow("الفوترة", if (plan.id == "premium_monthly" || plan.id == "monthly") "شهرية متجددة" else "سنوية متجددة")
                     }
                 }
                 Row(

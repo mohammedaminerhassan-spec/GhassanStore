@@ -74,7 +74,6 @@ fun ReelEditorScreen(
     var selectedVideoUri by remember(savedVideoUriString) {
         mutableStateOf(savedVideoUriString?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
     }
-    var videoFileName by rememberSaveable { mutableStateOf("") }
     var reelTitle by rememberSaveable { mutableStateOf("") }
     var reelDescription by rememberSaveable { mutableStateOf("") }
     var reelHashtags by rememberSaveable { mutableStateOf("") }
@@ -299,7 +298,6 @@ fun ReelEditorScreen(
         uri?.let {
             selectedVideoUri = it
             viewModel.setDraftVideoUri(it.toString())
-            videoFileName = it.lastPathSegment ?: "video.mp4"
             thumbnailUri = it.toString()
             coroutineScope.launch {
                 processingStep = 1
@@ -447,17 +445,6 @@ fun ReelEditorScreen(
                         onPickVideo = { videoPickerLauncher.launch("video/*") }
                     )
                 } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primary)
-                                ),
-                                RoundedCornerShape(22.dp)
-                            )
-                            .padding(2.dp)
-                    ) {
                     VideoPreviewCard(
                     videoUri = previewUri,
                     processingStep = processingStep,
@@ -490,7 +477,6 @@ fun ReelEditorScreen(
                         selectedThumbnailIndex = 0
                     }
                         )
-                    }
                 }
             }
             AnimatedVisibility(
@@ -539,14 +525,10 @@ fun ReelEditorScreen(
                                     )
                                 }
                             } else {
-                                Text(
-                                    text = "توليد بالذكاء الاصطناعي",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null
-                                    ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.clickable {
                                         if (reelTitle.isBlank()) {
                                             Toast.makeText(context, "اكتب العنوان أولاً", Toast.LENGTH_SHORT).show()
                                             return@clickable
@@ -568,28 +550,26 @@ fun ReelEditorScreen(
                                             }
                                         }
                                     }
-                                )
+                                ) {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "توليد بالذكاء الاصطناعي",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
-                        OutlinedTextField(
+                        GsTextField(
                             value = reelDescription,
                             onValueChange = { reelDescription = it; invalidateModerationVerdict() },
-                            placeholder = { Text("اكتب وصفاً جذاباً للريلز...", color = LocalAppColors.current.onSurfaceMuted) },
+                            placeholder = "اكتب وصفاً جذاباً للريلز...",
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(130.dp)
                                 .bringIntoViewRequester(bringIntoViewRequester)
                                 .onFocusEvent { if (it.isFocused) coroutineScope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
-                            shape = RoundedCornerShape(AppRadius.md),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = LocalAppColors.current.border,
-                                focusedTextColor = LocalAppColors.current.onBackground,
-                                unfocusedTextColor = LocalAppColors.current.onBackground,
-                                cursorColor = MaterialTheme.colorScheme.primary,
-                                focusedContainerColor = LocalAppColors.current.surface,
-                                unfocusedContainerColor = LocalAppColors.current.surface
-                            ),
+                            singleLine = false,
+                            minHeight = 130.dp,
                             maxLines = 6
                         )
                     }
@@ -623,7 +603,7 @@ fun ReelEditorScreen(
                         ) {
                             if (customThumbnailUri != null) {
                                 AsyncImage(
-                                    model = customThumbnailUri,
+                                    model = com.example.core.util.MediaUtils.resolveMediaUrl(customThumbnailUri),
                                     contentDescription = "صورة مصغّرة مخصّصة",
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Crop
@@ -773,10 +753,12 @@ fun ReelEditorScreen(
                     showRejectionDialog = false
                     try {
                         val uri = selectedVideoUri
-                        if (uri != null) {
-                            when (uri.scheme) {
-                                "file" -> try { uri.path?.let { java.io.File(it).delete() } } catch (_: Exception) {}
-                                "content" -> try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                        // Never delete the user's original gallery media (content:// URIs).
+                        // Only remove app-created temp files that live inside the app cache.
+                        if (uri != null && uri.scheme == "file") {
+                            val path = uri.path
+                            if (path != null && path.startsWith(context.cacheDir.absolutePath)) {
+                                try { java.io.File(path).delete() } catch (_: Exception) {}
                             }
                         }
                     } catch (_: Exception) {}
@@ -953,11 +935,11 @@ private fun ReelSectionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(AppRadius.lg))
                 .background(LocalAppColors.current.surface)
-                .border(1.dp, LocalAppColors.current.border.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .border(1.dp, LocalAppColors.current.border.copy(alpha = 0.6f), RoundedCornerShape(AppRadius.lg))
+                .padding(AppSpacing.lg),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
@@ -968,8 +950,8 @@ private fun ReelSectionCard(
                     Text(number, color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium)
                 }
                 Column {
-                    Text(title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Black, fontSize = 16.sp)
-                    Text(subtitle, color = LocalAppColors.current.onSurfaceMuted, fontSize = 12.sp)
+                    Text(title, style = MaterialTheme.typography.titleMedium, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted)
                 }
             }
             HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 0.5.dp)
@@ -984,18 +966,13 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
             .fillMaxWidth()
             .height(270.dp)
             .clickable { onPickVideo() },
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF100E1B)),
-        border = androidx.compose.foundation.BorderStroke(1.dp, BrandLight.copy(alpha = 0.35f))
+        shape = RoundedCornerShape(AppRadius.lg),
+        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant),
+        border = androidx.compose.foundation.BorderStroke(1.dp, LocalAppColors.current.border)
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFF1A1430), Color(0xFF0C0B12))
-                    )
-                ),
+                .fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
             Column(
@@ -1006,13 +983,13 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
                 Box(
                     modifier = Modifier
                         .size(84.dp)
-                        .background(Brush.linearGradient(listOf(Brand, BrandLight)), CircleShape),
+                        .background(MaterialTheme.colorScheme.primary, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.VideoLibrary,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(38.dp)
                     )
                 }
@@ -1021,13 +998,13 @@ private fun VideoPickerCard(onPickVideo: () -> Unit) {
                     text = "اختر فيديو الريلز",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color.White
+                    color = LocalAppColors.current.onBackground
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "9:16 • MP4 / MOV • ضغط ذكي تلقائي 720p",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFF9CA3AF),
+                    color = LocalAppColors.current.onSurfaceMuted,
                     textAlign = TextAlign.Center
                 )
             }
@@ -1076,7 +1053,7 @@ private fun VideoPreviewCard(
     }
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(AppRadius.xl),
+        shape = RoundedCornerShape(AppRadius.lg),
         colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
     ) {
         Column {
@@ -1084,7 +1061,7 @@ private fun VideoPreviewCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(280.dp)
-                    .clip(RoundedCornerShape(topStart = AppRadius.xl, topEnd = AppRadius.xl))
+                    .clip(RoundedCornerShape(topStart = AppRadius.lg, topEnd = AppRadius.lg))
                     .onGloballyPositioned { coordinates ->
                         val rect = coordinates.boundsInWindow()
                         previewVisible = rect.bottom > 0f &&
@@ -1187,7 +1164,7 @@ private fun VideoPreviewCard(
                         }
                     }
                 }
-                if (processingStep >= 3) {
+                if (processingStep == 3) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)

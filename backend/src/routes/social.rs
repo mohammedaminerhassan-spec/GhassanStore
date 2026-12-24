@@ -48,10 +48,7 @@ pub async fn follow(
     .execute(&state.db)
     .await?;
     if inserted.rows_affected() > 0 {
-        sqlx::query("UPDATE merchants SET followers_count = followers_count + 1 WHERE id = $1")
-            .bind(&following_id)
-            .execute(&state.db)
-            .await?;
+        // followers_count is maintained by trg_sync_merchant_followers_count.
         let follower_name: String =
             sqlx::query_scalar("SELECT name FROM merchants WHERE id = $1")
                 .bind(&auth.id)
@@ -67,14 +64,27 @@ pub async fn follow(
         .bind(format!("{follower_name} started following you"))
         .execute(&state.db)
         .await;
-        crate::push::send_to_user(
-            &state,
-            &following_id,
-            "New follower",
-            &format!("{follower_name} started following you"),
-            json!({"type": "follow", "follower_id": auth.id}),
-        )
-        .await;
+        let push_state = state.get_ref().clone();
+        let push_target = following_id.clone();
+        let push_body = format!("{follower_name} started following you");
+        let push_data = json!({
+            "type": "follow",
+            "title": follower_name,
+            "body": push_body,
+            "actor_id": auth.id,
+            "actor_name": follower_name,
+            "follower_id": auth.id,
+        });
+        tokio::spawn(async move {
+            crate::push::send_to_user(
+                &push_state,
+                &push_target,
+                "New follower",
+                &push_body,
+                push_data,
+            )
+            .await;
+        });
     }
     Ok(HttpResponse::Ok().json(json!({"following": true})))
 }
@@ -86,21 +96,14 @@ pub async fn unfollow(
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
     let following_id = path.into_inner();
-    let deleted = sqlx::query(
+    sqlx::query(
         "DELETE FROM followers WHERE follower_id = $1 AND following_id = $2",
     )
     .bind(&auth.id)
     .bind(&following_id)
     .execute(&state.db)
     .await?;
-    if deleted.rows_affected() > 0 {
-        sqlx::query(
-            "UPDATE merchants SET followers_count = GREATEST(0, followers_count - 1) WHERE id = $1",
-        )
-        .bind(&following_id)
-        .execute(&state.db)
-        .await?;
-    }
+    // followers_count is maintained by trg_sync_merchant_followers_count.
     Ok(HttpResponse::Ok().json(json!({"following": false})))
 }
 
@@ -223,7 +226,7 @@ pub async fn reel_comments(
     .bind(&reel_id)
     .fetch_one(&state.db)
     .await?;
-    let rows: Vec<Value> = sqlx::query_scalar(
+    let mut rows: Vec<Value> = sqlx::query_scalar(
         "SELECT row_to_json(c) FROM (SELECT * FROM comments \
          WHERE reel_id = $1 AND moderation_status = 'approved' \
          ORDER BY timestamp ASC LIMIT $2 OFFSET $3) c",
@@ -233,6 +236,14 @@ pub async fn reel_comments(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
+    // Mobile DTO reads `text`; the column is comment_text.
+    for row in rows.iter_mut() {
+        if let Some(obj) = row.as_object_mut() {
+            if let Some(t) = obj.get("comment_text").cloned() {
+                obj.insert("text".to_string(), t);
+            }
+        }
+    }
     let has_more = offset + (rows.len() as i64) < total;
     Ok(HttpResponse::Ok().json(json!({
         "comments": rows,
@@ -243,6 +254,7 @@ pub async fn reel_comments(
 
 #[derive(Deserialize)]
 pub struct CommentRequest {
+    pub id: Option<String>,
     pub text: Option<String>,
     pub comment: Option<String>,
     pub image_url: Option<String>,
@@ -275,10 +287,11 @@ pub async fn add_comment(
     if text.is_empty() && image_url.is_empty() {
         return Err(bad_request("invalid_comment"));
     }
-    let reel_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1)")
-        .bind(&reel_id)
-        .fetch_one(&state.db)
-        .await?;
+    let reel_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1 AND NOT is_deleted)")
+            .bind(&reel_id)
+            .fetch_one(&state.db)
+            .await?;
     if !reel_exists {
         return Err(not_found("reel_not_found"));
     }
@@ -287,7 +300,41 @@ pub async fn add_comment(
         .ok_or_else(|| not_found("user_not_found"))?;
     let merchant_name = user.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
     let merchant_avatar = user.get("avatar_uri").and_then(Value::as_str).unwrap_or_default().to_string();
-    let id = Uuid::new_v4().to_string();
+    let id = match body.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(client_id)
+            if client_id.len() <= 128
+                && client_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
+        {
+            // Idempotent retry: return the existing comment if this user already posted it.
+            let existing: Option<(String, String)> = sqlx::query_as(
+                "SELECT merchant_id, reel_id FROM comments WHERE id = $1",
+            )
+            .bind(client_id)
+            .fetch_optional(&state.db)
+            .await?;
+            if let Some((owner, existing_reel)) = existing {
+                if owner == auth.id && existing_reel == reel_id {
+                    let mut row: Value = sqlx::query_scalar(
+                        "SELECT row_to_json(c) FROM (SELECT * FROM comments WHERE id = $1) c",
+                    )
+                    .bind(client_id)
+                    .fetch_one(&state.db)
+                    .await?;
+                    if let Some(obj) = row.as_object_mut() {
+                        if let Some(t) = obj.get("comment_text").cloned() {
+                            obj.insert("text".to_string(), t);
+                        }
+                    }
+                    return Ok(HttpResponse::Ok().json(row));
+                }
+                return Err(ApiError::Conflict("comment_id_conflict".to_string()));
+            }
+            client_id.to_string()
+        }
+        _ => Uuid::new_v4().to_string(),
+    };
     sqlx::query(
         "INSERT INTO comments (id, reel_id, merchant_id, merchant_name, merchant_avatar, comment_text, image_url, moderation_status) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,'approved')",
@@ -301,16 +348,56 @@ pub async fn add_comment(
     .bind(&image_url)
     .execute(&state.db)
     .await?;
-    sqlx::query("UPDATE reels SET comments_count = comments_count + 1 WHERE id = $1 AND moderation_status = 'approved'")
-        .bind(&reel_id)
+    // comments_count is maintained by trg_sync_reel_comments_count.
+    // Notify reel owner asynchronously when someone else comments.
+    let reel_owner: Option<String> =
+        sqlx::query_scalar("SELECT merchant_id FROM reels WHERE id = $1")
+            .bind(&reel_id)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+    if let Some(owner_id) = reel_owner.filter(|o| o != &auth.id) {
+        let preview: String = if !text.is_empty() {
+            text.chars().take(100).collect()
+        } else {
+            "📷 Comment".to_string()
+        };
+        let _ = sqlx::query(
+            "INSERT INTO notifications (id, user_id, title, body, type) VALUES ($1,$2,$3,$4,'comment')",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&owner_id)
+        .bind(&merchant_name)
+        .bind(&preview)
         .execute(&state.db)
-        .await?;
-    let row: Value = sqlx::query_scalar(
+        .await;
+        let push_state = state.get_ref().clone();
+        let push_data = json!({
+            "type": "comment",
+            "title": "New comment",
+            "body": preview,
+            "reel_id": reel_id,
+            "actor_id": auth.id,
+            "actor_name": merchant_name,
+            "actor_avatar": merchant_avatar,
+        });
+        tokio::spawn(async move {
+            crate::push::send_to_user(&push_state, &owner_id, "New comment", &preview, push_data)
+                .await;
+        });
+    }
+    let mut row: Value = sqlx::query_scalar(
         "SELECT row_to_json(c) FROM (SELECT * FROM comments WHERE id = $1) c",
     )
     .bind(&id)
     .fetch_one(&state.db)
     .await?;
+    if let Some(obj) = row.as_object_mut() {
+        if let Some(t) = obj.get("comment_text").cloned() {
+            obj.insert("text".to_string(), t);
+        }
+    }
     Ok(HttpResponse::Ok().json(row))
 }
 
@@ -337,12 +424,7 @@ pub async fn delete_comment(
         .bind(&comment_id)
         .execute(&state.db)
         .await?;
-    sqlx::query(
-        "UPDATE reels SET comments_count = GREATEST(0, comments_count - 1) WHERE id = $1",
-    )
-    .bind(&reel_id)
-    .execute(&state.db)
-    .await?;
+    // comments_count is maintained by trg_sync_reel_comments_count.
     Ok(HttpResponse::Ok().json(json!({})))
 }
 
@@ -350,48 +432,106 @@ pub async fn toggle_reel_like(
     state: web::Data<AppState>,
     auth: AuthUser,
     path: web::Path<String>,
+    body: Option<web::Json<Value>>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
     let reel_id = path.into_inner();
+    let mut tx = state.db.begin().await?;
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1)")
         .bind(&reel_id)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
     if !exists {
         return Err(not_found("reel_not_found"));
     }
-    let inserted = sqlx::query(
-        "INSERT INTO reel_likes (id, reel_id, user_id) VALUES ($1,$2,$3) \
-         ON CONFLICT (reel_id, user_id) DO NOTHING",
+    let currently_liked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM reel_likes WHERE reel_id = $1 AND user_id = $2)",
     )
-    .bind(Uuid::new_v4().to_string())
     .bind(&reel_id)
     .bind(&auth.id)
-    .execute(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
-    let liked = inserted.rows_affected() > 0;
-    if liked {
-        sqlx::query("UPDATE reels SET likes_count = likes_count + 1 WHERE id = $1")
-            .bind(&reel_id)
-            .execute(&state.db)
-            .await?;
+    // Clients that send an explicit {liked: bool} get idempotent set-semantics;
+    // body-less callers keep the legacy toggle behavior.
+    let desired = body
+        .as_ref()
+        .and_then(|b| b.get("liked"))
+        .and_then(Value::as_bool);
+    let target = desired.unwrap_or(!currently_liked);
+    let mut pending_like_push: Option<(String, String, Value)> = None;
+    let liked = if target {
+        let inserted = sqlx::query(
+            "INSERT INTO reel_likes (id, reel_id, user_id) VALUES ($1,$2,$3) \
+             ON CONFLICT (reel_id, user_id) DO NOTHING",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&reel_id)
+        .bind(&auth.id)
+        .execute(&mut *tx)
+        .await?;
+        if inserted.rows_affected() > 0 {
+            // likes_count is maintained by trg_sync_reel_likes_count.
+            // Notify reel owner asynchronously after commit on new like.
+            let reel_owner: Option<String> =
+                sqlx::query_scalar("SELECT merchant_id FROM reels WHERE id = $1")
+                    .bind(&reel_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .ok()
+                    .flatten();
+            if let Some(owner_id) = reel_owner.filter(|o| o != &auth.id) {
+                let actor: Option<(String, String)> =
+                    sqlx::query_as("SELECT name, avatar_uri FROM merchants WHERE id = $1")
+                        .bind(&auth.id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .ok()
+                        .flatten();
+                let (actor_name, actor_avatar) =
+                    actor.unwrap_or_else(|| ("Someone".to_string(), String::new()));
+                let body = format!("{actor_name} liked your reel");
+                let _ = sqlx::query(
+                    "INSERT INTO notifications (id, user_id, title, body, type) VALUES ($1,$2,$3,$4,'like')",
+                )
+                .bind(Uuid::new_v4().to_string())
+                .bind(&owner_id)
+                .bind("New like")
+                .bind(&body)
+                .execute(&mut *tx)
+                .await;
+                let push_data = json!({
+                    "type": "like",
+                    "title": "New like",
+                    "body": body,
+                    "reel_id": reel_id,
+                    "actor_id": auth.id,
+                    "actor_name": actor_name,
+                    "actor_avatar": actor_avatar,
+                });
+                pending_like_push = Some((owner_id, body, push_data));
+            }
+        }
+        true
     } else {
+        // likes_count is maintained by trg_sync_reel_likes_count.
         sqlx::query("DELETE FROM reel_likes WHERE reel_id = $1 AND user_id = $2")
             .bind(&reel_id)
             .bind(&auth.id)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
-        sqlx::query(
-            "UPDATE reels SET likes_count = GREATEST(0, likes_count - 1) WHERE id = $1",
-        )
-        .bind(&reel_id)
-        .execute(&state.db)
-        .await?;
-    }
+        false
+    };
     let likes_count: i64 = sqlx::query_scalar("SELECT likes_count::bigint FROM reels WHERE id = $1")
         .bind(&reel_id)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
+    tx.commit().await?;
+    if let Some((owner_id, body, push_data)) = pending_like_push {
+        let push_state = state.get_ref().clone();
+        tokio::spawn(async move {
+            crate::push::send_to_user(&push_state, &owner_id, "New like", &body, push_data).await;
+        });
+    }
     Ok(HttpResponse::Ok().json(json!({"liked": liked, "likes_count": likes_count})))
 }
 
@@ -418,7 +558,18 @@ pub async fn list_merchants(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    let users: Vec<Value> = rows.iter().map(merchant_json).collect();
+    let users: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut u = merchant_json(row);
+            if let Some(obj) = u.as_object_mut() {
+                obj.remove("email");
+                obj.remove("phone");
+                obj.remove("store_payment_info");
+            }
+            u
+        })
+        .collect();
     Ok(HttpResponse::Ok().json(json!({
         "users": users,
         "count": total,

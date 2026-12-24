@@ -16,7 +16,13 @@ object ServerTimestamp {
             return if (raw.length <= 10) numeric * 1_000L else numeric
         }
         raw.toDoubleOrNull()?.let { numeric ->
-            if (numeric.isFinite()) return numeric.toLong()
+            if (numeric.isFinite()) {
+                return if (kotlin.math.abs(numeric) < 100_000_000_000.0) {
+                    (numeric * 1_000.0).toLong()
+                } else {
+                    numeric.toLong()
+                }
+            }
         }
         val match = ISO.matchEntire(raw) ?: return fallback
         val year = match.groupValues[1].toIntOrNull() ?: return fallback

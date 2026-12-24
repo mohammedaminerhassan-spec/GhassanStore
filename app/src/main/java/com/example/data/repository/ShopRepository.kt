@@ -8,6 +8,7 @@ import com.example.data.database.ProductEntity
 import com.example.data.database.ReelEntity
 import com.example.data.database.ShopDao
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,14 +67,21 @@ class ShopRepository @Inject constructor(
     fun logout() = auth.logout()
     suspend fun tryRefreshTokenSilently(failedToken: String? = null): Boolean = auth.tryRefreshTokenSilently(failedToken)
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null) {
-        val uploadedAvatar = if (avatar.isNotBlank()) media.uploadToCdn(avatar, "avatar") else ""
-        val uploadedCover = if (cover.isNotBlank()) media.uploadToCdn(cover, "avatar") else ""
-        auth.updateProfile(
-            name, phone,
-            uploadedAvatar.ifBlank { avatar },
-            uploadedCover.ifBlank { cover },
-            responseTime, paymentInfo
-        )
+        val existing = currentUser.value
+        val avatarIsLocal = avatar.startsWith("content://") || avatar.startsWith("file://") || avatar.startsWith("/")
+        val coverIsLocal = cover.startsWith("content://") || cover.startsWith("file://") || cover.startsWith("/")
+        val (uploadedAvatar, uploadedCover) = kotlinx.coroutines.coroutineScope {
+            val avatarDeferred = async {
+                if (avatar.isNotBlank() && avatarIsLocal) media.uploadToCdn(avatar, "avatar") else avatar
+            }
+            val coverDeferred = async {
+                if (cover.isNotBlank() && coverIsLocal) media.uploadToCdn(cover, "avatar") else cover
+            }
+            avatarDeferred.await() to coverDeferred.await()
+        }
+        val finalAvatar = if (avatarIsLocal && uploadedAvatar.isBlank()) existing?.avatarUri.orEmpty() else uploadedAvatar
+        val finalCover = if (coverIsLocal && uploadedCover.isBlank()) existing?.coverUri.orEmpty() else uploadedCover
+        auth.updateProfile(name, phone, finalAvatar, finalCover, responseTime, paymentInfo)
     }
     suspend fun activateProfessionalMode(
         storeName: String,
@@ -92,6 +100,7 @@ class ShopRepository @Inject constructor(
             coverUri = uploadedCover
         )
     }
+    suspend fun deactivateProfessionalMode(): Result<MerchantEntity> = auth.deactivateProfessionalMode()
     suspend fun updatePremiumStatus(planId: String, active: Boolean) =
         auth.updatePremiumStatus(planId, active)
     suspend fun checkPremiumStatus(userId: String): Boolean = auth.checkPremiumStatus(userId)
@@ -293,9 +302,9 @@ class ShopRepository @Inject constructor(
     suspend fun flushAllPendingMessages(): Int = messaging.flushAllPendingMessages()
     suspend fun flushPendingComments(): Int {
         val owner = session.currentUserValue()?.id ?: return 0
-        social.flushAllPendingComments(owner)
-        social.flushPendingDeletes(owner)
-        return 1
+        val synced = social.flushAllPendingComments(owner)
+        val deleted = social.flushPendingDeletes(owner)
+        return synced + deleted
     }
     fun currentOwnerId(): String? = session.cachedOwnerIdValue() ?: session.currentUserValue()?.id
     suspend fun createCall(calleeId: String, callType: String): com.example.data.ai.remote.CallDto? {
@@ -304,6 +313,8 @@ class ShopRepository @Inject constructor(
                 com.example.data.ai.remote.CallCreateRequestDto(calleeId, callType)
             )
             if (resp.isSuccessful) resp.body()?.call else null
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
@@ -314,6 +325,8 @@ class ShopRepository @Inject constructor(
                 callId,
                 com.example.data.ai.remote.CallRespondRequestDto(action)
             ).isSuccessful
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             false
         }
@@ -321,6 +334,8 @@ class ShopRepository @Inject constructor(
     suspend fun endCall(callId: Long): Boolean {
         return try {
             authApiService.endCall(callId).isSuccessful
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (_: Exception) {
             false
         }

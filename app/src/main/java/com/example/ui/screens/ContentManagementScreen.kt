@@ -110,7 +110,7 @@ fun ContentManagementScreen(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                        Text("إدارة المحتوى", fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 18.sp)
+                        Text("إدارة المحتوى", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground)
                     }
                 },
                 navigationIcon = {
@@ -125,32 +125,32 @@ fun ContentManagementScreen(
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
         ) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(AppSpacing.sm))
             Row(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalAppColors.current.surfaceVariant).padding(4.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(AppRadius.pill)).background(LocalAppColors.current.surfaceVariant).padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 listOf("المنتجات (${products.size})", "الريلز (${reels.size})").forEachIndexed { i, label ->
                     val isSelected = selectedTab == i
                     Box(
-                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(10.dp)).then(
+                        modifier = Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(AppRadius.pill)).then(
                             if (isSelected) Modifier.background(MaterialTheme.colorScheme.primary)
                             else Modifier.background(Color.Transparent)
                         ).clickable { selectedTab = i },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 13.sp, color = if (isSelected) Color.White else LocalAppColors.current.onSurfaceMuted)
+                        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else LocalAppColors.current.onSurfaceMuted)
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(AppSpacing.md))
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("ابحث في محتواك…") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "بحث") },
+                placeholder = { Text("ابحث في محتواك…", style = MaterialTheme.typography.bodyMedium, color = LocalAppColors.current.onSurfaceMuted) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "بحث", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(20.dp)) },
                 trailingIcon = if (searchQuery.isNotEmpty()) {
                     {
                         IconButton(onClick = { searchQuery = "" }) {
@@ -159,9 +159,10 @@ fun ContentManagementScreen(
                     }
                 } else null,
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(AppRadius.md),
+                colors = com.example.ui.components.gsTextFieldColors()
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(AppSpacing.md))
             if (selectedTab == 0) {
                 ProductsList(products = visibleProducts,
                     onEdit = { editingProduct = it },
@@ -184,8 +185,9 @@ fun ContentManagementScreen(
         AlertDialog(
             onDismissRequest = { pendingDeleteProduct = null },
             containerColor = LocalAppColors.current.surface,
-            shape = RoundedCornerShape(20.dp),
-            title = { Text("حذف المنتج", fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
+            shape = RoundedCornerShape(AppRadius.lg),
+            icon = { Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("حذف المنتج", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
             text = { Text("هل تريد حذف «${product.title}» نهائياً؟ لا يمكن التراجع.", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted) },
             confirmButton = {
                 Button(
@@ -196,12 +198,12 @@ fun ContentManagementScreen(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(AppRadius.sm)
                 ) { Text("حذف", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                OutlinedButton(onClick = { pendingDeleteProduct = null }, shape = RoundedCornerShape(12.dp)) {
-                    Text("تراجع")
+                OutlinedButton(onClick = { pendingDeleteProduct = null }, shape = RoundedCornerShape(AppRadius.sm)) {
+                    Text("إلغاء")
                 }
             }
         )
@@ -210,8 +212,9 @@ fun ContentManagementScreen(
         AlertDialog(
             onDismissRequest = { pendingDeleteReel = null },
             containerColor = LocalAppColors.current.surface,
-            shape = RoundedCornerShape(20.dp),
-            title = { Text("حذف الريلز", fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
+            shape = RoundedCornerShape(AppRadius.lg),
+            icon = { Icon(Icons.Default.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("حذف الريلز", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground) },
             text = { Text("هل تريد حذف هذا الريلز نهائياً؟ لا يمكن التراجع.", style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted) },
             confirmButton = {
                 Button(
@@ -222,12 +225,12 @@ fun ContentManagementScreen(
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(AppRadius.sm)
                 ) { Text("حذف", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                OutlinedButton(onClick = { pendingDeleteReel = null }, shape = RoundedCornerShape(12.dp)) {
-                    Text("تراجع")
+                OutlinedButton(onClick = { pendingDeleteReel = null }, shape = RoundedCornerShape(AppRadius.sm)) {
+                    Text("إلغاء")
                 }
             }
         )
@@ -268,16 +271,12 @@ private fun ProductsList(
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Box(
-                modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primary).clickable { onAdd() },
-                contentAlignment = Alignment.Center
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Text("إضافة منتج جديد", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                }
-            }
+            com.example.ui.components.PrimaryButton(
+                text = "إضافة منتج جديد",
+                icon = Icons.Default.Add,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onAdd
+            )
         }
         if (products.isEmpty()) {
             item {
@@ -289,8 +288,8 @@ private fun ProductsList(
                     Icon(Icons.Default.Inventory2, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(40.dp))
                     Text(
                         text = if (hasAnyProducts) "لا توجد نتائج مطابقة للبحث" else "لا توجد منتجات بعد",
-                        color = LocalAppColors.current.onSurfaceMuted,
-                        fontSize = 14.sp
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalAppColors.current.onSurfaceMuted
                     )
                 }
             }
@@ -298,7 +297,7 @@ private fun ProductsList(
         items(products, key = { it.id }) { product ->
             ProductManagementCard(product = product, onEdit = { onEdit(product) }, onDelete = { onDelete(product) }, onOpen = { onOpenProduct(product.id) }, animProgress = animProgress)
         }
-        item { Spacer(Modifier.height(80.dp)) }
+        item { Spacer(Modifier.height(AppSpacing.xxl)) }
     }
 }
 @Composable
@@ -313,38 +312,58 @@ private fun ProductManagementCard(product: ProductEntity, onEdit: () -> Unit, on
     }
     Card(
         onClick = onOpen,
-        modifier = Modifier.fillMaxWidth().graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
+        modifier = Modifier.fillMaxWidth()
+            .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
+            .graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
+        shape = RoundedCornerShape(AppRadius.md),
+        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(modifier = Modifier.padding(AppSpacing.lg), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
             if (displayImage.isNotBlank()) {
                 AsyncImage(
                     model = ImageRequest.Builder(LocalContext.current).data(displayImage).crossfade(true).size(192, 192).build(),
                     placeholder = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                     error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
-                    contentDescription = product.title, modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
+                    contentDescription = product.title, modifier = Modifier.size(64.dp).clip(RoundedCornerShape(AppRadius.sm)), contentScale = ContentScale.Crop)
             } else {
-                Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.size(64.dp).clip(RoundedCornerShape(AppRadius.sm)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Inventory, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(product.title, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(formatPrice(product.price, product.currency), color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text("${product.category} · المخزون: ${product.quantity}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                Text(product.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(formatPrice(product.price, product.currency), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "${product.category} · المخزون: ${product.quantity}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (product.quantity == 0) MaterialTheme.colorScheme.error else LocalAppColors.current.onSurfaceMuted
+                )
                 if (!product.isVisible || product.moderationStatus != "approved") {
                     val statusLabel = when (product.moderationStatus) {
                         "pending" -> "قيد المراجعة"
                         "rejected" -> "مرفوض — يحتاج إلى تعديل"
                         else -> "غير منشور"
                     }
-                    Text(statusLabel, color = if (product.moderationStatus == "rejected") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    val rejected = product.moderationStatus == "rejected"
+                    Surface(
+                        shape = RoundedCornerShape(AppRadius.pill),
+                        color = if (rejected) MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                            else MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.padding(top = AppSpacing.xs)
+                    ) {
+                        Text(
+                            statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (rejected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = AppSpacing.sm, vertical = 2.dp)
+                        )
+                    }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IconButton(modifier = Modifier.size(48.dp), onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp)) }
-                IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
+                IconButton(modifier = Modifier.size(48.dp), onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "تعديل", tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(20.dp)) }
+                IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) }
             }
         }
     }
@@ -360,26 +379,39 @@ private fun ReelsList(
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Box(
-                modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.primary).clickable { onAddReel() },
-                contentAlignment = Alignment.Center
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.VideoCall, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Text("إنشاء ريلز جديد", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                }
-            }
+            com.example.ui.components.PrimaryButton(
+                text = "إنشاء ريلز جديد",
+                icon = Icons.Default.VideoCall,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = onAddReel
+            )
         }
         if (reels.isEmpty()) {
             item {
-                Text(
-                    text = if (hasSearchQuery) "لا توجد نتائج مطابقة للبحث" else "لا توجد ريلز بعد — أنشئ أول ريلز من الزر أعلاه",
-                    color = LocalAppColors.current.onSurfaceMuted,
-                    fontSize = 14.sp,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.size(72.dp).clip(androidx.compose.foundation.shape.CircleShape).background(LocalAppColors.current.surfaceVariant),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(36.dp))
+                    }
+                    Text(
+                        text = if (hasSearchQuery) "لا توجد نتائج مطابقة للبحث" else "لا توجد ريلز بعد",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalAppColors.current.onSurfaceMuted
+                    )
+                    if (!hasSearchQuery) {
+                        Text(
+                            text = "أنشئ أول ريلز من الزر أعلاه",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalAppColors.current.onSurfaceMuted
+                        )
+                    }
+                }
             }
         }
         items(reels, key = { it.id }) { reel ->
@@ -390,19 +422,21 @@ private fun ReelsList(
                 animProgress = animProgress
             )
         }
-        item { Spacer(Modifier.height(80.dp)) }
+        item { Spacer(Modifier.height(AppSpacing.xxl)) }
     }
 }
 @Composable
 private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, onOpen: (() -> Unit)? = null, animProgress: () -> Float) {
     Card(
         onClick = onOpen ?: {},
-        modifier = Modifier.fillMaxWidth().graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant)
+        modifier = Modifier.fillMaxWidth()
+            .border(1.dp, LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
+            .graphicsLayer { val a = animProgress(); alpha = a; translationY = (1f - a) * 30f },
+        shape = RoundedCornerShape(AppRadius.md),
+        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
     ) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(LocalAppColors.current.surfaceVariant), contentAlignment = Alignment.Center) {
+        Row(modifier = Modifier.padding(AppSpacing.lg), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
+            Box(modifier = Modifier.size(64.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceVariant), contentAlignment = Alignment.Center) {
                 if (reel.thumbnailUri.isNotBlank()) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current).data(reel.thumbnailUri).crossfade(true).size(192, 192).build(),
@@ -410,23 +444,30 @@ private fun ReelManagementCard(reel: ReelEntity, onDelete: () -> Unit, onOpen: (
                         error = painterResource(id = com.example.R.drawable.ic_image_placeholder),
                         contentDescription = "صورة الريل المصغّرة", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
-                    Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                    Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(reel.description, fontWeight = FontWeight.Bold, color = LocalAppColors.current.onBackground, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    reel.description.ifBlank { "ريلز بدون وصف" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (reel.description.isBlank()) LocalAppColors.current.onSurfaceMuted else LocalAppColors.current.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Icon(Icons.Default.Visibility, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(12.dp))
-                        Text("${reel.viewsCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                        Icon(Icons.Default.Visibility, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(16.dp))
+                        Text("${reel.viewsCount}", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Icon(Icons.Default.Favorite, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(12.dp))
-                        Text("${reel.likesCount}", color = LocalAppColors.current.onSurfaceMuted, fontSize = 11.sp)
+                        Icon(Icons.Default.Favorite, contentDescription = null, tint = LocalAppColors.current.onSurfaceMuted, modifier = Modifier.size(16.dp))
+                        Text("${reel.likesCount}", style = MaterialTheme.typography.labelSmall, color = LocalAppColors.current.onSurfaceMuted)
                     }
                 }
             }
-            IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp)) }
+            IconButton(modifier = Modifier.size(48.dp), onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "حذف", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp)) }
         }
     }
 }
@@ -438,6 +479,7 @@ private fun SimpleAddProductSheet(
     onNavigateToReelEditor: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var title by rememberSaveable { mutableStateOf("") }
     var price by rememberSaveable { mutableStateOf("") }
     var stock by rememberSaveable { mutableStateOf("10") }
@@ -453,20 +495,34 @@ private fun SimpleAddProductSheet(
     var currencyExpanded by rememberSaveable { mutableStateOf(false) }
     var productImages by rememberSaveable(stateSaver = listSaver<List<String>, String>(save = { it }, restore = { it })) { mutableStateOf(listOf<String>()) }
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
+        if (uris.isNotEmpty()) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val copied = uris.map { uri ->
+                    com.example.data.media.MediaStorage.copyUriToPersistent(context, uri, "product_img")
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    productImages = (productImages + copied).distinct()
+                }
+            }
+        }
     }
     val categories = listOf("إلكترونيات", "سيارات", "ملابس", "منازل", "هواتف", "حواسيب", "ساعات", "عقارات", "أدوات", "صحة وجمال", "رياضة", "كتب", "ألعاب", "خدمات", "أخرى")
     val currencies = listOf("MAD", "USD", "EUR", "GBP", "SAR")
     ModalBottomSheet(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        containerColor = LocalAppColors.current.surfaceVariant,
+        containerColor = LocalAppColors.current.surface,
         dragHandle = { BottomSheetDefaults.DragHandle(color = LocalAppColors.current.borderBright) }
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = AppSpacing.lg).padding(bottom = AppSpacing.xxxl),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
         ) {
-            Text("إضافة منتج جديد", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = LocalAppColors.current.onBackground)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("إضافة منتج جديد", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold, color = LocalAppColors.current.onBackground, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = LocalAppColors.current.onSurfaceMuted)
+                }
+            }
             GsTextField(value = title, onValueChange = { title = it }, label = "اسم المنتج *", placeholder = "مثال: iPhone 15", leadingIcon = Icons.Default.ShoppingBag, modifier = Modifier.fillMaxWidth())
             ExposedDropdownMenuBox(expanded = categoryExpanded, onExpandedChange = { categoryExpanded = it }) {
                 OutlinedTextField(value = category, onValueChange = {}, readOnly = true, label = { Text("الفئة") }, leadingIcon = { Icon(Icons.Default.Category, null, tint = MaterialTheme.colorScheme.primary) },
@@ -487,8 +543,8 @@ private fun SimpleAddProductSheet(
             }
             GsTextField(value = stock, onValueChange = { stock = it }, label = "الكمية المتاحة", leadingIcon = Icons.Default.Inventory, modifier = Modifier.fillMaxWidth())
             GsTextField(value = whatsappNumber, onValueChange = { whatsappNumber = it }, label = "رقم واتساب للطلبات", placeholder = "+2126XXXXXXXX", leadingIcon = Icons.Default.Phone, modifier = Modifier.fillMaxWidth())
-            GsTextField(value = description, onValueChange = { description = it }, label = "الوصف التسويقي", placeholder = "اكتب وصفاً جذاباً...", modifier = Modifier.fillMaxWidth().height(100.dp), singleLine = false)
-            Text("صور المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
+            GsTextField(value = description, onValueChange = { description = it }, label = "الوصف التسويقي", placeholder = "اكتب وصفاً جذاباً...", modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp), singleLine = false)
+            Text("صور المنتج", style = MaterialTheme.typography.titleSmall, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
             androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
                 item {
                     Box(modifier = Modifier.size(100.dp).clip(RoundedCornerShape(AppRadius.md)).background(LocalAppColors.current.surface).border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(AppRadius.md))
@@ -499,19 +555,26 @@ private fun SimpleAddProductSheet(
                         }
                     }
                 }
-                items(productImages.size) { index ->
+                items(productImages.size, key = { index -> "${productImages[index]}#$index" }) { index ->
                     Box(modifier = Modifier.size(100.dp).clip(RoundedCornerShape(AppRadius.md)).background(LocalAppColors.current.surfaceVariant)) {
-                        AsyncImage(model = productImages[index], contentDescription = "Image $index", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        IconButton(onClick = { productImages = productImages.toMutableList().also { it.removeAt(index) } }, modifier = Modifier.align(Alignment.TopEnd).size(48.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape)) {
-                            Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        AsyncImage(model = com.example.core.util.MediaUtils.resolveMediaUrl(productImages[index]), contentDescription = "Image $index", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        IconButton(onClick = { productImages = productImages.toMutableList().also { it.removeAt(index) } }, modifier = Modifier.align(Alignment.TopEnd).size(48.dp)) {
+                            Box(modifier = Modifier.size(32.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape), contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Button(
+            com.example.ui.components.PrimaryButton(
+                text = "نشر المنتج في المتجر",
+                icon = Icons.Default.Publish,
+                isLoading = isSubmitting,
+                enabled = !isSubmitting,
+                modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    if (isSubmitting) return@Button
+                    if (isSubmitting) return@PrimaryButton
                     val p = price.toDoubleOrNull()
                     when {
                         title.isBlank() -> Toast.makeText(context, "اكتب اسم المنتج", Toast.LENGTH_SHORT).show()
@@ -539,18 +602,8 @@ private fun SimpleAddProductSheet(
                             }
                         }
                     }
-                },
-                enabled = !isSubmitting,
-                modifier = Modifier.fillMaxWidth().height(50.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                shape = RoundedCornerShape(AppRadius.sm)
-            ) {
-                if (isSubmitting) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-                } else {
-                    Text("نشر المنتج في المتجر", color = Color.White, fontWeight = FontWeight.Bold)
                 }
-            }
+            )
             TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("إلغاء", color = LocalAppColors.current.onSurfaceMuted) }
         }
     }
@@ -562,6 +615,8 @@ private fun EditProductDialog(
     onDismiss: () -> Unit,
     onSave: (ProductEntity) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var title by remember { mutableStateOf(product.title) }
     var price by remember { mutableStateOf(product.price.toString()) }
     var stock by remember { mutableStateOf(product.quantity.toString()) }
@@ -575,12 +630,22 @@ private fun EditProductDialog(
         )
     }
     val multiplePhotoPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
-        if (uris.isNotEmpty()) productImages = productImages + uris.map { it.toString() }
+        if (uris.isNotEmpty()) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val copied = uris.map { uri ->
+                    com.example.data.media.MediaStorage.copyUriToPersistent(context, uri, "product_img")
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    productImages = (productImages + copied).distinct()
+                }
+            }
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = LocalAppColors.current.surfaceVariant,
-        title = { Text("تعديل المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold) },
+        containerColor = LocalAppColors.current.surface,
+        shape = RoundedCornerShape(AppRadius.lg),
+        title = { Text("تعديل المنتج", style = MaterialTheme.typography.titleMedium, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()).imePadding(),
@@ -591,18 +656,18 @@ private fun EditProductDialog(
                     GsTextField(value = price, onValueChange = { price = it }, label = "السعر", modifier = Modifier.weight(1f))
                     GsTextField(value = stock, onValueChange = { stock = it }, label = "الكمية", modifier = Modifier.weight(1f))
                 }
-                GsTextField(value = description, onValueChange = { description = it }, label = "الوصف", modifier = Modifier.fillMaxWidth().height(80.dp), singleLine = false)
-                Text("صور المنتج", color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
+                GsTextField(value = description, onValueChange = { description = it }, label = "الوصف", modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp), singleLine = false)
+                Text("صور المنتج", style = MaterialTheme.typography.titleSmall, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
                 androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.md)) {
                     item {
-                        Box(modifier = Modifier.size(80.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceHigh).border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(AppRadius.sm))
+                        Box(modifier = Modifier.size(96.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceHigh).border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(AppRadius.sm))
                             .clickable { multiplePhotoPickerLauncher.launch("image/*") }, contentAlignment = Alignment.Center) {
                             Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         }
                     }
-                    items(productImages.size) { index ->
-                        Box(modifier = Modifier.size(80.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceVariant)) {
-                            AsyncImage(model = productImages[index], contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    items(productImages.size, key = { index -> "${productImages[index]}#$index" }) { index ->
+                        Box(modifier = Modifier.size(96.dp).clip(RoundedCornerShape(AppRadius.sm)).background(LocalAppColors.current.surfaceVariant)) {
+                            AsyncImage(model = com.example.core.util.MediaUtils.resolveMediaUrl(productImages[index]), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                             IconButton(onClick = { productImages = productImages.toMutableList().also { it.removeAt(index) } }, modifier = Modifier.align(Alignment.TopEnd).size(48.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape)) {
                                 Icon(Icons.Default.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                             }
@@ -610,7 +675,7 @@ private fun EditProductDialog(
                     }
                 }
                 editError?.let { errorText ->
-                    Text(errorText, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    Text(errorText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
             }
         },
@@ -630,7 +695,7 @@ private fun EditProductDialog(
                 if (editError == null) {
                     onSave(product.copy(title = title.trim(), price = parsedPrice!!, quantity = parsedStock!!, description = description, imagesUris = productImages.joinToString(","), logoUri = productImages.firstOrNull() ?: ""))
                 }
-            }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) { Text("حفظ", color = Color.White) }
+            }, shape = RoundedCornerShape(AppRadius.sm), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)) { Text("حفظ") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("إلغاء", color = LocalAppColors.current.onSurfaceMuted) } }
     )

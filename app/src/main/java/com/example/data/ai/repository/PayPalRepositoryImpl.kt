@@ -20,9 +20,14 @@ class PayPalRepositoryImpl @Inject constructor(
             )
             if (response.isSuccessful) {
                 val body = response.body()
+                val approvalUri = body?.approvalUrl?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                val approvalHost = approvalUri?.host?.lowercase().orEmpty()
+                val validApprovalUrl = approvalUri != null &&
+                    approvalUri.scheme.equals("https", ignoreCase = true) &&
+                    (approvalHost == "paypal.com" || approvalHost.endsWith(".paypal.com"))
                 when {
                     body == null -> Result.Error(AppError.Unknown())
-                    body.approvalUrl.isBlank() -> Result.Error(AppError.Unknown())
+                    body.approvalUrl.isBlank() || !validApprovalUrl -> Result.Error(AppError.Unknown())
                     body.orderId.isBlank() -> Result.Error(AppError.Unknown())
                     else -> Result.Success(body)
                 }

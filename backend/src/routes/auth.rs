@@ -6,11 +6,11 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::{
-    check_rate_limit, create_access_token, decode_refresh_token, hash_password,
-    issue_token_pair, require_active, sha256_hex, verify_password, AuthUser,
+    check_rate_limit, decode_refresh_token, hash_password_async,
+    issue_token_pair, require_active, sha256_hex, verify_password_async, AuthUser,
 };
 use crate::error::{bad_request, not_found, ApiError, ApiResult};
-use crate::models::{load_merchant_json, merchant_json, refresh_response, row_json, token_response};
+use crate::models::{load_merchant_json, refresh_response, token_response};
 use crate::routes::client_ip;
 use crate::state::AppState;
 
@@ -138,6 +138,7 @@ async fn find_or_create_social(
     provider: &str,
     subject: &str,
     email: Option<&str>,
+    email_verified: bool,
     name: Option<&str>,
     avatar: Option<&str>,
 ) -> ApiResult<Value> {
@@ -157,11 +158,14 @@ async fn find_or_create_social(
     let email_value = email
         .map(|e| e.to_string())
         .unwrap_or_else(|| format!("{subject}@{provider}.invalid"));
-    let by_email: Option<String> =
+    let by_email: Option<String> = if email_verified {
         sqlx::query_scalar("SELECT id FROM merchants WHERE lower(email) = lower($1)")
             .bind(&email_value)
             .fetch_optional(&state.db)
-            .await?;
+            .await?
+    } else {
+        None
+    };
     let user_id = match by_email {
         Some(id) => id,
         None => {
@@ -216,8 +220,14 @@ pub async fn register(
 ) -> ApiResult<HttpResponse> {
     check_rate_limit(&state, "register", &client_ip(&req), 5, 300).await?;
     let email = body.email.trim().to_lowercase();
-    if !email.contains('@') || body.password.len() < 8 || body.name.trim().is_empty() {
-        return Err(bad_request("invalid_register"));
+    if body.name.trim().is_empty() {
+        return Err(bad_request("invalid_name"));
+    }
+    if !email.contains('@') {
+        return Err(bad_request("invalid_email"));
+    }
+    if body.password.len() < 8 {
+        return Err(bad_request("password_too_short"));
     }
     let existing: Option<String> =
         sqlx::query_scalar("SELECT id FROM merchants WHERE lower(email) = $1")
@@ -228,17 +238,25 @@ pub async fn register(
         return Err(ApiError::Conflict("account_exists".to_string()));
     }
     let user_id = Uuid::new_v4().to_string();
-    let password_hash = hash_password(&body.password)?;
-    sqlx::query(
+    let password_hash = hash_password_async(body.password.clone()).await?;
+    let phone = body.phone.as_deref().unwrap_or_default().trim();
+    let insert = sqlx::query(
         "INSERT INTO merchants (id, name, phone, email, password_hash) VALUES ($1,$2,$3,$4,$5)",
     )
     .bind(&user_id)
     .bind(body.name.trim())
-    .bind(body.phone.as_deref().unwrap_or_default())
+    .bind(phone)
     .bind(&email)
     .bind(&password_hash)
     .execute(&state.db)
-    .await?;
+    .await;
+    match insert {
+        Ok(_) => {}
+        Err(sqlx::Error::Database(ref db_err)) if db_err.is_unique_violation() => {
+            return Err(ApiError::Conflict("account_exists".to_string()));
+        }
+        Err(err) => return Err(err.into()),
+    }
     sqlx::query(
         "INSERT INTO auth_identities (user_id, provider, provider_subject, email) \
          VALUES ($1,'email',$2,$2)",
@@ -247,6 +265,17 @@ pub async fn register(
     .bind(&email)
     .execute(&state.db)
     .await?;
+    // Best-effort verification code: registration must not fail if issuance or
+    // email delivery hiccups — the user can request a fresh code from the app.
+    if let Ok(code) = issue_code(&state, "email_verification_tokens", &email, &user_id).await {
+        send_email(
+            &state,
+            &email,
+            "Your GhassanStore verification code",
+            &format!("Your verification code is: {code}\nIt expires in 15 minutes."),
+        )
+        .await;
+    }
     let user = load_merchant_json(&state.db, &user_id)
         .await
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("user vanished")))?;
@@ -283,7 +312,7 @@ pub async fn login(
     let Some(stored_hash) = stored_hash else {
         return Err(ApiError::Unauthorized);
     };
-    if !verify_password(&body.password, &stored_hash) {
+    if !verify_password_async(body.password.clone(), stored_hash.clone()).await {
         return Err(ApiError::Unauthorized);
     }
     let user_id: String = row.try_get("id").map_err(|_| ApiError::Unauthorized)?;
@@ -304,9 +333,14 @@ async fn social_login(
 ) -> ApiResult<HttpResponse> {
     check_rate_limit(&state, "provider", &client_ip(&req), 10, 300).await?;
     let token = body.token().ok_or_else(|| bad_request("invalid_token"))?;
-    let (subject, email, name, avatar): (String, Option<String>, Option<String>, Option<String>) =
+    let (subject, email, email_verified, name, avatar): (String, Option<String>, bool, Option<String>, Option<String>) =
         match provider {
             "google" => {
+                let expected_aud = state
+                    .cfg
+                    .google_client_id
+                    .as_deref()
+                    .ok_or_else(|| ApiError::NotImplemented("google_not_configured".to_string()))?;
                 let resp: Value = state
                     .http
                     .get("https://oauth2.googleapis.com/tokeninfo")
@@ -317,11 +351,17 @@ async fn social_login(
                     .json()
                     .await
                     .map_err(|_| ApiError::Unauthorized)?;
-                if let Some(expected_aud) = &state.cfg.google_client_id {
-                    if resp.get("aud").and_then(Value::as_str) != Some(expected_aud.as_str()) {
-                        return Err(ApiError::Unauthorized);
-                    }
+                if resp.get("aud").and_then(Value::as_str) != Some(expected_aud) {
+                    return Err(ApiError::Unauthorized);
                 }
+                let email_verified = matches!(
+                    resp.get("email_verified"),
+                    Some(Value::Bool(true)) | Some(Value::String(_))
+                ) && match resp.get("email_verified") {
+                    Some(Value::Bool(b)) => *b,
+                    Some(Value::String(s)) => s.eq_ignore_ascii_case("true"),
+                    _ => false,
+                };
                 let subject = resp
                     .get("sub")
                     .and_then(Value::as_str)
@@ -330,6 +370,7 @@ async fn social_login(
                 (
                     subject,
                     resp.get("email").and_then(Value::as_str).map(str::to_string),
+                    email_verified,
                     resp.get("name").and_then(Value::as_str).map(str::to_string),
                     resp.get("picture").and_then(Value::as_str).map(str::to_string),
                 )
@@ -362,6 +403,7 @@ async fn social_login(
                 (
                     subject,
                     resp.get("email").and_then(Value::as_str).map(str::to_string),
+                    false,
                     resp.get("name").and_then(Value::as_str).map(str::to_string),
                     picture,
                 )
@@ -395,6 +437,7 @@ async fn social_login(
                         .ok_or(ApiError::Unauthorized)?
                         .to_string(),
                     user.get("email").and_then(Value::as_str).map(str::to_string),
+                    user.get("emailVerified").and_then(Value::as_bool).unwrap_or(false),
                     user.get("displayName")
                         .and_then(Value::as_str)
                         .map(str::to_string),
@@ -404,7 +447,7 @@ async fn social_login(
                 )
             }
         };
-    let user = find_or_create_social(&state, provider, &subject, email.as_deref(), name.as_deref(), avatar.as_deref()).await?;
+    let user = find_or_create_social(&state, provider, &subject, email.as_deref(), email_verified, name.as_deref(), avatar.as_deref()).await?;
     finish_login(&state, &user).await
 }
 
@@ -467,20 +510,9 @@ pub async fn refresh(
         .fetch_optional(&mut *tx)
         .await?;
         return match tombstone {
-            Some((uid, consumed_at, family))
-                if Utc::now() - consumed_at <= chrono::Duration::seconds(15) =>
-            {
-                let email: String = sqlx::query_scalar("SELECT email FROM merchants WHERE id = $1")
-                    .bind(&uid)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .unwrap_or_default();
-                let pair = issue_token_pair(&state, &uid, &email, family.as_deref()).await?;
-                tx.commit().await?;
-                Ok(HttpResponse::Ok().json(refresh_response(&pair.access_token, &pair.refresh_token)))
-            }
             Some((_, _, family)) => {
-                // Theft signal: revoke the whole family.
+                // Any replay of a consumed refresh token is a theft signal:
+                // revoke the entire family (no grace mint that can be abused).
                 if let Some(family) = family {
                     let _ = sqlx::query("DELETE FROM refresh_tokens WHERE family_id = $1")
                         .bind(family)
@@ -568,6 +600,7 @@ pub async fn me(
     state: web::Data<AppState>,
     auth: AuthUser,
 ) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
     let user = load_merchant_json(&state.db, &auth.id)
         .await
         .ok_or_else(|| not_found("user_not_found"))?;
@@ -580,19 +613,109 @@ pub async fn me(
     Ok(HttpResponse::Ok().json(json!({"user": user})))
 }
 
+#[derive(Deserialize)]
+pub struct ProfessionalModeBody {
+    pub store_name: Option<String>,
+    #[serde(alias = "storeName")]
+    pub store_name_camel: Option<String>,
+    pub store_description: Option<String>,
+    #[serde(alias = "storeDescription")]
+    pub store_description_camel: Option<String>,
+    pub store_address: Option<String>,
+    #[serde(alias = "storeAddress")]
+    pub store_address_camel: Option<String>,
+    pub avatar_uri: Option<String>,
+    #[serde(alias = "avatarUri")]
+    pub avatar_uri_camel: Option<String>,
+    pub cover_uri: Option<String>,
+    #[serde(alias = "coverUri")]
+    pub cover_uri_camel: Option<String>,
+}
+
 pub async fn professional_mode(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    body: Option<web::Json<ProfessionalModeBody>>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let empty = ProfessionalModeBody {
+        store_name: None,
+        store_name_camel: None,
+        store_description: None,
+        store_description_camel: None,
+        store_address: None,
+        store_address_camel: None,
+        avatar_uri: None,
+        avatar_uri_camel: None,
+        cover_uri: None,
+        cover_uri_camel: None,
+    };
+    let body = body.map(|j| j.into_inner()).unwrap_or(empty);
+    let mut builder =
+        sqlx::QueryBuilder::new("UPDATE merchants SET account_type = 'professional'");
+    let push_str = |builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,
+                    column: &str,
+                    value: &Option<String>| {
+        if let Some(v) = value {
+            builder.push(format!(", {column} = "));
+            builder.push_bind(v.clone());
+        }
+    };
+    push_str(
+        &mut builder,
+        "name",
+        &first_non_empty(body.store_name.as_deref(), body.store_name_camel.as_deref())
+            .map(str::to_string),
+    );
+    push_str(
+        &mut builder,
+        "store_description",
+        &first_non_empty(
+            body.store_description.as_deref(),
+            body.store_description_camel.as_deref(),
+        )
+        .map(str::to_string),
+    );
+    push_str(
+        &mut builder,
+        "store_address",
+        &first_non_empty(body.store_address.as_deref(), body.store_address_camel.as_deref())
+            .map(str::to_string),
+    );
+    push_str(
+        &mut builder,
+        "avatar_uri",
+        &first_non_empty(body.avatar_uri.as_deref(), body.avatar_uri_camel.as_deref())
+            .map(str::to_string),
+    );
+    push_str(
+        &mut builder,
+        "cover_uri",
+        &first_non_empty(body.cover_uri.as_deref(), body.cover_uri_camel.as_deref())
+            .map(str::to_string),
+    );
+    builder.push(" WHERE id = ");
+    builder.push_bind(&auth.id);
+    builder.build().execute(&state.db).await?;
+    let user = load_merchant_json(&state.db, &auth.id)
+        .await
+        .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("user vanished")))?;
+    Ok(HttpResponse::Ok().json(json!({"ok": true, "user": user})))
+}
+
+pub async fn deactivate_professional_mode(
     state: web::Data<AppState>,
     auth: AuthUser,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    sqlx::query("UPDATE merchants SET account_type = 'professional' WHERE id = $1")
+    sqlx::query("UPDATE merchants SET account_type = 'personal' WHERE id = $1")
         .bind(&auth.id)
         .execute(&state.db)
         .await?;
     let user = load_merchant_json(&state.db, &auth.id)
         .await
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("user vanished")))?;
-    Ok(HttpResponse::Ok().json(json!({"user": user})))
+    Ok(HttpResponse::Ok().json(json!({"ok": true, "user": user})))
 }
 
 pub async fn update_profile(
@@ -603,9 +726,9 @@ pub async fn update_profile(
     require_active(&state, &auth.id).await?;
     let mut builder = sqlx::QueryBuilder::new("UPDATE merchants SET ");
     let mut first = true;
-    let mut push_str = |builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,
-                        column: &str,
-                        value: &Option<String>| {
+    let push_str = |builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,
+                    column: &str,
+                    value: &Option<String>| {
         if let Some(v) = value {
             if !first {
                 builder.push(", ");
@@ -689,12 +812,16 @@ pub async fn delete_account(
     auth: AuthUser,
     body: web::Json<DeleteAccountRequest>,
 ) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
     let authorized = if let Some(password) = &body.password {
         let stored: Option<String> = sqlx::query_scalar("SELECT password_hash FROM merchants WHERE id = $1")
             .bind(&auth.id)
             .fetch_optional(&state.db)
             .await?;
-        stored.map(|hash| verify_password(password, &hash)).unwrap_or(false)
+        match stored {
+            Some(hash) => verify_password_async(password.clone(), hash).await,
+            None => false,
+        }
     } else if let Some(refresh) = body.refresh_token.as_deref().or(body.refresh_token_camel.as_deref()) {
         decode_refresh_token(
             &state.cfg.jwt_secret,
@@ -828,6 +955,33 @@ pub async fn verify_email(
     Ok(HttpResponse::Ok().json(json!({"verified": true})))
 }
 
+pub async fn request_email_verification(
+    state: web::Data<AppState>,
+    req: HttpRequest,
+    body: web::Json<EmailOnlyRequest>,
+) -> ApiResult<HttpResponse> {
+    check_rate_limit(&state, "verifyreq", &client_ip(&req), 5, 900).await?;
+    let email = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
+    let user_id: Option<String> =
+        sqlx::query_scalar("SELECT id FROM merchants WHERE lower(email) = lower($1)")
+            .bind(email)
+            .fetch_optional(&state.db)
+            .await?;
+    if let Some(user_id) = user_id {
+        if let Ok(code) = issue_code(&state, "email_verification_tokens", email, &user_id).await {
+            send_email(
+                &state,
+                email,
+                "Your GhassanStore verification code",
+                &format!("Your verification code is: {code}\nIt expires in 15 minutes."),
+            )
+            .await;
+        }
+    }
+    // Always 200: do not reveal whether the account exists.
+    Ok(HttpResponse::Ok().json(json!({})))
+}
+
 #[derive(Deserialize)]
 pub struct EmailOnlyRequest {
     pub email: Option<String>,
@@ -883,7 +1037,7 @@ pub async fn reset_password(
     if !verify_code_row(&state, "password_reset_tokens", email, &body.code).await? {
         return Err(bad_request("invalid_code"));
     }
-    let hash = hash_password(&body.new_password)?;
+    let hash = hash_password_async(body.new_password.clone()).await?;
     let user_id: Option<String> = sqlx::query_scalar(
         "SELECT user_id FROM password_reset_tokens WHERE lower(email) = lower($1) AND used_at IS NULL ORDER BY created_at DESC LIMIT 1",
     )
@@ -933,6 +1087,12 @@ pub async fn push_register(
     if token.is_empty() {
         return Err(bad_request("invalid_token"));
     }
+    // Ensure a device token belongs only to the latest signed-in user.
+    sqlx::query("DELETE FROM push_tokens WHERE token = $1 AND user_id <> $2")
+        .bind(token)
+        .bind(&auth.id)
+        .execute(&state.db)
+        .await?;
     sqlx::query(
         "INSERT INTO push_tokens (user_id, token, platform) VALUES ($1,$2,$3) \
          ON CONFLICT (user_id, token) DO UPDATE SET last_seen_at = NOW()",
@@ -955,25 +1115,14 @@ pub fn router(cfg: &mut web::ServiceConfig) {
         .route("/api/v1/auth/refresh", web::post().to(refresh))
         .route("/api/v1/auth/me", web::get().to(me))
         .route("/api/v1/auth/professional-mode", web::post().to(professional_mode))
+        .route("/api/v1/auth/professional-mode/deactivate", web::post().to(deactivate_professional_mode))
         .route("/api/v1/auth/profile", web::put().to(update_profile))
         .route("/api/v1/auth/account", web::delete().to(delete_account))
         .route("/api/v1/auth/check-email", web::get().to(check_email))
         .route("/api/v1/auth/verify-email", web::post().to(verify_email))
+        .route("/api/v1/auth/request-email-verification", web::post().to(request_email_verification))
         .route("/api/v1/auth/request-password-reset", web::post().to(request_password_reset))
         .route("/api/v1/auth/verify-reset-code", web::post().to(verify_reset_code))
         .route("/api/v1/auth/reset-password", web::post().to(reset_password))
         .route("/api/v1/auth/push/register", web::post().to(push_register));
 }
-
-// Re-exported for route modules that build user JSON from a merchant row.
-pub fn public_user(row: &Value) -> Value {
-    merchant_json(row)
-}
-
-pub async fn load_user_value(state: &AppState, user_id: &str) -> ApiResult<Value> {
-    load_merchant_json(&state.db, user_id)
-        .await
-        .ok_or_else(|| not_found("user_not_found"))
-}
-
-pub fn _unused(_: &HttpResponse) {}

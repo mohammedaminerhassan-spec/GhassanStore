@@ -47,7 +47,7 @@ class AuthStoreSessionPersistenceTest {
     @Before
     fun setUp() {
         TokenStore.bind(secureStorage)
-        store = AuthStore(context, shopDao, secureStorage, scope, api, session)
+        store = AuthStore(context, shopDao, secureStorage, scope, api, session, mock<okhttp3.OkHttpClient>())
     }
 
     @After

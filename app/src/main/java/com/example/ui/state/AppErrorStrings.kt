@@ -38,10 +38,10 @@ fun userErrorString(
             is IOException -> return NETWORK_ERROR
             else -> {
                 val m = cause.message.orEmpty()
-                if (m.contains("Unable to resolve host", ignoreCase = true) ||
-                    m.contains("timed out", ignoreCase = true) ||
+                if (m.contains("timed out", ignoreCase = true) ||
                     m.contains("timeout", ignoreCase = true)
-                ) return NETWORK_ERROR
+                ) return TIMEOUT_ERROR
+                if (m.contains("Unable to resolve host", ignoreCase = true)) return NETWORK_ERROR
                 if (m.contains("401") || m.contains("Unauthorized", ignoreCase = true)) return SESSION_EXPIRED
                 if (m.contains("429") || m.contains("Too Many Requests", ignoreCase = true)) return RATE_LIMITED
             }

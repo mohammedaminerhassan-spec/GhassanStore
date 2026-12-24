@@ -324,6 +324,16 @@ class OrdersRepository @Inject constructor(
             }
             persistNow(owner)
             val api = orderApi ?: return@withContext if (requireServer) {
+                // Roll back the optimistic local insert so the order is not
+                // stranded in pending_sync forever (flushPendingSync is a no-op
+                // without the API). The caller gets a clean failure instead.
+                val mapped = synchronized(stateLock) {
+                    val base = if (loadedOwner == owner) _orders.value else loadOrders(owner)
+                    val filtered = base.filter { it.id != order.id }
+                    if (loadedOwner == owner) _orders.value = filtered
+                    filtered
+                }
+                persistForOwner(owner, mapped)
                 Result.failure(IllegalStateException("order_api_unavailable"))
             } else {
                 Result.success(order.id)
@@ -449,11 +459,13 @@ class OrdersRepository @Inject constructor(
             }
             if (!ok && previous != null) {
                 synchronized(stateLock) {
-                    _orders.value = _orders.value.map {
-                        if (it.id == orderId && it.status == status) it.copy(status = previous) else it
+                    if (loadedOwner == owner) {
+                        _orders.value = _orders.value.map {
+                            if (it.id == orderId && it.status == status) it.copy(status = previous) else it
+                        }
                     }
                 }
-                persistInBackground(owner)
+                if (loadedOwner == owner) persistInBackground(owner)
             }
         }
     }
@@ -508,10 +520,10 @@ class OrdersRepository @Inject constructor(
 
     suspend fun refreshOrders(): Boolean {
         val api = orderApi ?: return false
-        val owner = currentOwnerKey()
-        boundOwner = owner
-        switchAccountBlocking(owner)
         return withContext(Dispatchers.IO) {
+            val owner = currentOwnerKey()
+            boundOwner = owner
+            switchAccountBlocking(owner)
             try {
                 flushPendingSync()
                 val remoteOrders = mutableListOf<com.example.data.ai.dto.ServerOrderDto>()

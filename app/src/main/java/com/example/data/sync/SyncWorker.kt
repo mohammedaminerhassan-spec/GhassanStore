@@ -75,12 +75,16 @@ class SyncWorker @AssistedInject constructor(
                 secureStorage.getString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, null)
                     ?.takeIf { it.isNotBlank() }
                     ?: migrateLegacyFcmToken()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) { migrateLegacyFcmToken() }
             if (pending.isNullOrBlank()) return
             val resp = try {
                 authApiService.registerPush(
                     com.example.data.ai.remote.PushRegisterRequestDto(pending, "android")
                 )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) { null }
             if (resp?.isSuccessful == true) {
                 try { secureStorage.remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
@@ -89,11 +93,15 @@ class SyncWorker @AssistedInject constructor(
             if (resp == null) {
                 val fallbackOk = try {
                     com.example.data.push.PushRegistrar.registerPushToken(pending)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (_: Exception) { false }
                 if (fallbackOk) {
                     try { secureStorage.remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {}
     }
     private fun migrateLegacyFcmToken(): String? {
@@ -101,8 +109,14 @@ class SyncWorker @AssistedInject constructor(
             val prefs = applicationContext.getSharedPreferences("ghassanstore_fcm", Context.MODE_PRIVATE)
             val legacy = prefs.getString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, null)
             if (!legacy.isNullOrBlank()) {
-                try { secureStorage.putString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, legacy) } catch (_: Exception) {}
-                try { prefs.edit().remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN).apply() } catch (_: Exception) {}
+                // Only drop the legacy plaintext copy once it is safely persisted;
+                // otherwise a failed secure write would permanently lose the token.
+                val putOk = runCatching {
+                    secureStorage.putString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, legacy)
+                }.isSuccess
+                if (putOk) {
+                    try { prefs.edit().remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN).apply() } catch (_: Exception) {}
+                }
             }
             legacy?.takeIf { it.isNotBlank() }
         } catch (_: Exception) { null }

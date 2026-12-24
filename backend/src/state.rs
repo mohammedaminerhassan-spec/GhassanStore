@@ -11,6 +11,14 @@ use crate::config::Config;
 /// each entry is (connection id, sender).
 pub type WsSenders = Arc<Mutex<HashMap<String, Vec<(String, mpsc::Sender<String>)>>>>;
 
+#[derive(Clone)]
+pub struct FcmServiceAccount {
+    pub project_id: String,
+    pub client_email: String,
+    pub private_key: String,
+}
+
+#[derive(Clone)]
 pub struct AppState {
     pub db: PgPool,
     pub redis: Option<ConnectionManager>,
@@ -19,6 +27,7 @@ pub struct AppState {
     pub ws_senders: WsSenders,
     pub paypal_token: Arc<Mutex<Option<(String, std::time::Instant)>>>,
     pub fcm_token: Arc<Mutex<Option<(String, std::time::Instant)>>>,
+    pub fcm_sa: Arc<Mutex<Option<FcmServiceAccount>>>,
 }
 
 impl AppState {

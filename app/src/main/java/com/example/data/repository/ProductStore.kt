@@ -162,7 +162,11 @@ class ProductStore(
                 val remoteImages = uploadedImages.joinToString(",")
                 fun isServerUrl(u: String): Boolean {
                     if (u.isBlank()) return false
-                    return u.startsWith("https://") || u.startsWith("/uploads/products/")
+                    // Match MediaStore.uploadToCdn's acceptance exactly; the narrower
+                    // "/uploads/products/" check used to demote successfully-uploaded
+                    // products to local pending for no reason.
+                    return u.startsWith("http://") || u.startsWith("https://") ||
+                        u.startsWith("/uploads/") || u.startsWith("/api/v1/media/")
                 }
                 val logoOk = persistentLogoUri.isBlank() || isServerUrl(remoteLogo)
                 val imagesOk = sourceImages.isEmpty() || uploadedImages.size == sourceImages.size &&
@@ -236,9 +240,14 @@ class ProductStore(
             }
         }
         activeProductId = if (confirmed) productId else "local_$productId"
-        runCatching { shopDao.incrementMerchantProducts(user.id) }
-        val updatedUser = user.copy(productsCount = user.productsCount + 1)
-        session.setCurrentUser(updatedUser)
+        // Only bump the merchant's product count when the row actually saved;
+        // otherwise the displayed count drifts above the real number of products.
+        var updatedUser = user
+        if (savedLocally) {
+            runCatching { shopDao.incrementMerchantProducts(user.id) }
+            updatedUser = user.copy(productsCount = user.productsCount + 1)
+            session.setCurrentUser(updatedUser)
+        }
         if (persistentReelsUri.isNotEmpty()) {
             val reelId = java.util.UUID.randomUUID().toString()
             val reel = ReelEntity(

@@ -1,3 +1,7 @@
+-- Legacy (Drogon-created) payments tables may lack subscription_id: 01_schema
+-- declares it, 56 drops it again. Ensure it exists before indexing it.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS subscription_id TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_payments_subscription
     ON payments(subscription_id) WHERE subscription_id IS NOT NULL;
 

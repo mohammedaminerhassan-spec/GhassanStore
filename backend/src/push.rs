@@ -2,27 +2,32 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::state::AppState;
+use crate::state::{AppState, FcmServiceAccount};
 
-struct ServiceAccount {
-    project_id: String,
-    client_email: String,
-    private_key: String,
-}
-
-fn load_service_account(state: &AppState) -> Option<ServiceAccount> {
-    let text = std::fs::read_to_string(&state.cfg.fcm_service_account_path).ok()?;
+async fn load_service_account(state: &AppState) -> Option<FcmServiceAccount> {
+    {
+        let cached = state.fcm_sa.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sa) = &*cached {
+            return Some(sa.clone());
+        }
+    }
+    let text = tokio::fs::read_to_string(&state.cfg.fcm_service_account_path)
+        .await
+        .ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
-    Some(ServiceAccount {
+    let sa = FcmServiceAccount {
         project_id: v.get("project_id")?.as_str()?.to_string(),
         client_email: v.get("client_email")?.as_str()?.to_string(),
         private_key: v.get("private_key")?.as_str()?.to_string(),
-    })
+    };
+    let mut cached = state.fcm_sa.lock().unwrap_or_else(|e| e.into_inner());
+    *cached = Some(sa.clone());
+    Some(sa)
 }
 
-async fn access_token(state: &AppState, sa: &ServiceAccount) -> Option<String> {
+async fn access_token(state: &AppState, sa: &FcmServiceAccount) -> Option<String> {
     {
-        let cached = state.fcm_token.lock().unwrap();
+        let cached = state.fcm_token.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((token, expires_at)) = &*cached {
             if Instant::now() < *expires_at {
                 return Some(token.clone());
@@ -59,7 +64,7 @@ async fn access_token(state: &AppState, sa: &ServiceAccount) -> Option<String> {
         .ok()?;
     let token = resp.get("access_token")?.as_str()?.to_string();
     let expires_in = resp.get("expires_in").and_then(Value::as_u64).unwrap_or(3000);
-    let mut cached = state.fcm_token.lock().unwrap();
+    let mut cached = state.fcm_token.lock().unwrap_or_else(|e| e.into_inner());
     *cached = Some((
         token.clone(),
         Instant::now() + Duration::from_secs(expires_in.saturating_sub(60).max(60)),
@@ -70,7 +75,7 @@ async fn access_token(state: &AppState, sa: &ServiceAccount) -> Option<String> {
 /// Send an FCM notification (HTTP v1) to all registered devices of a user.
 /// No-op when the service-account file is missing/unreadable.
 pub async fn send_to_user(state: &AppState, user_id: &str, title: &str, body: &str, data: Value) {
-    let Some(sa) = load_service_account(state) else {
+    let Some(sa) = load_service_account(state).await else {
         return;
     };
     let Some(token) = access_token(state, &sa).await else {
@@ -96,15 +101,24 @@ pub async fn send_to_user(state: &AppState, user_id: &str, title: &str, body: &s
             );
         }
     }
+    data_str
+        .entry("title".to_string())
+        .or_insert_with(|| Value::String(title.to_string()));
+    data_str
+        .entry("body".to_string())
+        .or_insert_with(|| Value::String(body.to_string()));
     for device_token in tokens {
+        // Data-only high-priority payload so Android always invokes
+        // MyFirebaseMessagingService.onMessageReceived() even when the app
+        // is killed (required for WhatsApp-style call full-screen intents,
+        // per-type channels, and local persistence).
         let payload = json!({
             "message": {
                 "token": &device_token,
-                "notification": {"title": title, "body": body},
                 "data": data_str,
                 "android": {
                     "priority": "high",
-                    "notification": {"channel_id": "social"},
+                    "ttl": "60s",
                 },
             }
         });

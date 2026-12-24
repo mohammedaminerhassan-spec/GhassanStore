@@ -2,7 +2,6 @@ use std::net::IpAddr;
 
 use actix_web::{web, HttpRequest, HttpResponse};
 
-use crate::error::ApiResult;
 use crate::state::AppState;
 
 async fn live() -> HttpResponse {
@@ -101,12 +100,28 @@ async fn assetlinks(state: web::Data<AppState>) -> HttpResponse {
     }]))
 }
 
+fn html_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 fn deep_link_response(target: &str) -> HttpResponse {
+    // Reject anything outside a safe path segment so neither the custom scheme
+    // URL nor the HTML can be injected with quotes, markup or extra parameters.
+    let safe = target
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let target = if safe { target } else { "" };
+    let escaped = html_escape(target);
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\">\
          <title>GhassanStore</title>\
-         <meta http-equiv=\"refresh\" content=\"0;url=ghassanstore://{target}\">\
-         </head><body><a href=\"ghassanstore://{target}\">Open in GhassanStore</a></body></html>"
+         <meta http-equiv=\"refresh\" content=\"0;url=ghassanstore://{escaped}\">\
+         </head><body><a href=\"ghassanstore://{escaped}\">Open in GhassanStore</a></body></html>"
     );
     HttpResponse::Ok().content_type("text/html").body(html)
 }
@@ -128,5 +143,3 @@ pub fn router(cfg: &mut web::ServiceConfig) {
         .route("/reel/{id}", web::get().to(deep_link_reel))
         .route("/product/{id}", web::get().to(deep_link_product));
 }
-
-pub type HealthResult = ApiResult<HttpResponse>;

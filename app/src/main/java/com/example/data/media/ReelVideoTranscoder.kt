@@ -21,12 +21,9 @@ import java.util.UUID
 object ReelVideoTranscoder {
     private const val TAG = "ReelVideoTranscoder"
     private const val MAX_INPUT_BYTES = 256L * 1024L * 1024L
-    const val REEL_MAX_SHORT_EDGE = 480
-    const val REEL_MAX_LONG_EDGE = 854
-    const val REEL_MAX_FPS = 30
     private const val REEL_MAX_PIXELS = 3840L * 2160L
-    private const val REEL_UPLOAD_SOFT_CEILING = 6L * 1024L * 1024L
-    const val REEL_UPLOAD_MAX_BYTES = 64L * 1024L * 1024L
+    // Match backend MAX_UPLOAD_BYTES (16 MB) so oversized reels fail fast locally.
+    const val REEL_UPLOAD_MAX_BYTES = 16L * 1024L * 1024L
 
     data class ReelPrepareResult(
         val outputUri: Uri,
@@ -76,6 +73,11 @@ object ReelVideoTranscoder {
         try {
             val sizeBytes = sourceSizeBytes(context, inputUri)
             if (sizeBytes <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
+            // Fail fast: oversized reels currently pass prepare, then die late
+            // at upload time (backend rejects >16MB, presign unimplemented).
+            if (sizeBytes > REEL_UPLOAD_MAX_BYTES) {
+                return@withContext Result.failure(Exception("Video too large (max 16MB)"))
+            }
             retriever = openRetriever(context, inputUri)
                 ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
             val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
@@ -293,11 +295,22 @@ object ReelVideoTranscoder {
             val outputFile: File = if (existingFile != null && existingFile.isFile && existingFile.length() > 0L) {
                 existingFile
             } else {
-                val dest = File(MediaStorage.getExportsDir(context), "reel_${UUID.randomUUID()}.mp4")
+                val exportsDir = MediaStorage.getExportsDir(context)
+                val dest = File(exportsDir, "reel_${UUID.randomUUID()}.mp4")
+                val tmp = File(exportsDir, "${dest.name}.tmp")
                 val input = context.contentResolver.openInputStream(inputUri)
                     ?: return@withContext Result.failure(Exception("Cannot access media (permission denied)"))
-                input.use { ins ->
-                    dest.outputStream().use { out -> ins.copyTo(out) }
+                try {
+                    input.use { ins ->
+                        tmp.outputStream().use { out -> ins.copyTo(out) }
+                    }
+                    if (!tmp.renameTo(dest)) {
+                        tmp.copyTo(dest, overwrite = true)
+                        tmp.delete()
+                    }
+                } catch (e: Exception) {
+                    tmp.delete()
+                    throw e
                 }
                 dest
             }

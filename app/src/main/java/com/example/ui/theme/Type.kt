@@ -121,4 +121,4 @@ val AppTypography = Typography(
         letterSpacing = 0.sp
     )
 )
-val Typography = AppTypography
+

@@ -29,7 +29,7 @@ internal fun parseCursorHeaders(headers: okhttp3.Headers): Pair<String?, Boolean
     val next = (headers["X-Next-Cursor"] ?: headers["x-next-cursor"])?.takeIf { it.isNotBlank() }
     val hasMoreRaw = headers["X-Has-More"] ?: headers["x-has-more"]
     val hasMore = when {
-        hasMoreRaw != null -> hasMoreRaw.equals("true", ignoreCase = true)
+        hasMoreRaw != null -> hasMoreRaw.equals("true", ignoreCase = true) || hasMoreRaw == "1"
         else -> next != null
     }
     return next to hasMore

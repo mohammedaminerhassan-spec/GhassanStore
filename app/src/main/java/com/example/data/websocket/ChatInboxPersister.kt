@@ -17,51 +17,59 @@ class ChatInboxPersister @Inject constructor(
     private var messagesJob: Job? = null
     @Volatile
     private var authJob: Job? = null
-    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+    // Separate guards per job: one shared flag would let a dead job's finally
+    // reset the guard while the other job is still collecting, allowing a
+    // duplicate collector to be launched by a later start().
+    private val messagesStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val authStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun start() {
-        if (!started.compareAndSet(false, true)) return
-        messagesJob = scope.launch(Dispatchers.IO) {
-            try {
-                client.messageEvents.collect { event ->
-                    try {
-                        shopRepositoryProvider.get().saveIncomingMessage(event.conversationId, event.message)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        android.util.Log.w("ChatInboxPersister", "could not persist incoming message", e)
-                    }
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } finally {
-                messagesJob = null
-            }
-        }
-        authJob = scope.launch(Dispatchers.IO) {
-            try {
-                client.events.collect { event ->
-                    if (event is ChatWsEvent.AuthExpired) {
+        if (messagesStarted.compareAndSet(false, true)) {
+            messagesJob = scope.launch(Dispatchers.IO) {
+                try {
+                    client.messageEvents.collect { event ->
                         try {
-                            val failedToken = com.example.core.security.TokenStore.getToken()
-                            val refreshed = shopRepositoryProvider.get().tryRefreshTokenSilently(failedToken)
-                            if (refreshed) {
-                                client.connectDefault()
-                            } else {
-                                client.reconnectDelayed()
-                            }
+                            shopRepositoryProvider.get().saveIncomingMessage(event.conversationId, event.message)
                         } catch (e: kotlinx.coroutines.CancellationException) {
                             throw e
-                        } catch (_: Exception) {
-                            client.reconnectDelayed()
+                        } catch (e: Exception) {
+                            android.util.Log.w("ChatInboxPersister", "could not persist incoming message", e)
                         }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } finally {
+                    messagesJob = null
+                    messagesStarted.set(false)
                 }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } finally {
-                authJob = null
-                started.set(false)
+            }
+        }
+        if (authStarted.compareAndSet(false, true)) {
+            authJob = scope.launch(Dispatchers.IO) {
+                try {
+                    client.events.collect { event ->
+                        if (event is ChatWsEvent.AuthExpired) {
+                            try {
+                                val failedToken = com.example.core.security.TokenStore.getToken()
+                                val refreshed = shopRepositoryProvider.get().tryRefreshTokenSilently(failedToken)
+                                if (refreshed) {
+                                    client.connectDefault()
+                                } else {
+                                    client.reconnectDelayed()
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                client.reconnectDelayed()
+                            }
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } finally {
+                    authJob = null
+                    authStarted.set(false)
+                }
             }
         }
     }

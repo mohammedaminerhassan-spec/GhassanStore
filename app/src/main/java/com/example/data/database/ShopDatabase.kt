@@ -327,6 +327,11 @@ interface ShopDao {
         return true
     }
     @androidx.room.Transaction
+    suspend fun replaceMessageId(oldId: String, message: MessageEntity) {
+        deleteMessageById(oldId)
+        insertMessage(message)
+    }
+    @androidx.room.Transaction
     suspend fun remapLocalProduct(localId: String, updated: ProductEntity) {
         deleteProductById(localId)
         insertProduct(updated)
@@ -614,8 +619,6 @@ interface ShopDao {
     suspend fun removeFollower(myId: String, targetId: String)
     @Query("SELECT COUNT(*) FROM followers WHERE followingId = :userId")
     fun getFollowerCountFlow(userId: String): Flow<Int>
-    @Query("SELECT * FROM local_notifications ORDER BY createdAt DESC")
-    fun getNotifications(): Flow<List<NotificationEntity>>
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNotification(notification: NotificationEntity)
     @Query("UPDATE local_notifications SET isRead = 1 WHERE id = :id")
@@ -958,6 +961,7 @@ val MIGRATION_23_24 = object : Migration(23, 24) {
         db.execSQL("ALTER TABLE `reel_outbox` ADD COLUMN `presignSizeBytes` INTEGER NOT NULL DEFAULT 0")
         db.execSQL("UPDATE `conversations` SET `lastSeq` = COALESCE((SELECT MAX(`conversationSeq`) FROM `messages` WHERE `messages`.`conversationId` = `conversations`.`id`), 0) WHERE `lastSeq` = 0")
         db.execSQL("UPDATE `messages` SET `idempotencyKey` = `id` WHERE `idempotencyKey` = ''")
+        db.execSQL("UPDATE `messages` SET `idempotencyKey` = `id` WHERE `rowid` NOT IN (SELECT MIN(`rowid`) FROM `messages` GROUP BY `idempotencyKey`)")
         db.execSQL("DROP INDEX IF EXISTS `index_messages_idempotencyKey`")
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_messages_idempotencyKey` ON `messages` (`idempotencyKey`)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_products_isVisible_moderationStatus_dateAdded_id` ON `products` (`isVisible`, `moderationStatus`, `dateAdded`, `id`)")

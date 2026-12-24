@@ -83,10 +83,27 @@ fun AiChatScreen(
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val appLanguage by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val userProducts = remember { emptyList<ProductContextDto>() }
-    val userReels = remember { emptyList<ReelContextDto>() }
-    val totalViews = 0
-    val totalLikes = 0
+    // Real store context for the coach: previously hardcoded empty, so the AI
+    // was told the merchant had no products/reels even when they did.
+    val userIdForContext = currentUser?.id.orEmpty()
+    val productsFlow = remember(userIdForContext) {
+        if (userIdForContext.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList<com.example.data.database.ProductEntity>())
+        else shopViewModel.productsForMerchant(userIdForContext)
+    }
+    val myProducts by productsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val reelsFlow = remember(userIdForContext) {
+        if (userIdForContext.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList<com.example.data.database.ReelEntity>())
+        else shopViewModel.recentReelsForMerchant(userIdForContext, 50)
+    }
+    val myReels by reelsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val userProducts = myProducts.take(30).map { p ->
+        ProductContextDto(p.id, p.title, p.description, p.price, p.currency, p.category, p.logoUri)
+    }
+    val userReels = myReels.take(30).map { r ->
+        ReelContextDto(r.id, r.description, r.viewsCount, r.likesCount, r.thumbnailUri)
+    }
+    val totalViews = myReels.sumOf { it.viewsCount }
+    val totalLikes = myReels.sumOf { it.likesCount }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var inputText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }

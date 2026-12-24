@@ -31,7 +31,7 @@ sealed interface AppError {
         data object RateLimited : AI
         data class GenerationFailed(val reason: String?) : AI { override val message get() = reason }
     }
-    data class Unknown(val exception: Throwable? = null) : AppError { override val message: String? get() = null }
+    data class Unknown(val exception: Throwable? = null) : AppError { override val message: String? get() = exception?.message }
 }
 object AppErrorMapper {
     fun fromHttpCode(code: Int): AppError = when (code) {

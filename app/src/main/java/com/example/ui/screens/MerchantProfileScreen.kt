@@ -360,7 +360,7 @@ fun MerchantProfileScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                items(9) {
+                                items(9, key = { "mp_shimmer_$it" }) {
                                     Box(
                                         modifier = Modifier
                                             .aspectRatio(1f)
@@ -397,7 +397,7 @@ fun MerchantProfileScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                items(9) {
+                                items(9, key = { "mp_shimmer_$it" }) {
                                     Box(
                                         modifier = Modifier
                                             .aspectRatio(1f)

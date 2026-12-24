@@ -123,11 +123,6 @@ data class MeResponseDto(
 )
 
 @JsonClass(generateAdapter = true)
-data class RefreshTokenRequestDto(
-    @Json(name = "refresh_token") val refresh_token: String = ""
-)
-
-@JsonClass(generateAdapter = true)
 data class LogoutRequestDto(
     @Json(name = "refresh_token") val refresh_token: String = "",
     @Json(name = "push_token") val push_token: String = ""
@@ -135,13 +130,8 @@ data class LogoutRequestDto(
 
 @JsonClass(generateAdapter = true)
 data class DeleteAccountRequestDto(
-    @Json(name = "password") val password: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class RefreshTokenResponseDto(
-    @Json(name = "token") val token: String = "",
-    @Json(name = "refresh_token") val refresh_token: String = ""
+    @Json(name = "password") val password: String? = null,
+    @Json(name = "refresh_token") val refreshToken: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -195,6 +185,18 @@ data class ActivateProfessionalModeResponseDto(
     @Json(name = "user") val user: UserDto? = null
 )
 
+@JsonClass(generateAdapter = true)
+data class IceServerDto(
+    @Json(name = "urls") val urls: List<String> = emptyList(),
+    @Json(name = "username") val username: String? = null,
+    @Json(name = "credential") val credential: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class IceServersResponseDto(
+    @Json(name = "iceServers") val iceServers: List<IceServerDto> = emptyList()
+)
+
 interface AuthApiService {
     @POST("api/v1/auth/login")
     suspend fun login(@Body request: LoginRequestDto): Response<LoginResponseDto>
@@ -208,6 +210,8 @@ interface AuthApiService {
     suspend fun getMe(@Header("Authorization") auth: String): Response<MeResponseDto>
     @POST("api/v1/auth/professional-mode")
     suspend fun activateProfessionalMode(@Body request: ActivateProfessionalModeRequestDto): Response<ActivateProfessionalModeResponseDto>
+    @POST("api/v1/auth/professional-mode/deactivate")
+    suspend fun deactivateProfessionalMode(): Response<ActivateProfessionalModeResponseDto>
     @PUT("api/v1/auth/profile")
     suspend fun updateProfile(@Body request: UpdateProfileRequestDto): Response<ActivateProfessionalModeResponseDto>
     @POST("api/v1/auth/logout")
@@ -227,8 +231,8 @@ interface AuthApiService {
     suspend fun respondCall(@Path("id") callId: Long, @Body request: CallRespondRequestDto): Response<CallStatusResponseDto>
     @POST("api/v1/calls/{id}/end")
     suspend fun endCall(@Path("id") callId: Long): Response<CallStatusResponseDto>
-    @POST("api/v1/auth/refresh")
-    suspend fun refreshToken(@Body request: RefreshTokenRequestDto): Response<RefreshTokenResponseDto>
+    @GET("api/v1/calls/ice-servers")
+    suspend fun getIceServers(): Response<IceServersResponseDto>
     @POST("api/v1/auth/request-password-reset")
     suspend fun requestPasswordReset(@Body request: PasswordResetRequestDto): Response<PasswordResetResponseDto>
     @POST("api/v1/auth/verify-reset-code")

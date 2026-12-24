@@ -66,6 +66,10 @@ class AIViewModel @Inject constructor(
                 val updatedHistory = _coachMessages.value.toMutableList()
                 updatedHistory.add("assistant" to responseText)
                 _coachMessages.value = updatedHistory
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _error.value = userErrorString(e)
             } finally {
                 _isCoachLoading.value = false
             }
