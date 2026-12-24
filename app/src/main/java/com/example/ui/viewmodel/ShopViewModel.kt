@@ -234,7 +234,6 @@ class ShopViewModel @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Do NOT mark initial sync as done on failure; allow it to retry later.
                 _error.value = "تعذر تحميل الريلز، تحقق من الاتصال"
             } finally {
                 _reelsLoading.value = false
@@ -414,11 +413,10 @@ class ShopViewModel @Inject constructor(
     }
     private val _pendingComments = MutableStateFlow<List<CommentEntity>>(emptyList())
     val pendingComments: StateFlow<List<CommentEntity>> = _pendingComments.asStateFlow()
-    private var commentSendInFlight = false
+    private val commentSendInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     fun addCommentToReel(reelId: String, text: String, imageUri: android.net.Uri? = null, onComplete: () -> Unit = {}) {
         if (text.trim().isBlank() && imageUri == null) return
-        if (commentSendInFlight) return
-        commentSendInFlight = true
+        if (!commentSendInFlight.compareAndSet(false, true)) return
         viewModelScope.launch {
             var tempId: String? = null
             try {
@@ -453,7 +451,7 @@ class ShopViewModel @Inject constructor(
                 tempId?.let { tid ->
                     _pendingComments.value = _pendingComments.value.filterNot { it.id == tid }
                 }
-                commentSendInFlight = false
+                commentSendInFlight.set(false)
             }
         }
     }

@@ -166,14 +166,13 @@ pub async fn create_order(
         (order_id, approval_url)
     };
 
-    // Clear any stale pending subscription for the same (user, plan) so retrying
-    // after a cancelled checkout does not hit UNIQUE(user_id, plan_id, status).
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         "DELETE FROM subscriptions WHERE user_id = $1 AND plan_id = $2 AND status = 'pending'",
     )
     .bind(&auth.id)
     .bind(&plan_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
     sqlx::query(
         "INSERT INTO subscriptions (id, user_id, plan_id, paypal_order_id, status) \
@@ -183,7 +182,7 @@ pub async fn create_order(
     .bind(&auth.id)
     .bind(&plan_id)
     .bind(&paypal_order_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
     sqlx::query(
         "INSERT INTO payments (id, user_id, subscription_id, amount, currency, provider, status, paypal_order_id) \
@@ -195,8 +194,9 @@ pub async fn create_order(
     .bind(&amount)
     .bind(&currency)
     .bind(&paypal_order_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     Ok(HttpResponse::Ok().json(json!({
         "id": paypal_order_id,
@@ -232,7 +232,6 @@ async fn activate_subscription(
     };
     let status: String = payment.try_get("status")?;
     if status == "completed" {
-        // Idempotent: capture-order and the PayPal webhook may both call this.
         tx.commit().await?;
         return Ok(());
     }
@@ -249,7 +248,6 @@ async fn activate_subscription(
             .await?
             .unwrap_or_else(|| "monthly".to_string());
         let days = if plan_id == "yearly" { 365 } else { 30 };
-        // Mark previous active subscription as replaced (preserve billing history).
         sqlx::query("UPDATE subscriptions SET status = 'cancelled' WHERE user_id = $1 AND status = 'active' AND id <> $2")
             .bind(&user_id)
             .bind(&subscription_id)
@@ -441,6 +439,7 @@ pub async fn webhook(
         .and_then(|s| s.get("related_ids"))
         .and_then(|r| r.get("order_id"))
         .and_then(Value::as_str)
+        .or_else(|| body.get("resource").and_then(|r| r.get("id")).and_then(Value::as_str))
         .unwrap_or_default()
         .to_string();
     if !event_id.is_empty() && !paypal_order_id.is_empty() {
@@ -493,14 +492,45 @@ pub async fn webhook(
                 log::warn!("paypal webhook amount/currency mismatch for order {paypal_order_id}");
             }
         } else if is_negative_event {
-            let _ = sqlx::query(
-                "UPDATE payments SET status = 'failed', paypal_event_id = $2 \
-                 WHERE paypal_order_id = $1 AND status = 'pending'",
+            let mut tx = state.db.begin().await?;
+            let row: Option<(String, Option<String>)> = sqlx::query_as(
+                "UPDATE payments SET status = $3, paypal_event_id = COALESCE(paypal_event_id, $2) \
+                 WHERE paypal_order_id = $1 AND status IN ('pending', 'completed') \
+                 RETURNING user_id, subscription_id",
             )
             .bind(&paypal_order_id)
             .bind(event_id)
-            .execute(&state.db)
-            .await;
+            .bind(if event_type == "PAYMENT.CAPTURE.REFUNDED" || event_type == "PAYMENT.CAPTURE.REVERSED" {
+                "refunded"
+            } else {
+                "failed"
+            })
+            .fetch_optional(&mut *tx)
+            .await
+            .ok()
+            .flatten();
+            if let Some((user_id, sub_id)) = row {
+                if let Some(sub_id) = sub_id {
+                    let _ = sqlx::query("UPDATE subscriptions SET status = 'cancelled' WHERE id = $1 AND status = 'active'")
+                        .bind(&sub_id)
+                        .execute(&mut *tx)
+                        .await;
+                }
+                let has_other_active: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1 AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW()))",
+                )
+                .bind(&user_id)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap_or(false);
+                if !has_other_active {
+                    let _ = sqlx::query("UPDATE merchants SET has_subscription = FALSE WHERE id = $1")
+                        .bind(&user_id)
+                        .execute(&mut *tx)
+                        .await;
+                }
+            }
+            let _ = tx.commit().await;
         }
     }
     Ok(HttpResponse::Ok().json(json!({})))

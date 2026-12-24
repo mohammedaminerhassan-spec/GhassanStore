@@ -99,13 +99,21 @@ pub async fn upload(
     let is_private = upload_type == "chat" || upload_type == "private";
     let subdir = if is_private { "private".to_string() } else { upload_type.clone() };
 
-    // Daily quota (bytes uploaded today, tracked in Redis when available).
     let quota_mb = state.cfg.upload_daily_quota_mb;
     let quota_key = format!(
         "rl:upload:{}:{}",
         auth.id,
         chrono::Utc::now().format("%Y%m%d")
     );
+    if quota_mb > 0 {
+        if let Some(mut conn) = state.redis.clone() {
+            use redis::AsyncCommands;
+            let already_used: i64 = conn.get(&quota_key).await.unwrap_or(0);
+            if already_used >= quota_mb * 1024 * 1024 {
+                return Err(ApiError::RateLimited("too_many_uploads".to_string()));
+            }
+        }
+    }
 
     while let Some(field) = payload.next().await {
         let mut field = field.map_err(|_| bad_request("invalid_multipart"))?;
@@ -125,7 +133,6 @@ pub async fn upload(
         if !is_allowed_mime(&content_type) {
             return Err(ApiError::UnsupportedMediaType("unsupported_file_type".to_string()));
         }
-        // Only PDF is allowed outside image/video/audio; block PDFs in public avatar/product/reel.
         if ext == ".pdf" && !is_private {
             return Err(ApiError::UnsupportedMediaType("unsupported_file_type".to_string()));
         }
@@ -198,8 +205,6 @@ pub async fn presign(
     auth: AuthUser,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    // Direct-to-S3 presign is not implemented yet; the multipart endpoint
-    // above is the supported upload path.
     let _ = &state;
     Err(ApiError::NotImplemented("direct_upload_not_available".to_string()))
 }

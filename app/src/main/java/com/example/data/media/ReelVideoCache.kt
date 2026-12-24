@@ -21,13 +21,6 @@ import okhttp3.Protocol
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-/**
- * Shared Media3 SimpleCache + ExoPlayer factory for Instagram-smooth Reels playback.
- *
- * - Disk cache: 120 MB LRU under cacheDir/reel_video_cache (prevents re-downloading on replay/scroll-back).
- * - Network: OkHttp HTTP/2 with CertificatePinner + TunnelHeaders (ngrok/Cloudflare tunnel compatible).
- * - Buffering: tuned for fast startup on >=1 Mbps connections with minimal RAM overhead.
- */
 @OptIn(UnstableApi::class)
 object ReelVideoCache {
     private const val CACHE_DIR_NAME = "reel_video_cache"
@@ -79,10 +72,10 @@ object ReelVideoCache {
     fun createReelPlayer(context: Context): ExoPlayer {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 1_500,
-                /* maxBufferMs = */ 15_000,
-                /* bufferForPlaybackMs = */ 500,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_000
+                 1_500,
+                 15_000,
+                 500,
+                 1_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()

@@ -75,7 +75,6 @@ pub async fn initiate(
     .fetch_one(&state.db)
     .await?;
 
-    // Notify the callee: live WS signal + FCM push (background wake-up).
     let caller_row: Option<(String, String)> =
         sqlx::query_as("SELECT name, avatar_uri FROM merchants WHERE id = $1")
             .bind(&auth.id)
@@ -350,9 +349,6 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Agora AccessToken2 (RTC service): signature = HMAC-SHA256(cert, packed),
-/// token = "1" + base64(signature || crc32(appId) || crc32(channel) ||
-/// uint16(len) || content).
 fn build_agora_token(
     app_id: &str,
     cert: &str,
@@ -369,7 +365,6 @@ fn build_agora_token(
     let now = Utc::now().timestamp().max(0) as u32;
     let expire = now + ttl_secs;
     let salt: u32 = rand::random();
-    // RtcService (type 1): privileges 1=join, 2=publish audio, 3=publish video.
     let mut privileges: Vec<(u16, u32)> = vec![(1, expire)];
     if publisher {
         privileges.push((2, expire));

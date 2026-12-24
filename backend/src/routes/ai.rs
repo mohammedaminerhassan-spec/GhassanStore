@@ -153,7 +153,6 @@ pub async fn feed_ranked(
     body: web::Json<RankedRequest>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     let page = body.page.unwrap_or(0).max(0);
     let page_size = body.page_size.or(body.page_size_camel).unwrap_or(20).clamp(1, 50);
     let candidates: Option<&[String]> = body
@@ -435,7 +434,6 @@ pub async fn recommendations(
     body: web::Json<RecommendationsRequest>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
     let per_section = body
         .limit_per_section
         .or(body.limit_per_section_camel)
@@ -620,8 +618,6 @@ pub async fn moderation_check(
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
     quota(&state, &auth.id).await?;
-    // Mobile clients send title/description/category/video_url fields; scan
-    // every known text-bearing key so the gate actually evaluates them.
     let mut parts: Vec<String> = Vec::new();
     for value in [
         params.text.as_deref(),
@@ -811,8 +807,6 @@ pub async fn analytics_overview(
             0.0
         }
     };
-    // Time series: orders/revenue are tracked per-bucket; views/clicks/favorites
-    // have no historical event log yet, so those fields default to 0 client-side.
     let series: Vec<Value> = if days == 1 {
         sqlx::query_scalar::<_, Value>(
             "SELECT row_to_json(s) FROM (\

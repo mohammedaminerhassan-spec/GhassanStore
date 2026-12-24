@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::auth::{
     check_rate_limit, decode_refresh_token, hash_password_async,
-    issue_token_pair, require_active, sha256_hex, verify_password_async, AuthUser,
+    issue_token_pair, issue_token_pair_exec, require_active, sha256_hex, verify_password_async, AuthUser,
 };
 use crate::error::{bad_request, not_found, ApiError, ApiResult};
 use crate::models::{load_merchant_json, refresh_response, token_response};
@@ -265,8 +265,6 @@ pub async fn register(
     .bind(&email)
     .execute(&state.db)
     .await?;
-    // Best-effort verification code: registration must not fail if issuance or
-    // email delivery hiccups — the user can request a fresh code from the app.
     if let Ok(code) = issue_code(&state, "email_verification_tokens", &email, &user_id).await {
         send_email(
             &state,
@@ -376,6 +374,36 @@ async fn social_login(
                 )
             }
             "facebook" => {
+                let app_id = state
+                    .cfg
+                    .facebook_app_id
+                    .as_deref()
+                    .ok_or_else(|| ApiError::NotImplemented("facebook_not_configured".to_string()))?;
+                let app_secret = state
+                    .cfg
+                    .facebook_app_secret
+                    .as_deref()
+                    .ok_or_else(|| ApiError::NotImplemented("facebook_not_configured".to_string()))?;
+                let app_token = format!("{app_id}|{app_secret}");
+                let debug_resp: Value = state
+                    .http
+                    .get("https://graph.facebook.com/debug_token")
+                    .query(&[
+                        ("input_token", token),
+                        ("access_token", app_token.as_str()),
+                    ])
+                    .send()
+                    .await
+                    .map_err(|_| ApiError::Unauthorized)?
+                    .json()
+                    .await
+                    .map_err(|_| ApiError::Unauthorized)?;
+                let data = debug_resp.get("data").ok_or(ApiError::Unauthorized)?;
+                let is_valid = data.get("is_valid").and_then(Value::as_bool).unwrap_or(false);
+                let token_app_id = data.get("app_id").and_then(Value::as_str).unwrap_or_default();
+                if !is_valid || token_app_id != app_id {
+                    return Err(ApiError::Unauthorized);
+                }
                 let resp: Value = state
                     .http
                     .get("https://graph.facebook.com/me")
@@ -409,7 +437,6 @@ async fn social_login(
                 )
             }
             _ => {
-                // firebase
                 let api_key = state
                     .cfg
                     .firebase_api_key
@@ -502,7 +529,6 @@ pub async fn refresh(
     .await?;
 
     let Some(row) = row else {
-        // Maybe a recently consumed token (grace replay) or theft.
         let tombstone: Option<(String, chrono::DateTime<Utc>, Option<String>)> = sqlx::query_as(
             "SELECT user_id, consumed_at, family_id FROM refresh_token_reuse WHERE token_hash = $1",
         )
@@ -511,8 +537,6 @@ pub async fn refresh(
         .await?;
         return match tombstone {
             Some((_, _, family)) => {
-                // Any replay of a consumed refresh token is a theft signal:
-                // revoke the entire family (no grace mint that can be abused).
                 if let Some(family) = family {
                     let _ = sqlx::query("DELETE FROM refresh_tokens WHERE family_id = $1")
                         .bind(family)
@@ -538,9 +562,7 @@ pub async fn refresh(
         .await?
         .unwrap_or_default();
 
-    // Final schema (migration 56 dropped used_at/replaced_by): rotation =
-    // delete the consumed row and keep a tombstone for replay detection.
-    let pair = issue_token_pair(&state, &user_id, &email, family_id.as_deref()).await?;
+    let pair = issue_token_pair_exec(&mut *tx, &state.cfg, &user_id, &email, family_id.as_deref()).await?;
     sqlx::query("DELETE FROM refresh_tokens WHERE token_hash = $1")
         .bind(&token_hash)
         .execute(&mut *tx)
@@ -784,7 +806,6 @@ pub async fn update_profile(
         .map(str::to_string),
     );
     if first {
-        // Nothing to update: return current profile.
         let user = load_merchant_json(&state.db, &auth.id)
             .await
             .ok_or_else(|| not_found("user_not_found"))?;
@@ -978,7 +999,6 @@ pub async fn request_email_verification(
             .await;
         }
     }
-    // Always 200: do not reveal whether the account exists.
     Ok(HttpResponse::Ok().json(json!({})))
 }
 
@@ -1087,7 +1107,6 @@ pub async fn push_register(
     if token.is_empty() {
         return Err(bad_request("invalid_token"));
     }
-    // Ensure a device token belongs only to the latest signed-in user.
     sqlx::query("DELETE FROM push_tokens WHERE token = $1 AND user_id <> $2")
         .bind(token)
         .bind(&auth.id)

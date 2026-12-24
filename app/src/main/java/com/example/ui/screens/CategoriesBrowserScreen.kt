@@ -101,8 +101,6 @@ fun CategoriesBrowserScreen(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
-            // Surface network/parse failures instead of rendering them as
-            // "no products match" — the empty state shows an error + retry.
             fetchFailed = true
         } finally {
             isFetching = false

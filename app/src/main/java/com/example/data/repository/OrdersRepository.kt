@@ -324,9 +324,6 @@ class OrdersRepository @Inject constructor(
             }
             persistNow(owner)
             val api = orderApi ?: return@withContext if (requireServer) {
-                // Roll back the optimistic local insert so the order is not
-                // stranded in pending_sync forever (flushPendingSync is a no-op
-                // without the API). The caller gets a clean failure instead.
                 val mapped = synchronized(stateLock) {
                     val base = if (loadedOwner == owner) _orders.value else loadOrders(owner)
                     val filtered = base.filter { it.id != order.id }

@@ -217,7 +217,7 @@ private fun OrderCard(order: com.example.data.repository.Order, onProductClick: 
                     )
                 }
             }
-            if (order.status == "confirmed" || order.status == "pending_sync") {
+            if (order.status == "pending" || order.status == "pending_sync") {
                 TextButton(
                     onClick = onRemove,
                     colors = ButtonDefaults.textButtonColors(contentColor = Error),

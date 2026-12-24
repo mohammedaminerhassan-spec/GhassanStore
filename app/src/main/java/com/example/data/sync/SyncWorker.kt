@@ -19,7 +19,7 @@ class SyncWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         var allOk = true
         if (isSignedIn()) {
-            if (!runLeg("flushPendingPushToken") { flushPendingPushToken(); true }) allOk = false
+            if (!runLeg("flushPendingPushToken") { flushPendingPushToken() }) allOk = false
         }
         val syncType = inputData.getString("sync_type") ?: "full"
         if (isSignedIn()) {
@@ -68,8 +68,8 @@ class SyncWorker @AssistedInject constructor(
         }
     }
 
-    private suspend fun flushPendingPushToken() {
-        if (!isSignedIn()) return
+    private suspend fun flushPendingPushToken(): Boolean {
+        if (!isSignedIn()) return true
         try {
             val pending = try {
                 secureStorage.getString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, null)
@@ -78,7 +78,7 @@ class SyncWorker @AssistedInject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) { migrateLegacyFcmToken() }
-            if (pending.isNullOrBlank()) return
+            if (pending.isNullOrBlank()) return true
             val resp = try {
                 authApiService.registerPush(
                     com.example.data.ai.remote.PushRegisterRequestDto(pending, "android")
@@ -88,7 +88,7 @@ class SyncWorker @AssistedInject constructor(
             } catch (_: Exception) { null }
             if (resp?.isSuccessful == true) {
                 try { secureStorage.remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
-                return
+                return true
             }
             if (resp == null) {
                 val fallbackOk = try {
@@ -98,19 +98,21 @@ class SyncWorker @AssistedInject constructor(
                 } catch (_: Exception) { false }
                 if (fallbackOk) {
                     try { secureStorage.remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
+                    return true
                 }
             }
+            return false
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            return false
+        }
     }
     private fun migrateLegacyFcmToken(): String? {
         return try {
             val prefs = applicationContext.getSharedPreferences("ghassanstore_fcm", Context.MODE_PRIVATE)
             val legacy = prefs.getString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, null)
             if (!legacy.isNullOrBlank()) {
-                // Only drop the legacy plaintext copy once it is safely persisted;
-                // otherwise a failed secure write would permanently lose the token.
                 val putOk = runCatching {
                     secureStorage.putString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, legacy)
                 }.isSuccess

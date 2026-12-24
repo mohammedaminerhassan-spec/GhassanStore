@@ -86,9 +86,6 @@ fun AddProductScreen(
             return@rememberLauncherForActivityResult
         }
         val pickedUris = uris.take(remaining)
-        // Persist NOW: GetMultipleContents grants are temporary, so storing the raw
-        // content:// strings breaks previews/uploads after process death/reboot.
-        // Copy into app-private storage and keep the durable paths in state.
         coroutineScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val copied = pickedUris.map { uri ->
                 com.example.data.media.MediaStorage.copyUriToPersistent(context, uri, prefix = "product")

@@ -1,17 +1,21 @@
 services:
+  # Local Postgres is OPTIONAL (enable with: docker compose --profile local-db up -d)
+  # When using Neon Cloud Postgres (DATABASE_URL in .env), leave this stopped to save RAM.
   db:
     image: postgres:16-alpine
+    profiles: ["local-db"]
     restart: unless-stopped
+    mem_limit: 1g
     command:
       - "postgres"
       - "-c"
-      - "shared_buffers=2GB"
+      - "shared_buffers=256MB"
       - "-c"
-      - "effective_cache_size=6GB"
+      - "effective_cache_size=768MB"
       - "-c"
-      - "work_mem=16MB"
+      - "work_mem=8MB"
       - "-c"
-      - "maintenance_work_mem=256MB"
+      - "maintenance_work_mem=64MB"
       - "-c"
       - "max_connections=100"
       - "-c"
@@ -31,7 +35,17 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru", "--requirepass", "${REDIS_PASSWORD:-}"]
+    mem_limit: 512m
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "384mb"
+      - "--maxmemory-policy"
+      - "allkeys-lru"
+      - "--requirepass"
+      - "${REDIS_PASSWORD:-}"
     volumes:
       - redisdata:/data
     healthcheck:
@@ -43,16 +57,18 @@ services:
   backend:
     build: .
     restart: unless-stopped
+    mem_limit: 1536m
     env_file:
       - .env
     environment:
       BIND_ADDR: 0.0.0.0:8080
       DATABASE_URL: ${DATABASE_URL:-postgres://ghassan:${POSTGRES_PASSWORD:-CHANGE_ME}@db:5432/ghassanstore?sslmode=disable}
-      REDIS_URL: ${REDIS_URL:-}
+      REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:-}@redis:6379}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
       UPLOAD_DIR: /app/uploads
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.ghassanstore.ma}
       CORS_ORIGIN: ${CORS_ORIGIN:-https://ghassanstore.ma}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-1}
       FIREBASE_SERVICE_ACCOUNT_JSON: /app/config/fcm-service.json
     ports:
       - "8080:8080"
@@ -65,8 +81,6 @@ services:
       timeout: 5s
       retries: 3
     depends_on:
-      db:
-        condition: service_healthy
       redis:
         condition: service_healthy
 
@@ -77,6 +91,7 @@ services:
     image: coturn/coturn:4.6-alpine
     profiles: ["turn"]
     restart: unless-stopped
+    mem_limit: 256m
     network_mode: host
     command:
       - "-n"

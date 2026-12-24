@@ -42,6 +42,13 @@ pub fn validate_outgoing(msg: &OutgoingMessage) -> ApiResult<()> {
     if !MESSAGE_TYPES.contains(&msg.message_type.as_str()) {
         return Err(bad_request("invalid_message_type"));
     }
+    if msg.text.trim().is_empty()
+        && msg.media_url.trim().is_empty()
+        && msg.location.is_none()
+        && msg.product.is_none()
+    {
+        return Err(bad_request("empty_message"));
+    }
     if msg.message_type == "location" {
         let loc = msg.location.as_ref().ok_or_else(|| bad_request("invalid_location"))?;
         let lat = loc.get("lat").or_else(|| loc.get("latitude"));
@@ -83,7 +90,6 @@ pub fn message_json(row: &Value) -> Value {
         dup(obj, "mime_type", "mimeType");
         dup(obj, "thumbnail_url", "thumbnailUrl");
         dup(obj, "created_at", "createdAt");
-        // Location-only messages store their payload as JSON in message_text.
         if obj.get("message_type").and_then(Value::as_str) == Some("location") {
             if let Some(text) = obj.get("text").and_then(Value::as_str).map(str::to_string) {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
@@ -108,8 +114,6 @@ pub fn message_json(row: &Value) -> Value {
     out
 }
 
-/// Persist one message (idempotent on conversation+sender+key) and bump the
-/// conversation sequence/preview. Returns (message, seq, duplicate).
 pub async fn persist_message(
     state: &AppState,
     conversation_id: &str,
@@ -209,7 +213,6 @@ pub async fn persist_message(
     .await?;
     tx.commit().await?;
 
-    // Push to the other party (best effort, never fails the send).
     let recipient = if sender_id == user1 { user2.clone() } else { user1.clone() };
     let sender_name: String = sqlx::query_scalar("SELECT name FROM merchants WHERE id = $1")
         .bind(sender_id)
@@ -315,7 +318,6 @@ pub async fn list(
     } else {
         None
     };
-    // Shape rows for the mobile client (camelCase DTO + computed unread count).
     let items: Vec<Value> = items
         .into_iter()
         .map(|row| {
@@ -357,7 +359,6 @@ pub async fn history(
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
     let conversation_id = path.into_inner();
-    // Participant check (also validates existence).
     let _ = other_party(&state, &conversation_id, &auth.id).await?;
     let limit = params.limit.unwrap_or(50).clamp(1, 100);
 
@@ -500,8 +501,22 @@ pub async fn send_rest(
     body: web::Json<SendMessageRequest>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
+    let conversation_id = path.into_inner();
     let (message, seq, duplicate) =
-        persist_message(&state, &path, &auth.id, &body.to_outgoing()).await?;
+        persist_message(&state, &conversation_id, &auth.id, &body.to_outgoing()).await?;
+    if !duplicate {
+        if let Ok(other) = other_party(&state, &conversation_id, &auth.id).await {
+            let frame = json!({
+                "type": "new_message",
+                "conversation_id": conversation_id,
+                "conversationId": conversation_id,
+                "message": message,
+            })
+            .to_string();
+            crate::routes::chat_ws::push_to_user(&state, &auth.id, &frame);
+            crate::routes::chat_ws::push_to_user(&state, &other, &frame);
+        }
+    }
     Ok(HttpResponse::Ok().json(json!({
         "message": message,
         "id": message.get("id").cloned().unwrap_or(Value::Null),

@@ -43,7 +43,7 @@ class OrdersViewModel @Inject constructor(
     fun removeOrder(id: String) = repository.removeOrder(id)
     fun cancelOrder(id: String) {
         val order = orders.value.firstOrNull { it.id == id } ?: return
-        if (order.status != "confirmed" && order.status != "pending_sync") return
+        if (order.status != "pending" && order.status != "pending_sync") return
         repository.updateStatus(id, "cancelled")
     }
 }

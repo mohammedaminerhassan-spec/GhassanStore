@@ -90,8 +90,6 @@ class ShopPayPalController(
             try {
                 when (val result = payPalRepository.captureOrder(orderId)) {
                     is Result.Success -> {
-                        // Refresh status inline so _isCapturingOrder (reset in finally)
-                        // covers the whole capture + status flow.
                         val ok = try {
                             refreshSubscriptionStatusInternal()
                         } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -163,7 +161,6 @@ class ShopPayPalController(
             try {
                 when (val result = payPalRepository.cancelSubscription()) {
                     is Result.Success -> {
-                        // Report success only after the refreshed state is applied.
                         val ok = try {
                             refreshSubscriptionStatusInternal()
                         } catch (ce: kotlinx.coroutines.CancellationException) {

@@ -165,8 +165,6 @@ fun EmailVerificationScreen(
             )
             val emailVerificationContext = androidx.compose.ui.platform.LocalContext.current
             LaunchedEffect(enteredCode) {
-                // Auto-submit once per distinct code: after a failed attempt,
-                // editing back to the same 6 digits must not re-submit.
                 if (enteredCode.length == 6 && !verifying && enteredCode != lastSubmittedCode) {
                     lastSubmittedCode = enteredCode
                     verifying = true
@@ -185,7 +183,6 @@ fun EmailVerificationScreen(
                         otpErrorTrigger++
                         attempts++
                         val offline = !com.example.core.util.ConnectivityUtil.isOnline(emailVerificationContext)
-                        // Allow retry of the same code once back online.
                         if (offline) lastSubmittedCode = ""
                         error = if (offline) {
                             Localization.getString("error_network", lang)

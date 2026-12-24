@@ -5,6 +5,7 @@ on:
     branches: ['**']
   pull_request:
     branches: ['**']
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -29,36 +30,54 @@ jobs:
         with:
           cache-provider: gradle
 
-      - name: Prepare config files from secrets
+      - name: Prepare config & signing files from secrets
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
           SECRETS_PROPERTIES_B64: ${{ secrets.SECRETS_PROPERTIES_B64 }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
           if [ -z "$GOOGLE_SERVICES_JSON_B64" ]; then
             echo "::error::Missing GOOGLE_SERVICES_JSON_B64 secret (base64 of app/google-services.json)."
             exit 1
           fi
           printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json
+
           if [ -n "$SECRETS_PROPERTIES_B64" ]; then
             printf '%s' "$SECRETS_PROPERTIES_B64" | base64 -d > secrets.properties
           else
-            echo "::warning::SECRETS_PROPERTIES_B64 not set; using empty secrets.properties (API keys absent in CI)."
+            echo "::warning::SECRETS_PROPERTIES_B64 not set; using empty secrets.properties."
             : > secrets.properties
+          fi
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
           fi
 
       - name: Unit tests (debug + release)
         run: ./gradlew :app:testDebugUnitTest :app:testReleaseUnitTest --stacktrace
 
       - name: Build release APK
-        run: ./gradlew :app:assembleRelease --stacktrace
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          CERT_PINS: ${{ secrets.CERT_PINS }}
+          RELEASE_BASE_URL: ${{ secrets.RELEASE_BASE_URL }}
+        run: |
+          if [ -z "${KEYSTORE_PATH:-}" ] || [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ] || [ -z "${CERT_PINS:-}" ]; then
+            echo "::error::Missing release signing secrets (KEYSTORE_B64, STORE_PASSWORD, KEY_PASSWORD, CERT_PINS)."
+            exit 1
+          fi
+          ./gradlew :app:assembleRelease --stacktrace
 
       - name: Lint (release config)
         run: ./gradlew :app:lintRelease
 
   backend:
-    name: Backend release build
+    name: Backend (Actix) release build + Docker
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -67,7 +86,12 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Build backend release (cargo)
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend -> target
+
+      - name: Build Actix backend (release)
         run: cargo build --release --manifest-path backend/Cargo.toml
 
       - name: Build backend Docker image

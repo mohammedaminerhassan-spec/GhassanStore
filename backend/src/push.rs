@@ -72,8 +72,6 @@ async fn access_token(state: &AppState, sa: &FcmServiceAccount) -> Option<String
     Some(token)
 }
 
-/// Send an FCM notification (HTTP v1) to all registered devices of a user.
-/// No-op when the service-account file is missing/unreadable.
 pub async fn send_to_user(state: &AppState, user_id: &str, title: &str, body: &str, data: Value) {
     let Some(sa) = load_service_account(state).await else {
         return;
@@ -108,10 +106,6 @@ pub async fn send_to_user(state: &AppState, user_id: &str, title: &str, body: &s
         .entry("body".to_string())
         .or_insert_with(|| Value::String(body.to_string()));
     for device_token in tokens {
-        // Data-only high-priority payload so Android always invokes
-        // MyFirebaseMessagingService.onMessageReceived() even when the app
-        // is killed (required for WhatsApp-style call full-screen intents,
-        // per-type channels, and local persistence).
         let payload = json!({
             "message": {
                 "token": &device_token,

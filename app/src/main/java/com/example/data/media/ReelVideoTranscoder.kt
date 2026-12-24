@@ -12,17 +12,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-/**
- * Lightweight reel media helpers based only on the Android framework
- * (MediaMetadataRetriever). No transcoding: videos are copied as-is and
- * uploaded in their original form, which keeps the app small and fast.
- * Publishing is immediate (no moderation gate on the client).
- */
 object ReelVideoTranscoder {
     private const val TAG = "ReelVideoTranscoder"
     private const val MAX_INPUT_BYTES = 256L * 1024L * 1024L
     private const val REEL_MAX_PIXELS = 3840L * 2160L
-    // Match backend MAX_UPLOAD_BYTES (16 MB) so oversized reels fail fast locally.
     const val REEL_UPLOAD_MAX_BYTES = 16L * 1024L * 1024L
 
     data class ReelPrepareResult(
@@ -73,8 +66,6 @@ object ReelVideoTranscoder {
         try {
             val sizeBytes = sourceSizeBytes(context, inputUri)
             if (sizeBytes <= 0L) return@withContext Result.failure(Exception("Invalid media source"))
-            // Fail fast: oversized reels currently pass prepare, then die late
-            // at upload time (backend rejects >16MB, presign unimplemented).
             if (sizeBytes > REEL_UPLOAD_MAX_BYTES) {
                 return@withContext Result.failure(Exception("Video too large (max 16MB)"))
             }

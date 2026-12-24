@@ -46,8 +46,6 @@ async fn main() -> anyhow::Result<()> {
                 let client = redis::Client::open(url.clone())?;
                 client.get_connection_manager().await
             };
-            // ConnectionManager retries unreachable hosts for minutes; cap the
-            // startup wait so a missing Redis never blocks the API from binding.
             match tokio::time::timeout(std::time::Duration::from_secs(5), connect).await {
                 Ok(Ok(conn)) => Some(conn),
                 Ok(Err(err)) => {

@@ -311,10 +311,6 @@ class SocialStore(
         )
         shopDao.insertComment(comment)
         if (user == null) {
-            // Anonymous (session cleared mid-compose): keep the comment
-            // local-only. Posting it would attribute it server-side to a
-            // spoofable "guest_user" identity. (The auth gate normally
-            // prevents ever reaching here signed-out.)
             return comment
         }
         if (imageUploadFailed) {

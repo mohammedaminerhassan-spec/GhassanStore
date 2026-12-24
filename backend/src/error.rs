@@ -2,7 +2,6 @@ use actix_web::{http::StatusCode, HttpResponse, ResponseError};
 use serde::Serialize;
 use thiserror::Error;
 
-/// Error body is the historical drogon shape: {"error":"<token>"}.
 #[derive(Debug, Error)]
 pub enum ApiError {
     #[error("{0}")]
@@ -23,6 +22,8 @@ pub enum ApiError {
     NotImplemented(String),
     #[error("{0}")]
     BadGateway(String),
+    #[error("{0}")]
+    Unavailable(String),
     #[error(transparent)]
     Database(#[from] sqlx::Error),
     #[error(transparent)]
@@ -77,7 +78,8 @@ impl ResponseError for ApiError {
             | ApiError::UnsupportedMediaType(msg)
             | ApiError::RateLimited(msg)
             | ApiError::NotImplemented(msg)
-            | ApiError::BadGateway(msg) => msg.clone(),
+            | ApiError::BadGateway(msg)
+            | ApiError::Unavailable(msg) => msg.clone(),
             ApiError::Unauthorized => "unauthorized".to_string(),
             ApiError::Database(err) => match err {
                 sqlx::Error::RowNotFound => "not_found".to_string(),

@@ -14,9 +14,6 @@ pub mod social;
 
 use actix_web::{web, HttpRequest};
 
-/// Client IP for rate-limit keys. Only trusts X-Forwarded-For when explicitly
-/// enabled behind a trusted reverse proxy (`TRUST_PROXY_HEADERS=1`); otherwise a
-/// client could spoof the header to bypass every rate limit.
 pub fn client_ip(req: &HttpRequest) -> String {
     let trusted = req
         .app_data::<web::Data<crate::state::AppState>>()
@@ -39,7 +36,6 @@ pub fn client_ip(req: &HttpRequest) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-/// Optional bearer auth: Some(user_id) when a valid access token is present.
 pub fn optional_user_id(req: &HttpRequest, state: &crate::state::AppState) -> Option<String> {
     let header = req.headers().get("Authorization")?.to_str().ok()?;
     let token = header

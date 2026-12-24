@@ -1,0 +1,10 @@
+target/
+uploads/
+config/
+.env
+.env.*
+!.env.example
+*.log
+*.bak
+.git/
+migrations_manual/

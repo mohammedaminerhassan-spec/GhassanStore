@@ -244,7 +244,6 @@ LaunchedEffect(user, currentRoute) {
                 }
                 val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
                 val dir = if (isRtl) -1 else 1
-                // iPhone-like screen motion: critically-damped springs (no overshoot).
                 val screenSpring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(
                     stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
                     dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy
@@ -668,7 +667,10 @@ LaunchedEffect(user, currentRoute) {
                     }
                     composable(Screen.EmailVerification.route) { backStackEntry ->
                         val email = backStackEntry.arguments?.getString("email") ?: ""
-                        if (email.isBlank()) return@composable
+                        if (email.isBlank()) {
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                            return@composable
+                        }
                         EmailVerificationScreen(
                             email = email,
                             onVerificationSuccess = {

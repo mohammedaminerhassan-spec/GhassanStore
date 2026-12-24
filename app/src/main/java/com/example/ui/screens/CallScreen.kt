@@ -72,12 +72,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-/**
- * 1-1 call screen backed by a WebView running a small RTCPeerConnection
- * script (assets/call.html). The Rust backend only forwards signaling
- * frames over the chat WebSocket; media flows peer-to-peer, so there is
- * no media load on our server and no native RTC library in the APK.
- */
 @Composable
 fun CallScreen(
     peerName: String,
@@ -101,9 +95,14 @@ fun CallScreen(
     var muted by remember { mutableStateOf(false) }
     var camOn by remember { mutableStateOf(isVideo) }
     var iceServersJson by remember { mutableStateOf("[]") }
+    var iceServersLoaded by remember { mutableStateOf(false) }
     val latestIceServers by rememberUpdatedState(iceServersJson)
     LaunchedEffect(Unit) {
-        iceServersJson = chatViewModel.fetchIceServersJson()
+        try {
+            iceServersJson = chatViewModel.fetchIceServersJson()
+        } finally {
+            iceServersLoaded = true
+        }
     }
 
     fun finish(sendHangup: Boolean = true) {
@@ -112,7 +111,10 @@ fun CallScreen(
         if (sendHangup) {
             chatViewModel.sendCallSignal(peerId, "hangup", JSONObject(), callId, callTypeStr, channel)
         }
-        scope.launch { chatViewModel.endCall(callId.toLongOrNull() ?: 0L) }
+        val cid = callId.toLongOrNull() ?: 0L
+        if (cid > 0L) {
+            chatViewModel.endCallAsync(cid)
+        }
         CallSession.clearIncoming(callId)
         onEndCall()
     }
@@ -180,7 +182,20 @@ fun CallScreen(
             settings.mediaPlaybackRequiresUserGesture = false
             webChromeClient = object : WebChromeClient() {
                 override fun onPermissionRequest(request: PermissionRequest) {
-                    request.grant(request.resources)
+                    val origin = request.origin?.toString().orEmpty()
+                    if (!origin.startsWith("file://")) {
+                        request.deny()
+                        return
+                    }
+                    val allowed = request.resources.filter {
+                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
+                            (isVideo && it == PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                    }.toTypedArray()
+                    if (allowed.isNotEmpty()) {
+                        request.grant(allowed)
+                    } else {
+                        request.deny()
+                    }
                 }
 
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
@@ -203,16 +218,12 @@ fun CallScreen(
         }
     }
 
-    // Only load call.html once camera/mic permissions are granted; otherwise
-    // getUserMedia() fails immediately and hangs up the call.
-    LaunchedEffect(webView, permGranted) {
-        if (permGranted && webView.url.isNullOrBlank()) {
+    LaunchedEffect(webView, permGranted, iceServersLoaded) {
+        if (permGranted && iceServersLoaded && webView.url.isNullOrBlank()) {
             webView.loadUrl("file:///android_asset/call.html")
         }
     }
 
-    // Wait until call.html finishes loading so window.onCallSignal exists
-    // before draining buffered offer/ICE signals.
     LaunchedEffect(webView, pageLoaded) {
         if (!pageLoaded) return@LaunchedEffect
         CallSession.drainPendingSignals(callId).forEach { sig ->
@@ -246,9 +257,13 @@ fun CallScreen(
             if (!ended) {
                 ended = true
                 chatViewModel.sendCallSignal(peerId, "hangup", JSONObject(), callId, callTypeStr, channel)
+                val cid = callId.toLongOrNull() ?: 0L
+                if (cid > 0L) chatViewModel.endCallAsync(cid)
                 CallSession.clearIncoming(callId)
             }
-            try { webView.destroy() } catch (_: Exception) {}
+            webView.post {
+                try { webView.destroy() } catch (_: Exception) {}
+            }
         }
     }
 

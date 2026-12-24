@@ -48,7 +48,6 @@ pub async fn follow(
     .execute(&state.db)
     .await?;
     if inserted.rows_affected() > 0 {
-        // followers_count is maintained by trg_sync_merchant_followers_count.
         let follower_name: String =
             sqlx::query_scalar("SELECT name FROM merchants WHERE id = $1")
                 .bind(&auth.id)
@@ -103,7 +102,6 @@ pub async fn unfollow(
     .bind(&following_id)
     .execute(&state.db)
     .await?;
-    // followers_count is maintained by trg_sync_merchant_followers_count.
     Ok(HttpResponse::Ok().json(json!({"following": false})))
 }
 
@@ -236,7 +234,6 @@ pub async fn reel_comments(
     .bind(offset)
     .fetch_all(&state.db)
     .await?;
-    // Mobile DTO reads `text`; the column is comment_text.
     for row in rows.iter_mut() {
         if let Some(obj) = row.as_object_mut() {
             if let Some(t) = obj.get("comment_text").cloned() {
@@ -287,11 +284,15 @@ pub async fn add_comment(
     if text.is_empty() && image_url.is_empty() {
         return Err(bad_request("invalid_comment"));
     }
-    let reel_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1 AND NOT is_deleted)")
-            .bind(&reel_id)
-            .fetch_one(&state.db)
-            .await?;
+    if text.chars().count() > 2000 {
+        return Err(bad_request("comment_too_long"));
+    }
+    let reel_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1 AND NOT is_deleted AND is_visible AND moderation_status = 'approved')",
+    )
+        .bind(&reel_id)
+        .fetch_one(&state.db)
+        .await?;
     if !reel_exists {
         return Err(not_found("reel_not_found"));
     }
@@ -307,7 +308,6 @@ pub async fn add_comment(
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') =>
         {
-            // Idempotent retry: return the existing comment if this user already posted it.
             let existing: Option<(String, String)> = sqlx::query_as(
                 "SELECT merchant_id, reel_id FROM comments WHERE id = $1",
             )
@@ -348,8 +348,6 @@ pub async fn add_comment(
     .bind(&image_url)
     .execute(&state.db)
     .await?;
-    // comments_count is maintained by trg_sync_reel_comments_count.
-    // Notify reel owner asynchronously when someone else comments.
     let reel_owner: Option<String> =
         sqlx::query_scalar("SELECT merchant_id FROM reels WHERE id = $1")
             .bind(&reel_id)
@@ -418,13 +416,19 @@ pub async fn delete_comment(
         return Err(not_found("comment_not_found"));
     };
     if author != auth.id {
-        crate::auth::require_admin(&state, &auth.id).await?;
+        let reel_owner: Option<String> =
+            sqlx::query_scalar("SELECT merchant_id FROM reels WHERE id = $1")
+                .bind(&reel_id)
+                .fetch_optional(&state.db)
+                .await?;
+        if reel_owner.as_deref() != Some(auth.id.as_str()) {
+            crate::auth::require_admin(&state, &auth.id).await?;
+        }
     }
     sqlx::query("DELETE FROM comments WHERE id = $1")
         .bind(&comment_id)
         .execute(&state.db)
         .await?;
-    // comments_count is maintained by trg_sync_reel_comments_count.
     Ok(HttpResponse::Ok().json(json!({})))
 }
 
@@ -437,7 +441,9 @@ pub async fn toggle_reel_like(
     require_active(&state, &auth.id).await?;
     let reel_id = path.into_inner();
     let mut tx = state.db.begin().await?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1)")
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM reels WHERE id = $1 AND NOT is_deleted AND is_visible AND moderation_status = 'approved')",
+    )
         .bind(&reel_id)
         .fetch_one(&mut *tx)
         .await?;
@@ -451,8 +457,6 @@ pub async fn toggle_reel_like(
     .bind(&auth.id)
     .fetch_one(&mut *tx)
     .await?;
-    // Clients that send an explicit {liked: bool} get idempotent set-semantics;
-    // body-less callers keep the legacy toggle behavior.
     let desired = body
         .as_ref()
         .and_then(|b| b.get("liked"))
@@ -470,8 +474,6 @@ pub async fn toggle_reel_like(
         .execute(&mut *tx)
         .await?;
         if inserted.rows_affected() > 0 {
-            // likes_count is maintained by trg_sync_reel_likes_count.
-            // Notify reel owner asynchronously after commit on new like.
             let reel_owner: Option<String> =
                 sqlx::query_scalar("SELECT merchant_id FROM reels WHERE id = $1")
                     .bind(&reel_id)
@@ -513,7 +515,6 @@ pub async fn toggle_reel_like(
         }
         true
     } else {
-        // likes_count is maintained by trg_sync_reel_likes_count.
         sqlx::query("DELETE FROM reel_likes WHERE reel_id = $1 AND user_id = $2")
             .bind(&reel_id)
             .bind(&auth.id)

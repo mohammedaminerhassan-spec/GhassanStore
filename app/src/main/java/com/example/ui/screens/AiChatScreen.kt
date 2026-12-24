@@ -83,8 +83,6 @@ fun AiChatScreen(
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val appLanguage by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    // Real store context for the coach: previously hardcoded empty, so the AI
-    // was told the merchant had no products/reels even when they did.
     val userIdForContext = currentUser?.id.orEmpty()
     val productsFlow = remember(userIdForContext) {
         if (userIdForContext.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList<com.example.data.database.ProductEntity>())

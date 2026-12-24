@@ -118,8 +118,6 @@ fun DashboardScreen(
         ?: 0
     val merchantReelsCount = currentUser?.reelsCount ?: 0
     var selectedPeriod by rememberSaveable {
-        // Seed from the VM's persisted period so process-death restore can't
-        // desync the selector highlight from the loaded data range.
         mutableStateOf(
             TimePeriod.entries.firstOrNull { it.apiPath == dashboardViewModel.currentPeriod }
                 ?: TimePeriod.WEEKLY
@@ -542,8 +540,6 @@ private fun SingleChartWithRatio(
     val axisMax = data.axisMax(metric)
     val total = remember(values) { values.sum() }
     val animProgress = remember { Animatable(1f) }
-    // Replay the grow animation only when the underlying data changes;
-    // switching metrics must not collapse and regrow the chart.
     LaunchedEffect(data) {
         animProgress.snapTo(0f)
         animProgress.animateTo(
@@ -790,8 +786,6 @@ private fun SingleChartWithRatio(
                         )
                     }
 
-                    // Catmull-Rom smoothing: the curve passes through points with
-                    // natural slopes (midpoint-cubic flattened every point into a shelf).
                     val linePath = Path().apply {
                         moveTo(points[0].x, points[0].y)
                         for (i in 1 until points.size) {
@@ -811,7 +805,6 @@ private fun SingleChartWithRatio(
                         color = animatedMetricColor,
                         style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                     )
-                    // No per-point dots (beaded-necklace look); emphasize only the latest point.
                     points.lastOrNull()?.let { p ->
                         drawCircle(color = animatedMetricColor.copy(alpha = 0.18f), radius = 7.dp.toPx(), center = p)
                         drawCircle(color = animatedMetricColor, radius = 3.5.dp.toPx(), center = p)

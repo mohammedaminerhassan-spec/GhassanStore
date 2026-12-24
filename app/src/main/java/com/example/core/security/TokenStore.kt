@@ -74,12 +74,15 @@ object TokenStore {
         return stored
     }
     fun clearToken() {
-        memoryToken = null
-        memoryUserId = null
-        try {
-            secureStorage?.remove(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN)
-            secureStorage?.remove(com.example.core.security.SecureStorage.KEY_USER_ID)
-        } catch (_: Exception) {}
+        synchronized(TokenRefreshLock.syncLock) {
+            memoryToken = null
+            memoryUserId = null
+            try {
+                secureStorage?.remove(com.example.core.security.SecureStorage.KEY_AUTH_TOKEN)
+                secureStorage?.remove(com.example.core.security.SecureStorage.KEY_REFRESH_TOKEN)
+                secureStorage?.remove(com.example.core.security.SecureStorage.KEY_USER_ID)
+            } catch (_: Exception) {}
+        }
     }
     fun clearUserId() {
         memoryUserId = null

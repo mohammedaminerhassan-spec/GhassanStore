@@ -101,8 +101,6 @@ fun ProfessionalModeScreen(
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
-            // Persist immediately: GetContent grants are temporary, and a raw
-            // content:// string in saveable state is unreadable after process death.
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 val copied = com.example.data.media.MediaStorage.copyUriToPersistent(context, uri, "profile_avatar")
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {

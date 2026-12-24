@@ -22,16 +22,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalAppColors
 
-/**
- * Liquid Glass primitives.
- *
- * A glass surface = translucent fill + static diagonal sheen + soft base
- * border + top-edge highlight. Deliberately NO backdrop blur and NO animated
- * sheen: cheap enough to stay smooth at 120fps inside scrolling lists, and
- * the fill alphas (see theme/Color.kt Glass* tokens) keep content legible
- * with plain translucency on every API level. Text placed on glass must use
- * solid onSurface/onBackground colors — never alpha copies of muted text.
- */
 @Composable
 fun Modifier.liquidGlass(
     shape: Shape,
@@ -44,7 +34,6 @@ fun Modifier.liquidGlass(
         .clip(shape)
         .background(fill, shape)
         .drawBehind {
-            // Diagonal sheen wash (static gradient — no animation loop).
             drawRect(
                 brush = Brush.linearGradient(
                     colors = sheen,
@@ -52,7 +41,6 @@ fun Modifier.liquidGlass(
                     end = Offset(size.width, size.height),
                 )
             )
-            // Rim light: bright at the top edge, fading into the base border.
             val outline = shape.createOutline(size, layoutDirection, this)
             val path = Path().apply { addOutline(outline) }
             drawPath(
@@ -67,11 +55,6 @@ fun Modifier.liquidGlass(
         }
 }
 
-/**
- * Glass twin of GsCard: translucent container with the liquidGlass finish.
- * [onClick] uses a borderless ripple-less press (glass surfaces read better
- * without a ripple wash).
- */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,

@@ -317,8 +317,6 @@ pub async fn delete(
     Ok(HttpResponse::Ok().json(json!({})))
 }
 
-// Bounded in-process fallback when Redis is unavailable so view counts are not
-// inflated by retries at 1 OCPU / 1 GB free-tier deployments.
 static VIEW_DEDUP: std::sync::OnceLock<
     std::sync::Mutex<
         std::collections::HashMap<(String, String), std::time::Instant>,
@@ -345,22 +343,26 @@ pub async fn record_view(
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
     let id = path.into_inner();
-    let _ = load_reel(&state, &id).await?;
+    let reel = load_reel(&state, &id).await?;
+    let is_visible = reel.get("is_visible").and_then(Value::as_bool).unwrap_or(false);
+    let is_approved = reel.get("moderation_status").and_then(Value::as_str) == Some("approved");
+    if !is_visible || !is_approved {
+        return Err(not_found("reel_not_found"));
+    }
     let mut counted = true;
     let mut redis_ok = false;
     if let Some(mut conn) = state.redis.clone() {
-        let acquired: Option<String> = redis::cmd("SET")
+        let acquired: Result<Option<String>, redis::RedisError> = redis::cmd("SET")
             .arg(format!("view:{}:{}", auth.id, id))
             .arg("1")
             .arg("NX")
             .arg("EX")
             .arg(86_400)
             .query_async(&mut conn)
-            .await
-            .ok();
-        if let Some(acquired) = acquired {
+            .await;
+        if let Ok(value) = acquired {
             redis_ok = true;
-            counted = acquired.is_some();
+            counted = value.is_some();
         }
     }
     if !redis_ok {

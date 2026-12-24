@@ -43,7 +43,8 @@ class ChatViewModel @Inject constructor(
     private val secureStorage: SecureStorage,
     private val wsClient: ChatWebSocketClient,
     private val shopRepository: com.example.data.repository.ShopRepository,
-    private val authApiService: com.example.data.ai.remote.AuthApiService
+    private val authApiService: com.example.data.ai.remote.AuthApiService,
+    @com.example.core.common.ApplicationScope private val appScope: kotlinx.coroutines.CoroutineScope
 ) : ViewModel() {
     private val _conversations = MutableStateFlow<List<ConversationUiModel>>(emptyList())
     val conversations: StateFlow<List<ConversationUiModel>> = _conversations.asStateFlow()
@@ -94,9 +95,6 @@ class ChatViewModel @Inject constructor(
         secureStorage.getStringSafe(SecureStorage.KEY_USER_ID).orEmpty()
     } catch (_: Exception) { "" }
     private val myId: String get() = cachedMyId.ifBlank {
-        // cachedMyId can still be blank right after process start (before the
-        // currentUser collector runs); fall back to the in-memory token store
-        // id so optimistic messages don't get a bogus "me" sender.
         try { com.example.core.security.TokenStore.getUserId().orEmpty() } catch (_: Exception) { "" }
     }
     val currentUserId: String get() = myId
@@ -143,6 +141,7 @@ class ChatViewModel @Inject constructor(
         }
         if (event.conversationId == currentActiveId) {
             val current = _messages.value.toMutableList()
+            if (current.any { it.id == event.message.id }) return
             current.removeAll {
                 it.id.startsWith("temp_") &&
                     it.text == event.message.text &&
@@ -272,7 +271,7 @@ class ChatViewModel @Inject constructor(
                         ConversationUiModel(
                             id = dto.id,
                             name = dto.name,
-                            otherUserId = if (dto.otherUserId.isEmpty()) dto.id else dto.otherUserId,
+                            otherUserId = dto.otherUserId,
                             otherUserAvatar = dto.otherUserAvatar,
                             otherUserOnline = dto.isOnline,
                             lastMessage = dto.lastMessage,
@@ -498,6 +497,7 @@ class ChatViewModel @Inject constructor(
             }
             val sent = shopRepository.sendVoiceMessage(conversationId, uploaded, durationSeconds, idempotencyKeyFor(conversationId, optimisticMsg.id))
             if (!sent) {
+                clearIdempotencyKey(conversationId, optimisticMsg.id)
                 _messages.value = _messages.value.filterNot { it.id == optimisticMsg.id }
                 _error.value = "تعذر إرسال الرسالة حالياً"
                 return@launch
@@ -537,6 +537,7 @@ class ChatViewModel @Inject constructor(
             }
             val sent = shopRepository.sendFileMessage(conversationId, uploaded, fileName, fileSize, mimeType, idempotencyKeyFor(conversationId, optimisticMsg.id))
             if (!sent) {
+                clearIdempotencyKey(conversationId, optimisticMsg.id)
                 _messages.value = _messages.value.filterNot { it.id == optimisticMsg.id }
                 _error.value = "تعذر إرسال الملف حالياً"
                 return@launch
@@ -590,6 +591,7 @@ class ChatViewModel @Inject constructor(
                 idempotencyKeyFor(conversationId, tempId)
             )
             if (!sentOk) {
+                clearIdempotencyKey(conversationId, tempId)
                 _messages.value = _messages.value.filterNot { it.id == tempId }
                 _error.value = "تعذر إرسال المنتج حالياً"
                 return@launch
@@ -628,6 +630,7 @@ class ChatViewModel @Inject constructor(
         viewModelScope.launch {
             val sentOk = shopRepository.sendLocationMessage(conversationId, lat, lng, address, name, idempotencyKeyFor(conversationId, tempId))
             if (!sentOk) {
+                clearIdempotencyKey(conversationId, tempId)
                 _messages.value = _messages.value.filterNot { it.id == tempId }
                 _error.value = "تعذر إرسال الموقع حالياً"
                 return@launch
@@ -643,8 +646,6 @@ class ChatViewModel @Inject constructor(
             if (now - last < 2000L) return
             typingGate[conversationId] = now
         } else {
-            // Remove instead of zeroing: the map is keyed by conversation and
-            // would otherwise grow unboundedly (zeroed entries are never pruned).
             typingGate.remove(conversationId)
         }
         if (typingGate.size > 64) {
@@ -679,6 +680,12 @@ class ChatViewModel @Inject constructor(
     suspend fun respondCall(callId: Long, action: String): Boolean =
         shopRepository.respondCall(callId, action)
     suspend fun endCall(callId: Long): Boolean = shopRepository.endCall(callId)
+    fun endCallAsync(callId: Long) {
+        if (callId <= 0L) return
+        appScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try { shopRepository.endCall(callId) } catch (_: Exception) {}
+        }
+    }
     fun sendCallSignal(
         targetUserId: String,
         signalType: String,

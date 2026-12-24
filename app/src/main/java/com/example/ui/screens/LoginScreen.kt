@@ -187,14 +187,7 @@ fun LoginScreen(
                 val authResult = FirebaseAuth.getInstance()
                     .startActivityForSignInWithProvider(activity, provider)
                     .await()
-                val fbAccessToken = (authResult.credential as? OAuthCredential)?.accessToken.orEmpty()
-                val idToken = if (fbAccessToken.isNotBlank()) {
-                    val fbCredential = FacebookAuthProvider.getCredential(fbAccessToken)
-                    FirebaseAuth.getInstance().signInWithCredential(fbCredential).await()
-                        .user?.getIdToken(true)?.await()?.token
-                } else {
-                    authResult.user?.getIdToken(true)?.await()?.token
-                }
+                val idToken = authResult.user?.getIdToken(true)?.await()?.token
                 if (!idToken.isNullOrBlank()) {
                     authViewModel.facebookSignIn(idToken)
                 } else {
@@ -567,9 +560,6 @@ private fun AuthSegmentedTabs(
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val tabWidth = maxWidth / 2
-            // Modifier.offset is layout-direction aware: a positive x moves
-            // toward the layout "end" side, which is where the second tab
-            // (login) sits in both LTR and RTL. Signup is the first tab.
             val pillOffset by animateDpAsState(
                 targetValue = if (isSignupMode) 0.dp else tabWidth,
                 animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),

@@ -7,8 +7,6 @@ use tokio::sync::mpsc;
 
 use crate::config::Config;
 
-/// Live WebSocket sender handles keyed by user id (text frames to push);
-/// each entry is (connection id, sender).
 pub type WsSenders = Arc<Mutex<HashMap<String, Vec<(String, mpsc::Sender<String>)>>>>;
 
 #[derive(Clone)]

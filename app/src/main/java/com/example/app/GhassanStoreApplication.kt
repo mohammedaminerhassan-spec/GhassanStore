@@ -41,9 +41,6 @@ class GhassanStoreApplication : Application(), SingletonImageLoader.Factory, Con
     override fun newImageLoader(context: PlatformContext): ImageLoader {
         val baseUrl = BuildConfig.BASE_URL.trimEnd('/')
         val apiHost = baseUrl.toHttpUrlOrNull()?.host.orEmpty()
-        // Share the singleton OkHttpClient's ConnectionPool, Dispatcher, HTTP/2,
-        // and CertificatePinner; disable OkHttp's HTTP cache so Coil's own
-        // DiskCache is the single source of truth for cached image bytes.
         val okHttp = okHttpClient.newBuilder()
             .cache(null)
             .addInterceptor { chain ->

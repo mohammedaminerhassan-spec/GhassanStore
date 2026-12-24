@@ -95,7 +95,7 @@ class ReelUploadWorker @AssistedInject constructor(
         if (outbox.productId.startsWith("local_")) {
             shopDao.updateReelOutboxStatus(reelId, "PENDING")
             Log.i(TAG, "Deferring reel=$reelId until product ${outbox.productId} is created server-side")
-            return Result.success()
+            return if (attempts < MAX_RETRIES) Result.retry() else Result.success()
         }
         val attempts = maxOf(runAttemptCount, outbox.retryCount)
         if (outbox.status == "FAILED" && attempts > 0) {
@@ -132,12 +132,12 @@ class ReelUploadWorker @AssistedInject constructor(
                 shopDao.markReelOutboxRetryable(reelId, "missing_auth_token")
                 return Result.retry()
             }
-            var lastHeartbeatPct = -1
+            var lastHeartbeatPct = -10
             val remoteVideo = shopRepository.uploadToCdn(
                 outbox.localVideoUri, kind = "reel",
                 onProgress = { pct ->
                     val whole = (pct * 100f).toInt()
-                    if (whole != lastHeartbeatPct) {
+                    if (whole - lastHeartbeatPct >= 10 || whole >= 100) {
                         lastHeartbeatPct = whole
                         progressScope.launch {
                             try { shopDao.updateReelOutboxStatus(reelId, "UPLOADING") } catch (_: Exception) {}
@@ -180,7 +180,6 @@ class ReelUploadWorker @AssistedInject constructor(
                 Log.w(TAG, "Thumbnail gen/upload failed for reel=$reelId: ${e.message}")
                 try { shopDao.updateReelOutboxFailureReason(reelId, "thumbnail: ${e.message?.take(80)}") } catch (_: Exception) {}
             }
-            // No moderation gate: reels publish immediately (server marks them approved).
             val ownerBeforePublish = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
             if (ownerBeforePublish.isNullOrBlank() || ownerBeforePublish != outbox.merchantId) {
                 shopDao.updateReelOutboxStatus(reelId, "PENDING")
@@ -235,7 +234,11 @@ class ReelUploadWorker @AssistedInject constructor(
                         Log.e(TAG, "Reel ID conflict for $reelId; upload was not published")
                         Result.failure()
                     }
-                    code == 401 || code == 403 || code == 404 || code == 425 || code == 429 || code in 500..599 -> {
+                    code == 401 || code == 403 -> {
+                        shopDao.markReelOutboxFailed(reelId, "auth_error_$code")
+                        Result.failure()
+                    }
+                    code == 404 || code == 425 || code == 429 || code in 500..599 -> {
                         if (attempts + 1 >= MAX_RETRIES) {
                             shopDao.markReelOutboxFailed(reelId, "server_error_$code")
                             Result.failure()

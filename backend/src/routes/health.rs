@@ -110,8 +110,6 @@ fn html_escape(value: &str) -> String {
 }
 
 fn deep_link_response(target: &str) -> HttpResponse {
-    // Reject anything outside a safe path segment so neither the custom scheme
-    // URL nor the HTML can be injected with quotes, markup or extra parameters.
     let safe = target
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');

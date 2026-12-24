@@ -16,8 +16,6 @@ class MediaStore(
     private val session: SessionState,
     private val storageClient: okhttp3.OkHttpClient
 ) {
-    // Set once the backend answers 501 to presign: skip the wasted round-trip
-    // on every subsequent upload in this process.
     private val presignUnavailable = java.util.concurrent.atomic.AtomicBoolean(false)
     companion object {
         const val TAG = "MediaStore"
@@ -66,10 +64,6 @@ class MediaStore(
             if (localPath.startsWith("file://")) {
                 localPath = Uri.parse(localPath).path ?: localPath
             }
-            // Downscale large photos before upload: multi-MB originals over weak
-            // connections were timing out (backend logged 400 aborts). Images
-            // above 1600px longest side are recompressed as JPEG q82 — typically
-            // 5-10x smaller at indistinguishable display quality.
             var effectiveMime = mimeType
             if (mimeType.startsWith("image/")) {
                 val src = java.io.File(localPath)
@@ -356,9 +350,6 @@ class MediaStore(
                 val buffer = ByteArray(64 * 1024)
                 var remaining = length
                 while (true) {
-                    // Never write more than the declared contentLength: OkHttp rejects
-                    // bodies longer than declared (ProtocolException). If the source
-                    // stream is longer than length, truncate at length.
                     if (length > 0 && remaining <= 0) break
                     val wanted =
                         if (length > 0) minOf(buffer.size.toLong(), remaining).toInt() else buffer.size

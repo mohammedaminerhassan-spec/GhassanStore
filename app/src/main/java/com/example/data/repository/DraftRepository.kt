@@ -93,7 +93,6 @@ class DraftRepository @Inject constructor(
         persistJob?.cancel()
         persistJob = null
         _draftState.value = DraftState()
-        // Encrypted-storage removes are disk I/O: keep them off the caller's thread.
         persistScope.launch {
             try {
                 synchronized(persistLock) {

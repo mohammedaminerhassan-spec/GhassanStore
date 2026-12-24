@@ -753,8 +753,6 @@ fun ReelEditorScreen(
                     showRejectionDialog = false
                     try {
                         val uri = selectedVideoUri
-                        // Never delete the user's original gallery media (content:// URIs).
-                        // Only remove app-created temp files that live inside the app cache.
                         if (uri != null && uri.scheme == "file") {
                             val path = uri.path
                             if (path != null && path.startsWith(context.cacheDir.absolutePath)) {

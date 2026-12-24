@@ -89,6 +89,12 @@ private val PLANS = listOf(
         )
     )
 )
+private fun canonicalPlanKey(id: String): String = when (id) {
+    "monthly", "premium_monthly" -> "monthly"
+    "yearly", "premium_yearly", "gold_yearly" -> "yearly"
+    else -> id
+}
+
 private tailrec fun Context.findActivity(): android.app.Activity? = when (this) {
     is android.app.Activity -> this
     is android.content.ContextWrapper -> baseContext.findActivity()
@@ -153,8 +159,6 @@ fun SubscriptionScreen(
                     "year" -> "${sp.currency} / سنة"
                     else -> local?.period ?: ""
                 },
-                // Savings badge must reflect the SERVER prices actually shown,
-                // not the hardcoded local constants (which may not match).
                 badge = when {
                     sp.interval == "year" && monthly != null && monthly.price * MONTHS_PER_YEAR > sp.price -> {
                         val savesMad = monthly.price * MONTHS_PER_YEAR - sp.price
@@ -314,7 +318,7 @@ fun SubscriptionScreen(
                 displayPlans.forEach { plan ->
                     PlanCard(
                         plan = plan,
-                        isCurrent = isPremium && subscriptionPlan == plan.id,
+                        isCurrent = isPremium && canonicalPlanKey(subscriptionPlan) == canonicalPlanKey(plan.id),
                         isOffline = isOffline,
                         actionsEnabled = statusResolved,
                         onSubscribe = { selectedPlan = plan }
@@ -335,10 +339,6 @@ fun SubscriptionScreen(
             onConfirm = {
                 if (paymentInFlight) return@PaymentConfirmationDialog
                 paymentInFlight = true
-                scope.launch {
-                    kotlinx.coroutines.delay(10_000)
-                    if (paymentInFlight) paymentInFlight = false
-                }
                 val activity = context.findActivity()
                 if (activity == null) {
                     paymentInFlight = false

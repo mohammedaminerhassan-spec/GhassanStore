@@ -16,6 +16,7 @@ build/
 google-services.json
 firebase-service-account.json
 backend/fcm-service.json
+backend/config/fcm-service.json
 fcm-service.json
 backend/.env
 app/firebase-service-account.json

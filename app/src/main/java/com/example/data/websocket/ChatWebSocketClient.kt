@@ -432,11 +432,9 @@ class ChatWebSocketClient @Inject constructor(
         reconnectAttempt.incrementAndGet()
         val gen = generation.get()
         reconnectJob = scope?.launch {
-            while (true) {
-                kotlinx.coroutines.delay(delay)
-                if (gen != generation.get()) return@launch
-                if (com.example.data.websocket.AppForeground.isForeground) break
-            }
+            kotlinx.coroutines.delay(delay)
+            if (gen != generation.get()) return@launch
+            if (!com.example.data.websocket.AppForeground.isForeground) return@launch
             try {
                 doConnect()
             } catch (e: CancellationException) {
@@ -504,13 +502,13 @@ class ChatWebSocketClient @Inject constructor(
                 senderName = json.optString("senderName", ""),
                 senderAvatar = json.optString("senderAvatar", ""),
                 text = json.optString("text", ""),
-                messageType = json.optString("messageType", "text"),
-                mediaUrl = json.optString("mediaUrl", ""),
-                durationSeconds = json.optInt("durationSeconds", 0),
-                fileName = json.optString("fileName", ""),
-                fileSize = json.optLong("fileSize", 0),
-                mimeType = json.optString("mimeType", ""),
-                thumbnailUrl = json.optString("thumbnailUrl", ""),
+                messageType = json.optString("messageType", json.optString("message_type", "text")),
+                mediaUrl = json.optString("mediaUrl", json.optString("media_url", "")),
+                durationSeconds = json.optInt("durationSeconds", json.optInt("duration_seconds", 0)),
+                fileName = json.optString("fileName", json.optString("file_name", "")),
+                fileSize = json.optLong("fileSize", json.optLong("file_size", 0)),
+                mimeType = json.optString("mimeType", json.optString("mime_type", "")),
+                thumbnailUrl = json.optString("thumbnailUrl", json.optString("thumbnail_url", "")),
                 conversationSeq = json.optLong("conversation_seq", json.optLong("conversationSeq", 0L)),
                 isRead = json.optBoolean("isRead", false),
                 createdAt = json.optString("createdAt", ""),

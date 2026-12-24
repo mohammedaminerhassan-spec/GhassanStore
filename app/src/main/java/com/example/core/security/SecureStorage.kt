@@ -327,12 +327,14 @@ class SecureStorage @Inject constructor(
             StorageKeys.DRAFT_PRICE,
             StorageKeys.DRAFT_VIDEO_URL,
             StorageKeys.DRAFT_DESCRIPTION,
-            StorageKeys.DRAFT_CATEGORY_INDEX
+            StorageKeys.DRAFT_CATEGORY_INDEX,
+            "active_conversation_id"
         )
         private val CRITICAL_KEYS: Set<String> = setOf(
             StorageKeys.AUTH_TOKEN,
             StorageKeys.REFRESH_TOKEN,
-            StorageKeys.USER_ID
+            StorageKeys.USER_ID,
+            StorageKeys.PENDING_FCM_TOKEN
         )
         private fun isCriticalKey(key: String): Boolean = key in CRITICAL_KEYS
     }

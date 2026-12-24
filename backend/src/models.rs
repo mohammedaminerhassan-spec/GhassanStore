@@ -2,7 +2,6 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
-/// Decode a `<ms>:<id>` b64url cursor (products/reels/conversations/messages).
 pub fn decode_cursor_ms_id(cursor: &str) -> Option<(i64, String)> {
     let decoded = URL_SAFE_NO_PAD.decode(cursor).ok()?;
     let text = String::from_utf8(decoded).ok()?;
@@ -14,7 +13,6 @@ pub fn encode_cursor_ms_id(ms: i64, id: &str) -> String {
     URL_SAFE_NO_PAD.encode(format!("{ms}:{id}"))
 }
 
-/// Fetch one row as JSON via row_to_json (schema-tolerant responses).
 pub async fn row_json(db: &PgPool, query: &str, id: &str) -> Option<Value> {
     sqlx::query_scalar::<_, Value>(query)
         .bind(id)
@@ -24,7 +22,6 @@ pub async fn row_json(db: &PgPool, query: &str, id: &str) -> Option<Value> {
         .flatten()
 }
 
-/// Shape a merchants row into the public user JSON (drops secrets).
 pub fn merchant_json(row: &Value) -> Value {
     let mut user = row.clone();
     if let Some(obj) = user.as_object_mut() {

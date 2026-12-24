@@ -242,8 +242,6 @@ pub async fn create(
     let images_uris = pick(body.images_uris.as_ref(), body.images_uris_camel.as_ref())
         .cloned()
         .unwrap_or_default();
-    // Mobile clients send a single comma-separated images_uris string; derive
-    // the JSON array column from it when no explicit JSON payload was sent.
     let images_json = body
         .images_uris_json
         .clone()
@@ -256,6 +254,11 @@ pub async fn create(
                 .collect();
             json!(parts)
         });
+    let lat = body.latitude.unwrap_or(0.0);
+    let lng = body.longitude.unwrap_or(0.0);
+    if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) || !lng.is_finite() || !(-180.0..=180.0).contains(&lng) {
+        return Err(bad_request("invalid_coordinates"));
+    }
     sqlx::query(
         "INSERT INTO products (id, title, description, category, quantity, price, currency, \
          logo_uri, images_uris, images_uris_json, reels_uri, merchant_id, merchant_name, \
@@ -280,8 +283,8 @@ pub async fn create(
     .bind(pick(body.facebook_link.as_ref(), body.facebook_link_camel.as_ref()).map(|s| s.as_str()).unwrap_or_default())
     .bind(pick(body.instagram_link.as_ref(), body.instagram_link_camel.as_ref()).map(|s| s.as_str()).unwrap_or_default())
     .bind(pick(body.whatsapp_number.as_ref(), body.whatsapp_number_camel.as_ref()).map(|s| s.as_str()).unwrap_or_default())
-    .bind(body.latitude.unwrap_or(0.0))
-    .bind(body.longitude.unwrap_or(0.0))
+    .bind(lat)
+    .bind(lng)
     .bind(body.address.as_deref().unwrap_or_default())
     .bind(pick(body.commercial_zone.as_ref(), body.commercial_zone_camel.as_ref()).map(|s| s.as_str()).unwrap_or_default())
     .bind(pick(body.barcode_value.as_ref(), body.barcode_value_camel.as_ref()).map(|s| s.as_str()).unwrap_or_default())
@@ -299,7 +302,7 @@ pub async fn update(
     path: web::Path<String>,
     body: web::Json<ProductBody>,
 ) -> ApiResult<HttpResponse> {
-    require_active(&state, &auth.id).await?;
+    require_professional(&state, &auth.id).await?;
     let id = path.into_inner();
     let existing = load_product(&state, &id).await?;
     if existing.get("merchant_id").and_then(Value::as_str) != Some(auth.id.as_str()) {
@@ -353,12 +356,18 @@ pub async fn update(
         builder.push_bind(price);
     }
     if let Some(lat) = body.latitude {
+        if !lat.is_finite() || !(-90.0..=90.0).contains(&lat) {
+            return Err(bad_request("invalid_coordinates"));
+        }
         if !first { builder.push(", "); }
         first = false;
         builder.push("latitude = ");
         builder.push_bind(lat);
     }
     if let Some(lng) = body.longitude {
+        if !lng.is_finite() || !(-180.0..=180.0).contains(&lng) {
+            return Err(bad_request("invalid_coordinates"));
+        }
         if !first { builder.push(", "); }
         first = false;
         builder.push("longitude = ");

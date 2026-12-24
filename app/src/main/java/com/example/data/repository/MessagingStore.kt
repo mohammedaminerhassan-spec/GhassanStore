@@ -621,8 +621,6 @@ class MessagingStore(
             if (!response.isSuccessful) return@withContext 0
             val body = response.body() ?: return@withContext 0
             val remote = body.messages.orEmpty()
-            // Trust the server's hasMore/nextCursor instead of marking history
-            // exhausted when a page happens to contain only already-cached rows.
             val hasMoreServerHistory = body.hasMore && !body.nextCursor.isNullOrBlank()
             if (remote.isEmpty() || !hasMoreServerHistory) {
                 try { shopDao.markConversationHistoryExhausted(conversationId) } catch (_: Exception) {}

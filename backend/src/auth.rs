@@ -11,9 +11,6 @@ use sha2::{Digest, Sha256};
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
-// ---------------------------------------------------------------------------
-// Passwords (argon2id via the argon2 crate defaults)
-// ---------------------------------------------------------------------------
 
 pub fn hash_password(password: &str) -> ApiResult<String> {
     let salt = SaltString::generate(&mut OsRng);
@@ -48,9 +45,6 @@ pub fn sha256_hex(input: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-// ---------------------------------------------------------------------------
-// JWT (HS256; claims carry iss/aud/type like the drogon service)
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AccessClaims {
@@ -145,7 +139,6 @@ fn decode_with<T: serde::de::DeserializeOwned>(
     let mut validation = Validation::new(Algorithm::HS256);
     validation.validate_exp = true;
     validation.validate_aud = false;
-    // iss/aud are checked manually against the expected values below.
     validation.leeway = 0;
     decode::<T>(token, &DecodingKey::from_secret(secret.as_bytes()), &validation)
         .map(|data| data.claims)
@@ -183,14 +176,16 @@ pub fn decode_refresh_token(
     Ok((claims.sub, claims.jti))
 }
 
-/// Mint access+refresh and persist the refresh row (family-aware).
-pub async fn issue_token_pair(
-    state: &AppState,
+pub async fn issue_token_pair_exec<'e, E>(
+    exec: E,
+    cfg: &crate::config::Config,
     user_id: &str,
     email: &str,
     family_id: Option<&str>,
-) -> ApiResult<TokenPair> {
-    let cfg = &state.cfg;
+) -> ApiResult<TokenPair>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let access_token = create_access_token(
         &cfg.jwt_secret,
         &cfg.jwt_issuer,
@@ -213,7 +208,7 @@ pub async fn issue_token_pair(
     .bind(&token_hash)
     .bind(&family)
     .bind(expires_at)
-    .execute(&state.db)
+    .execute(exec)
     .await?;
     Ok(TokenPair {
         access_token,
@@ -221,9 +216,15 @@ pub async fn issue_token_pair(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Extractors and guards
-// ---------------------------------------------------------------------------
+pub async fn issue_token_pair(
+    state: &AppState,
+    user_id: &str,
+    email: &str,
+    family_id: Option<&str>,
+) -> ApiResult<TokenPair> {
+    issue_token_pair_exec(&state.db, &state.cfg, user_id, email, family_id).await
+}
+
 
 #[derive(Clone, Debug)]
 pub struct AuthUser {
@@ -260,7 +261,6 @@ impl FromRequest for AuthUser {
     }
 }
 
-/// B† guard: merchant exists and is not banned (redis-cached ban flag).
 pub async fn require_active(state: &AppState, user_id: &str) -> ApiResult<()> {
     if let Some(mut conn) = state.redis.clone() {
         use redis::AsyncCommands;
@@ -286,7 +286,6 @@ pub async fn require_active(state: &AppState, user_id: &str) -> ApiResult<()> {
     }
 }
 
-/// Admin guard (A): DB is_admin && !is_banned.
 pub async fn require_admin(state: &AppState, user_id: &str) -> ApiResult<()> {
     let row: Option<(bool, bool)> =
         sqlx::query_as("SELECT is_admin, is_banned FROM merchants WHERE id = $1")
@@ -299,7 +298,6 @@ pub async fn require_admin(state: &AppState, user_id: &str) -> ApiResult<()> {
     }
 }
 
-/// Professional guard for seller-only writes.
 pub async fn require_professional(state: &AppState, user_id: &str) -> ApiResult<()> {
     require_active(state, user_id).await?;
     let account_type: Option<String> =
@@ -314,7 +312,6 @@ pub async fn require_professional(state: &AppState, user_id: &str) -> ApiResult<
     }
 }
 
-/// Fixed-window rate limit on Redis; passes when Redis is unavailable.
 pub async fn check_rate_limit(
     state: &AppState,
     bucket: &str,

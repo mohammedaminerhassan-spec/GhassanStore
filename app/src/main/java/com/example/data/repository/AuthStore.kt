@@ -98,7 +98,7 @@ class AuthStore(
                 val serverCode = if (code == 400) parseErrorCode(response) else ""
                 return@withContext when {
                     code == 409 -> SignupResult.ALREADY_EXISTS
-                    code == 400 && serverCode == "email_already_exists" -> SignupResult.ALREADY_EXISTS
+                    code == 400 && (serverCode == "email_already_exists" || serverCode == "account_exists") -> SignupResult.ALREADY_EXISTS
                     code == 400 && serverCode == "password_too_short" -> SignupResult.WEAK_PASSWORD
                     code == 400 && serverCode == "invalid_email" -> SignupResult.INVALID_GMAIL
                     code == 422 -> SignupResult.INVALID_GMAIL
@@ -282,8 +282,6 @@ class AuthStore(
     suspend fun deleteAccount(password: String? = null): Boolean = withContext(Dispatchers.IO) {
         return@withContext try {
             val cleanPassword = password?.takeIf { it.isNotBlank() }
-            // Social-only accounts have no password: authorize with the refresh
-            // token instead (backend supports both).
             val refreshFallback = if (cleanPassword == null) {
                 secureStorage.getString(SecureStorage.KEY_REFRESH_TOKEN)
             } else null

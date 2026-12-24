@@ -61,7 +61,7 @@ pub async fn create(
     if product_id.is_empty() {
         return Err(bad_request("invalid_product"));
     }
-    let quantity = body.quantity.unwrap_or(1).clamp(1, 999);
+    let quantity = body.quantity.unwrap_or(1).clamp(1, 999) as i32;
     let idempotency_key = body
         .idempotency_key
         .clone()
@@ -89,7 +89,7 @@ pub async fn create(
     }
 
     let mut tx = state.db.begin().await?;
-    let product: Option<(String, f64, String, i64)> = sqlx::query_as(
+    let product: Option<(String, f64, String, i32)> = sqlx::query_as(
         "SELECT merchant_id, price::float8, currency, quantity FROM products \
          WHERE id = $1 AND NOT is_deleted AND is_visible AND moderation_status = 'approved' \
          FOR UPDATE",
@@ -106,7 +106,6 @@ pub async fn create(
     if stock < quantity {
         return Err(ApiError::Conflict("insufficient_stock".to_string()));
     }
-    // Always use the product's authoritative currency and round to 2 decimals.
     let total_price = ((unit_price * quantity as f64) * 100.0).round() / 100.0;
     let id = Uuid::new_v4().to_string();
 
@@ -140,7 +139,6 @@ pub async fn create(
             Ok(HttpResponse::Ok().json(json!({"order": order, "duplicate": false})))
         }
         Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
-            // Concurrent duplicate submission: return the original order.
             let existing = sqlx::query_scalar::<_, Value>(&format!(
                 "SELECT row_to_json(o) FROM (SELECT {ORDER_COLUMNS} FROM orders o \
                  WHERE o.buyer_id = $1 AND o.idempotency_key = $2) o"
@@ -174,7 +172,6 @@ pub async fn list(
     let as_merchant = params.role.as_deref() == Some("merchant");
     let party_column = if as_merchant { "merchant_id" } else { "buyer_id" };
 
-    // Cursor style ("<iso_created_at>,<id>") preferred; offset is legacy.
     if let Some(cursor) = &params.cursor {
         let (ts_text, cid) = cursor
             .split_once(',')

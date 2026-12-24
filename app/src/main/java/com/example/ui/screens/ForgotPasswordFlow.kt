@@ -278,9 +278,6 @@ fun ForgotPasswordFlow(
                 }
             }
         } else {
-            // Backend password reset is email-based only: there is no server-side
-            // SMS verification token for phone numbers, so accepting an OTP here
-            // would always fail at verify-reset-code / reset-password.
             toast("استعادة كلمة المرور متاحة حالياً عبر البريد الإلكتروني فقط", true)
         }
     }

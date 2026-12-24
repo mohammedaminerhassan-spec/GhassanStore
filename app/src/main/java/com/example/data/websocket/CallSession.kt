@@ -8,11 +8,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
-/**
- * In-memory state for 1-1 WebRTC calls. Signaling frames arrive over the
- * chat WebSocket (forwarded by the Rust backend) and, when the app is in
- * the background, via FCM data messages.
- */
 object CallSession {
     data class Incoming(
         val callId: String,
@@ -35,8 +30,6 @@ object CallSession {
     private val _signals = MutableSharedFlow<Signal>(extraBufferCapacity = 64)
     val signals: SharedFlow<Signal> = _signals.asSharedFlow()
 
-    // Buffer early signals (offer / ICE candidates) that arrive before CallScreen
-    // opens so accepted calls don't miss the peer's SDP offer.
     private val pendingSignals = java.util.concurrent.ConcurrentHashMap<String, ArrayDeque<Signal>>()
 
     fun drainPendingSignals(callId: String): List<Signal> {

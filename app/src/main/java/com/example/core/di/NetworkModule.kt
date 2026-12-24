@@ -238,6 +238,7 @@ object NetworkModule {
         "/api/v1/auth/request-password-reset",
         "/api/v1/auth/verify-reset-code",
         "/api/v1/auth/reset-password",
+        "/api/v1/payments/plans",
         "/api/v1/health",
         "/api/v1/health/live",
         "/api/v1/health/ready"

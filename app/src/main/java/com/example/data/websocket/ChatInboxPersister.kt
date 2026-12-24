@@ -17,9 +17,6 @@ class ChatInboxPersister @Inject constructor(
     private var messagesJob: Job? = null
     @Volatile
     private var authJob: Job? = null
-    // Separate guards per job: one shared flag would let a dead job's finally
-    // reset the guard while the other job is still collecting, allowing a
-    // duplicate collector to be launched by a later start().
     private val messagesStarted = java.util.concurrent.atomic.AtomicBoolean(false)
     private val authStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 

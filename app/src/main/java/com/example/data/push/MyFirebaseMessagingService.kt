@@ -158,7 +158,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-        val pushType = (message.data["type"] ?: "").lowercase()
         val memoryToken = com.example.core.security.TokenStore.getToken()
         val gate: Boolean = when {
             !memoryToken.isNullOrBlank() -> true
@@ -197,10 +196,6 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                 channel = data["channel"] ?: ""
             )
         )
-        // Post the actual call notification: without it, a backgrounded/killed app
-        // gives the user no heads-up, no ringtone and no way to answer.
-        // Tapping (or the full-screen intent) opens MainActivity, where
-        // IncomingCallOverlay reacts to CallSession.incoming set above.
         try {
             val isVideoCall = data["call_type"].equals("video", ignoreCase = true)
             val callText = if (isVideoCall) "Incoming video call" else "Incoming voice call"
@@ -230,7 +225,11 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
                     .setCategory(NotificationCompat.CATEGORY_CALL)
                     .setAutoCancel(true)
                     .setContentIntent(openPending)
-                    .setFullScreenIntent(openPending, true)
+                val canFullScreen = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                    manager.canUseFullScreenIntent()
+                if (canFullScreen) {
+                    builder.setFullScreenIntent(openPending, true)
+                }
                 builder.setLargeIcon(letterBitmap(peerName.firstOrNull()?.toString()?.uppercase() ?: "?"))
                 val callIdLong = callId.toLongOrNull()
                 if (callIdLong != null) {

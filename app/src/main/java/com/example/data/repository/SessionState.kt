@@ -144,8 +144,6 @@ class SessionState(
     fun updateCurrentUser(transform: (MerchantEntity?) -> MerchantEntity?) {
         val updated = transform(_currentUser.value)
         _currentUser.value = updated
-        // Keep owner-derived state in sync like setCurrentUser does; otherwise
-        // cachedOwnerId/orders owner go stale if the transform changes the id.
         synchronized(ownerLock) {
             cachedOwnerId = updated?.id?.takeIf { it.isNotBlank() }
         }

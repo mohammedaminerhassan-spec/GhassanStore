@@ -75,7 +75,6 @@ fun ProductDetailsScreen(
     var retryTick by remember(productId) { mutableIntStateOf(0) }
     val product = remoteProduct ?: localProduct
     val shopRepo = shopViewModel.repository
-    // Seller avatar comes from the merchant profile, NOT the product logo.
     var sellerAvatarRaw by remember(productId) { mutableStateOf("") }
     LaunchedEffect(product?.merchantId) {
         val merchantId = product?.merchantId ?: return@LaunchedEffect

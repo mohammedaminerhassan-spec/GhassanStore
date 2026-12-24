@@ -114,17 +114,12 @@ fun ChatScreen(
     val chatError by chatViewModel.error.collectAsStateWithLifecycle()
     val chatSnackbar = remember { SnackbarHostState() }
     var textMessage by rememberSaveable { mutableStateOf("") }
-    // Throttle typing events: only send on state change or every 3s while typing,
-    // instead of firing a WebSocket event per keystroke.
     var typingSent by remember { mutableStateOf(false) }
     var lastTypingSentMs by remember { mutableStateOf(0L) }
     var pendingDraft by remember(conversationId) { mutableStateOf<String?>(null) }
     val failedSends = remember(conversationId) { mutableStateListOf<String>() }
     val uploadingFiles = remember(conversationId) { mutableStateListOf<String>() }
     var initialLoadError by remember(conversationId) { mutableStateOf<String?>(null) }
-    // Draft recovery is driven by the send callback (see send sites), NOT by
-    // matching Arabic substrings in error text — rewording a VM error string
-    // must never silently lose the user's typed message.
     fun restoreDraftOnFailure() {
         pendingDraft?.let { draft ->
             if (draft !in failedSends) failedSends.add(0, draft)
@@ -134,8 +129,6 @@ fun ChatScreen(
     }
     LaunchedEffect(chatError) {
         chatError?.let { errorText ->
-            // Draft restore for failed text sends happens in the send callback;
-            // here we only surface the snackbar + initial-load failure state.
             if (messages.isEmpty() && errorText.contains("تحميل الرسائل")) {
                 initialLoadError = errorText
             }
@@ -196,7 +189,6 @@ fun ChatScreen(
                 onFinished = { uploadingFiles.remove(it) }
             )
         } else if (!success) {
-            // Delete the orphaned temp capture so failed shots don't pile up in cache.
             try { uri?.path?.let { java.io.File(it).delete() } } catch (_: Exception) {}
             android.widget.Toast.makeText(context, "تعذر التقاط الصورة", android.widget.Toast.LENGTH_SHORT).show()
         }
@@ -830,8 +822,6 @@ fun ChatScreen(
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(contentAlignment = Alignment.Center) {
-                            // Pulsing halo while recording — transform+alpha only,
-                            // stays cheap at 120fps on weak devices.
                             val pulseTransition = rememberInfiniteTransition(label = "recPulse")
                             val pulseScale by pulseTransition.animateFloat(
                                 initialValue = 1f,
@@ -1631,12 +1621,6 @@ private fun ChatAttachmentItem(
         Text(label, fontSize = 12.sp, color = LocalAppColors.current.onSurface, fontWeight = FontWeight.Medium)
     }
 }
-/**
- * Downloads a remote voice note into the app cache with auth + tunnel headers.
- * MediaPlayer's own HTTP stack cannot send the ngrok skip-warning header, so
- * tunnel-hosted files otherwise arrive as an HTML interstitial and fail to
- * prepare. Cached by message id; returns the local path or null on failure.
- */
 private const val VOICE_CACHE_MAX_FILES = 100
 private const val VOICE_CACHE_MAX_BYTES = 50L * 1024L * 1024L
 

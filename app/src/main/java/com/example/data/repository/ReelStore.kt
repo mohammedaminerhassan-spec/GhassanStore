@@ -160,8 +160,6 @@ class ReelStore(
             } else false
         }
         if (!deleted) return false
-        // Mirror the insert-side increment so the merchant's reel count
-        // doesn't drift upward forever as reels are deleted.
         if (!merchantId.isNullOrBlank()) {
             runCatching { shopDao.decrementMerchantReels(merchantId) }
             val user = session.currentUserValue()

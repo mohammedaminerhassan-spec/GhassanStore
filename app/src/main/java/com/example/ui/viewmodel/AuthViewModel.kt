@@ -24,6 +24,7 @@ import com.example.ui.state.userErrorString
 @HiltViewModel
 class AuthViewModel @Inject constructor(
     application: Application,
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle,
     private val authApiService: AuthApiService,
     private val shopRepository: ShopRepository,
     private val secureStorage: SecureStorage
@@ -38,7 +39,9 @@ class AuthViewModel @Inject constructor(
     val error: StateFlow<String?> = _error.asStateFlow()
     private val _otpSent = MutableStateFlow<String?>(null)
     val otpSent: StateFlow<String?> = _otpSent.asStateFlow()
-    private var _verificationCode = ""
+    private var _verificationCode: String
+        get() = savedStateHandle.get<String>("reset_verification_code").orEmpty()
+        set(value) { savedStateHandle["reset_verification_code"] = value }
     private val _isDarkTheme = MutableStateFlow(
         secureStorage.getBoolean(StorageKeys.IS_DARK_THEME, systemPrefersDark())
     )
@@ -66,9 +69,6 @@ class AuthViewModel @Inject constructor(
                     lastPremiumCheckedId = null
                     _isPremium.value = false
                 } else if (user.id != lastPremiumCheckedId) {
-                    // Only re-check premium when the signed-in user actually
-                    // changes; profile updates re-emit currentUser with the
-                    // same id and would otherwise trigger a network call each time.
                     lastPremiumCheckedId = user.id
                     _isPremium.value = try {
                         shopRepository.checkPremiumStatus(user.id)

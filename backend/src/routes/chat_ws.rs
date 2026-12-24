@@ -116,7 +116,6 @@ async fn handle_chat_text(
                     .send(json!({"type": ack_type, "ok": true}).to_string())
                     .await;
             } else {
-                // Verify membership before advancing read state.
                 if crate::routes::conversations::other_party(state, &conversation_id, user_id)
                     .await
                     .is_err()
@@ -126,7 +125,6 @@ async fn handle_chat_text(
                         .await;
                     return;
                 }
-                // mark_read: advance to the conversation's current last_seq.
                 let seq: Option<i64> =
                     sqlx::query_scalar("SELECT last_seq FROM conversations WHERE id = $1")
                         .bind(&conversation_id)
@@ -158,8 +156,6 @@ async fn handle_chat_text(
             else {
                 return;
             };
-            // Only relay signaling between participants of an existing conversation
-            // or an active call; prevents arbitrary call/offer spam and caller-ID spoofing.
             let authorized: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM conversations c \
                   WHERE (c.user1_id = $1 AND c.user2_id = $2) \
@@ -198,8 +194,6 @@ async fn handle_chat_text(
             push_to_user(state, target, &forwarded.to_string());
         }
         _ => {
-            // Chat message (default arm also covers type absent / voice / file /
-            // product / location frames).
             let Some(conversation_id) = field(&parsed, "conversation_id", "conversationId")
                 .and_then(Value::as_str)
                 .map(str::to_string)
@@ -334,7 +328,6 @@ async fn chat_socket(
             return;
         }
 
-        // Connection limits: 5 per user, global cap.
         let (user_count, total_count) = {
             let registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
             (
@@ -363,7 +356,7 @@ async fn chat_socket(
         let mut subscribed: HashSet<String> = HashSet::new();
         let mut last_activity = Instant::now();
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
-        let _ = ticker.tick().await; // first tick is immediate
+        let _ = ticker.tick().await;
 
         let mut auth_expired = false;
         loop {
@@ -419,6 +412,13 @@ async fn chat_socket(
                         auth_expired = true;
                         let _ = session
                             .text(json!({"type": "error", "error": "unauthorized"}).to_string())
+                            .await;
+                        break;
+                    }
+                    if crate::auth::require_active(&state, &user_id).await.is_err() {
+                        auth_expired = true;
+                        let _ = session
+                            .text(json!({"type": "error", "error": "account_suspended"}).to_string())
                             .await;
                         break;
                     }
