@@ -12,9 +12,10 @@ pub async fn connect(database_url: &str, max_connections: u32) -> anyhow::Result
         .connect(database_url)
         .await
         .context("connecting to PostgreSQL")?;
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .context("running migrations")?;
+    let mut migrator = sqlx::migrate!("./migrations");
+    // Existing installations may have applied the legacy append-only 1..65
+    // history. The consolidated branch keeps exactly five new forward layers.
+    migrator.set_ignore_missing(true);
+    migrator.run(&pool).await.context("running migrations")?;
     Ok(pool)
 }
