@@ -18,6 +18,16 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class SessionStateTest {
 
+    private fun validAccessToken(): String {
+        val expiresAt = System.currentTimeMillis() / 1000L + 3600L
+        val payload = """{"exp":$expiresAt}"""
+        val encodedPayload = android.util.Base64.encodeToString(
+            payload.toByteArray(Charsets.UTF_8),
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+        )
+        return "e30.$encodedPayload.signature"
+    }
+
     private fun newSession(storage: SecureStorage): SessionState = SessionState(
         context = ApplicationProvider.getApplicationContext(),
         shopDao = mock<ShopDao>(),
@@ -32,7 +42,7 @@ class SessionStateTest {
     @Test
     fun `restore keeps the session when the stored name is empty`() {
         val storage: SecureStorage = mock()
-        whenever(storage.getString(SecureStorage.KEY_AUTH_TOKEN, null)).thenReturn("token")
+        whenever(storage.getString(SecureStorage.KEY_AUTH_TOKEN, null)).thenReturn(validAccessToken())
         whenever(storage.getString(SecureStorage.KEY_USER_ID, null)).thenReturn("user-1")
         whenever(storage.getString(StorageKeys.LOGGED_IN_EMAIL, null)).thenReturn("merchant@example.com")
         whenever(storage.getString(StorageKeys.LOGGED_IN_NAME, null)).thenReturn("")
