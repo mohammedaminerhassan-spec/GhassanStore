@@ -168,12 +168,16 @@ pub async fn create_order(
 
     let mut tx = state.db.begin().await?;
     sqlx::query(
-        "DELETE FROM subscriptions WHERE user_id = $1 AND plan_id = $2 AND status = 'pending'",
+        "UPDATE payments SET status='cancelled' WHERE user_id=$1 AND status='pending' \
+         AND subscription_id IN (SELECT id FROM subscriptions WHERE user_id=$1 AND status='pending')",
     )
     .bind(&auth.id)
-    .bind(&plan_id)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("UPDATE subscriptions SET status='cancelled' WHERE user_id=$1 AND status='pending'")
+        .bind(&auth.id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT INTO subscriptions (id, user_id, plan_id, paypal_order_id, status) \
          VALUES ($1,$2,$3,$4,'pending')",
@@ -218,49 +222,107 @@ pub struct CaptureOrderRequest {
 async fn activate_subscription(
     state: &AppState,
     paypal_order_id: &str,
+    paypal_event_id: Option<&str>,
 ) -> ApiResult<()> {
     let mut tx = state.db.begin().await?;
-    use sqlx::Row;
-    let payment = sqlx::query(
+    let payment: Option<(String, Option<String>, String)> = sqlx::query_as(
         "SELECT user_id, subscription_id, status FROM payments WHERE paypal_order_id = $1 FOR UPDATE",
     )
     .bind(paypal_order_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(payment) = payment else {
+    let Some((user_id, subscription_id, payment_status)) = payment else {
         return Err(ApiError::NotFound("payment_not_found".to_string()));
     };
-    let status: String = payment.try_get("status")?;
-    if status == "completed" {
+    let subscription_id = subscription_id
+        .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("payment has no subscription_id")))?;
+    let subscription: Option<(String, String)> = sqlx::query_as(
+        "SELECT plan_id, status FROM subscriptions WHERE id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(&subscription_id)
+    .bind(&user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((plan_id, subscription_status)) = subscription else {
+        return Err(ApiError::Internal(anyhow::anyhow!("payment subscription is missing")));
+    };
+
+    let subscription_is_live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE id = $1 AND status = 'active' \
+         AND (expires_at IS NULL OR expires_at > NOW()))",
+    )
+    .bind(&subscription_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // A duplicate capture/webhook is a no-op only when the subscription is live.
+    // A completed payment with a still-pending subscription is repaired (legacy
+    // webhook bug); cancelled/expired attempts are never resurrected.
+    if payment_status == "completed" && subscription_status == "active" && subscription_is_live {
+        sqlx::query("UPDATE merchants SET has_subscription = TRUE WHERE id = $1 AND NOT has_subscription")
+            .bind(&user_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         return Ok(());
     }
-    let user_id: String = payment.try_get("user_id")?;
-    let subscription_id: Option<String> = payment.try_get("subscription_id")?;
-    sqlx::query("UPDATE payments SET status = 'completed' WHERE paypal_order_id = $1")
+    if subscription_status != "pending" {
+        if payment_status == "completed" {
+            let active: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1 AND status='active' \
+                 AND (expires_at IS NULL OR expires_at > NOW()))",
+            )
+            .bind(&user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            sqlx::query("UPDATE merchants SET has_subscription = $2 WHERE id = $1")
+                .bind(&user_id)
+                .bind(active)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+        return Err(ApiError::Conflict("subscription_not_pending".to_string()));
+    }
+    if payment_status != "pending" && payment_status != "completed" {
+        return Err(ApiError::Conflict("payment_not_payable".to_string()));
+    }
+
+    if let Some(event_id) = paypal_event_id {
+        sqlx::query(
+            "UPDATE payments SET status='completed', paypal_event_id=COALESCE(paypal_event_id,$2) \
+             WHERE paypal_order_id=$1",
+        )
         .bind(paypal_order_id)
+        .bind(event_id)
         .execute(&mut *tx)
         .await?;
-    if let Some(subscription_id) = subscription_id {
-        let plan_id: String = sqlx::query_scalar("SELECT plan_id FROM subscriptions WHERE id = $1")
-            .bind(&subscription_id)
-            .fetch_optional(&mut *tx)
-            .await?
-            .unwrap_or_else(|| "monthly".to_string());
-        let days = if plan_id == "yearly" { 365 } else { 30 };
-        sqlx::query("UPDATE subscriptions SET status = 'cancelled' WHERE user_id = $1 AND status = 'active' AND id <> $2")
-            .bind(&user_id)
-            .bind(&subscription_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("UPDATE subscriptions SET status = 'active', started_at = NOW(), \
-                     expires_at = NOW() + ($2::int * INTERVAL '1 day') WHERE id = $1")
-            .bind(&subscription_id)
-            .bind(days as i32)
+    } else {
+        sqlx::query("UPDATE payments SET status='completed' WHERE paypal_order_id=$1")
+            .bind(paypal_order_id)
             .execute(&mut *tx)
             .await?;
     }
-    sqlx::query("UPDATE merchants SET has_subscription = TRUE WHERE id = $1")
+
+    let days = if plan_id == "yearly" { 365 } else { 30 };
+    sqlx::query(
+        "UPDATE subscriptions SET status='cancelled' \
+         WHERE user_id=$1 AND status='active' AND id<>$2",
+    )
+    .bind(&user_id)
+    .bind(&subscription_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE subscriptions SET status='active', started_at=NOW(), \
+         expires_at=NOW()+($2::int * INTERVAL '1 day') WHERE id=$1",
+    )
+    .bind(&subscription_id)
+    .bind(days as i32)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE merchants SET has_subscription=TRUE WHERE id=$1")
         .bind(&user_id)
         .execute(&mut *tx)
         .await?;
@@ -302,6 +364,7 @@ pub async fn capture_order(
     .await?
     .unwrap_or(false);
     if already_completed {
+        activate_subscription(&state, &order_id, None).await?;
         return Ok(HttpResponse::Ok().json(json!({"success": true, "status": "completed", "order_id": order_id})));
     }
     if !state.cfg.paypal_fake_mode {
@@ -324,7 +387,7 @@ pub async fn capture_order(
             return Err(ApiError::BadGateway("paypal_capture_failed".to_string()));
         }
     }
-    activate_subscription(&state, &order_id).await?;
+    activate_subscription(&state, &order_id, None).await?;
     Ok(HttpResponse::Ok().json(json!({"success": true, "status": "completed", "order_id": order_id})))
 }
 
@@ -367,7 +430,7 @@ pub async fn cancel_subscription(
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
     let still_active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1 AND status = 'active' AND expires_at > NOW())",
+        "SELECT EXISTS(SELECT 1 FROM subscriptions WHERE user_id = $1 AND status = 'active' AND (expires_at IS NULL OR expires_at > NOW()))",
     )
     .bind(&auth.id)
     .fetch_one(&state.db)
@@ -443,9 +506,9 @@ pub async fn webhook(
         .unwrap_or_default()
         .to_string();
     if !event_id.is_empty() && !paypal_order_id.is_empty() {
-        let is_success_event = event_type == "PAYMENT.CAPTURE.COMPLETED"
-            || event_type == "CHECKOUT.ORDER.APPROVED"
-            || event_type == "BILLING.SUBSCRIPTION.ACTIVATED";
+        // This API creates PayPal Orders (not PayPal Billing Subscriptions).
+        // Approval alone is not proof that funds were captured.
+        let is_success_event = event_type == "PAYMENT.CAPTURE.COMPLETED";
         let is_negative_event = event_type == "PAYMENT.CAPTURE.DENIED"
             || event_type == "PAYMENT.CAPTURE.REFUNDED"
             || event_type == "PAYMENT.CAPTURE.REVERSED"
@@ -475,19 +538,13 @@ pub async fn webhook(
                 (Some((exp_amt, exp_cur)), Some(amt), Some(cur)) => {
                     (amt - exp_amt).abs() < 0.01 && cur.eq_ignore_ascii_case(&exp_cur)
                 }
-                (Some(_), None, None) if event_type == "BILLING.SUBSCRIPTION.ACTIVATED" => true,
                 _ => false,
             };
             if amount_ok {
-                let _ = sqlx::query(
-                    "UPDATE payments SET status = 'completed', paypal_event_id = $2 \
-                     WHERE paypal_order_id = $1 AND paypal_event_id IS NULL",
-                )
-                .bind(&paypal_order_id)
-                .bind(event_id)
-                .execute(&state.db)
-                .await;
-                let _ = activate_subscription(&state, &paypal_order_id).await;
+                if let Err(err) = activate_subscription(&state, &paypal_order_id, Some(event_id)).await {
+                    log::error!("paypal capture activation failed for order {paypal_order_id}: {err}");
+                    return Err(err);
+                }
             } else {
                 log::warn!("paypal webhook amount/currency mismatch for order {paypal_order_id}");
             }

@@ -86,6 +86,7 @@ class ReelUploadWorker @AssistedInject constructor(
             Log.i(TAG, "Outbox row not found for reel=$reelId — already processed")
             return Result.success()
         }
+        val attempts = maxOf(runAttemptCount, outbox.retryCount)
         val currentUserId = secureStorage.getString(SecureStorage.KEY_USER_ID, null)
         if (outbox.merchantId.isBlank() || currentUserId.isNullOrBlank() || outbox.merchantId != currentUserId) {
             shopDao.updateReelOutboxStatus(reelId, "PENDING")
@@ -97,7 +98,6 @@ class ReelUploadWorker @AssistedInject constructor(
             Log.i(TAG, "Deferring reel=$reelId until product ${outbox.productId} is created server-side")
             return if (attempts < MAX_RETRIES) Result.retry() else Result.success()
         }
-        val attempts = maxOf(runAttemptCount, outbox.retryCount)
         if (outbox.status == "FAILED" && attempts > 0) {
             Log.w(TAG, "Reel=$reelId is permanently failed, aborting retry")
             return Result.failure()

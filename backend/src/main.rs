@@ -195,20 +195,6 @@ async fn main() -> anyhow::Result<()> {
             .configure(routes::ai::router)
             .service(
                 actix_files::Files::new(
-                    "/product",
-                    format!("{}/product", data.cfg.upload_dir),
-                )
-                .prefer_utf8(true),
-            )
-            .service(
-                actix_files::Files::new(
-                    "/reel",
-                    format!("{}/reel", data.cfg.upload_dir),
-                )
-                .prefer_utf8(true),
-            )
-            .service(
-                actix_files::Files::new(
                     "/avatar",
                     format!("{}/avatar", data.cfg.upload_dir),
                 )
