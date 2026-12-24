@@ -29,8 +29,6 @@ jobs:
           java-version: "21"
 
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-provider: gradle
 
       - name: Prepare test configuration
         env:
@@ -69,7 +67,7 @@ jobs:
           fi
 
       - name: Android debug tests, build and lint
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
+        run: bash ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
 
       - name: Build signed release APK
         if: ${{ env.HAS_RELEASE_SECRETS == 'true' }}
@@ -89,7 +87,7 @@ jobs:
           if [ -n "$SECRETS_PROPERTIES_B64" ]; then
             printf '%s' "$SECRETS_PROPERTIES_B64" | base64 -d > secrets.properties
           fi
-          ./gradlew :app:assembleRelease :app:lintRelease --stacktrace
+          bash ./gradlew :app:assembleRelease :app:lintRelease --stacktrace
 
       - name: Explain release verification was skipped
         if: ${{ env.HAS_RELEASE_SECRETS != 'true' }}
