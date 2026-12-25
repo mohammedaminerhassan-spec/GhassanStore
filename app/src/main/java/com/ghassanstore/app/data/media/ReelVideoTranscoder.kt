@@ -404,8 +404,7 @@ object ReelVideoTranscoder {
             val edited = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
                 .setEffects(effects)
                 .build()
-            val composition = Composition.Builder(edited).build()
-            transformer.start(composition, outputFile.absolutePath)
+            transformer.start(edited, outputFile.absolutePath)
             val pollJob = launch {
                 while (!deferred.isCompleted) {
                     val holder = ProgressHolder()
