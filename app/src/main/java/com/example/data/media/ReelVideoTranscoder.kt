@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import androidx.core.graphics.scale
 
 object ReelVideoTranscoder {
     private const val TAG = "ReelVideoTranscoder"
@@ -141,12 +142,7 @@ object ReelVideoTranscoder {
             val longest = maxOf(frame.width, frame.height)
             val toEncode: Bitmap = if (longest > maxDim) {
                 val scale = maxDim.toFloat() / longest.toFloat()
-                scaled = Bitmap.createScaledBitmap(
-                    frame,
-                    (frame.width * scale).toInt().coerceAtLeast(2),
-                    (frame.height * scale).toInt().coerceAtLeast(2),
-                    true
-                )
+                scaled = frame.scale((frame.width * scale).toInt().coerceAtLeast(2), (frame.height * scale).toInt().coerceAtLeast(2))
                 scaled
             } else {
                 frame

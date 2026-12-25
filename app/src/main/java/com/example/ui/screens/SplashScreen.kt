@@ -12,6 +12,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import androidx.core.net.toUri
 @Composable
 fun SplashScreen(
     onVideoEnd: () -> Unit,
@@ -45,7 +46,7 @@ fun SplashScreen(
             factory = { ctx ->
                 android.widget.VideoView(ctx).apply {
                     videoViewRef = this
-                    setVideoURI(android.net.Uri.parse("android.resource://${ctx.packageName}/" + com.example.R.raw.splash_market))
+                    setVideoURI(("android.resource://${ctx.packageName}/" + com.example.R.raw.splash_market).toUri())
                     setOnCompletionListener {
                         dismissOnce()
                     }

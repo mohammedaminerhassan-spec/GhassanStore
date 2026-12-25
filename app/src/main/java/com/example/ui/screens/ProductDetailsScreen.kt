@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.state.userErrorString
+import androidx.core.net.toUri
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductDetailsScreen(
@@ -814,7 +815,7 @@ fun ProductDetailsScreen(
                 }
                 val validFacebook = remember(product.facebookLink) {
                     try {
-                        val uri = Uri.parse(product.facebookLink)
+                        val uri = (product.facebookLink).toUri()
                         val host = uri.host?.lowercase()
                         uri.scheme == "https" && host != null &&
                             (host == "facebook.com" || host.endsWith(".facebook.com"))
@@ -822,7 +823,7 @@ fun ProductDetailsScreen(
                 }
                 val validInstagram = remember(product.instagramLink) {
                     try {
-                        val uri = Uri.parse(product.instagramLink)
+                        val uri = (product.instagramLink).toUri()
                         val host = uri.host?.lowercase()
                         uri.scheme == "https" && host != null &&
                             (host == "instagram.com" || host.endsWith(".instagram.com"))
@@ -842,7 +843,7 @@ fun ProductDetailsScreen(
                                     try {
                                         val digits = whatsappNumber.filter { it.isDigit() }
                                         if (digits.isNotBlank()) {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.whatsapp.com/send?phone=$digits")))
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, ("https://api.whatsapp.com/send?phone=$digits").toUri()))
                                         }
                                     } catch (_: Exception) {}
                                 }
@@ -857,7 +858,7 @@ fun ProductDetailsScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
-                                        val uri = Uri.parse(product.facebookLink)
+                                        val uri = (product.facebookLink).toUri()
                                         val host = uri.host?.lowercase()
                                         if (uri.scheme == "https" && host != null &&
                                             (host == "facebook.com" || host.endsWith(".facebook.com"))
@@ -877,7 +878,7 @@ fun ProductDetailsScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 onClick = {
                                     try {
-                                        val uri = Uri.parse(product.instagramLink)
+                                        val uri = (product.instagramLink).toUri()
                                         val host = uri.host?.lowercase()
                                         if (uri.scheme == "https" && host != null &&
                                             (host == "instagram.com" || host.endsWith(".instagram.com"))

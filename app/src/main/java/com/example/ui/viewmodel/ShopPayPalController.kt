@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import androidx.core.net.toUri
 class ShopPayPalController(
     private val scope: CoroutineScope,
     private val secureStorage: com.example.core.security.SecureStorage,
@@ -63,7 +64,7 @@ class ShopPayPalController(
                         secureStorage.putString(StorageKeys.PENDING_PAYPAL_ORDER_ID, pendingPayPalOrderId)
                         secureStorage.putString(StorageKeys.PENDING_PAYPAL_PLAN_ID, pendingPlanId)
                         try {
-                            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.data.approvalUrl)))
+                            activity.startActivity(Intent(Intent.ACTION_VIEW, (result.data.approvalUrl).toUri()))
                             onSuccess()
                         } catch (_: Exception) {
                             onError("تعذر فتح صفحة PayPal")

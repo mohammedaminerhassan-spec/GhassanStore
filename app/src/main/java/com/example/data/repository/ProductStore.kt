@@ -23,6 +23,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
+import androidx.core.net.toUri
 data class ProductAddResult(
     val acceptedByServer: Boolean,
     val isVisible: Boolean,
@@ -93,20 +94,20 @@ class ProductStore(
             ?: return@withContext ProductAddResult(false, false, "error", false)
         val productId = java.util.UUID.randomUUID().toString()
         val persistentLogoUri = if (logoUri.startsWith("content://")) {
-            MediaStorage.copyUriToPersistent(context, Uri.parse(logoUri), "product_logo")
+            MediaStorage.copyUriToPersistent(context, (logoUri).toUri(), "product_logo")
         } else logoUri
         val persistentImages = if (imagesUris.isNotBlank()) {
             imagesUris.split(",").filter { it.isNotBlank() }.joinToString(",") { uriStr ->
                 if (uriStr.startsWith("content://")) {
-                    MediaStorage.copyUriToPersistent(context, Uri.parse(uriStr), "product_img")
+                    MediaStorage.copyUriToPersistent(context, (uriStr).toUri(), "product_img")
                 } else uriStr
             }
         } else ""
         val persistentReelsUri = if (reelsUri.startsWith("content://")) {
-            MediaStorage.copyUriToPersistent(context, Uri.parse(reelsUri), "product_reel")
+            MediaStorage.copyUriToPersistent(context, (reelsUri).toUri(), "product_reel")
         } else reelsUri
         val persistentBarcodeUri = if (barcodeImageUri.startsWith("content://") || barcodeImageUri.startsWith("file://")) {
-            MediaStorage.copyUriToPersistent(context, Uri.parse(barcodeImageUri), "product_barcode")
+            MediaStorage.copyUriToPersistent(context, (barcodeImageUri).toUri(), "product_barcode")
         } else barcodeImageUri
         val product = ProductEntity(
             id = productId,
@@ -286,7 +287,7 @@ class ProductStore(
         if (product.id.startsWith("local_")) {
             fun persistent(uri: String, tag: String): String =
                 if (uri.startsWith("content://") || uri.startsWith("file://")) {
-                    MediaStorage.copyUriToPersistent(context, Uri.parse(uri), tag)
+                    MediaStorage.copyUriToPersistent(context, (uri).toUri(), tag)
                 } else uri
             val persistentProduct = product.copy(
                 logoUri = persistent(product.logoUri, "product_logo"),

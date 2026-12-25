@@ -13,6 +13,7 @@ import com.example.data.repository.MediaStore
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.launch
+import androidx.core.net.toUri
 @HiltWorker
 class ReelUploadWorker @AssistedInject constructor(
     @Assisted appContext: Context,
@@ -51,7 +52,7 @@ class ReelUploadWorker @AssistedInject constructor(
     }
     private suspend fun cleanupUploadedLocalVideo(uri: String, reelId: String) {
         try {
-            val parsed = android.net.Uri.parse(uri)
+            val parsed = (uri).toUri()
             val rawPath = when (parsed.scheme?.lowercase()) {
                 "file" -> parsed.path
                 null -> uri.takeIf { it.startsWith("/") }
@@ -164,7 +165,7 @@ class ReelUploadWorker @AssistedInject constructor(
             }
             var remoteThumbnail = ""
             try {
-                val thumbUri = android.net.Uri.parse(outbox.localVideoUri)
+                val thumbUri = (outbox.localVideoUri).toUri()
                 val thumbResult = ReelVideoTranscoder.generateThumbnail(workerContext, thumbUri, 1f)
                 if (thumbResult.isSuccess) {
                     val thumbFile = thumbResult.getOrThrow()

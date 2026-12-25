@@ -54,6 +54,7 @@ import com.example.ui.viewmodel.ReelViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import androidx.core.net.toUri
 @Composable
 fun ProfileScreen(
     profileViewModel: ProfileViewModel = hiltViewModel(),
@@ -452,7 +453,7 @@ fun ProfileScreen(
                                     val digits = displayPhone.filter { it.isDigit() || it == '+' }
                                     if (digits.length >= 6) {
                                         try {
-                                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.parse("tel:$digits")))
+                                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_DIAL, ("tel:$digits").toUri()))
                                         } catch (_: Exception) {}
                                     }
                                 }

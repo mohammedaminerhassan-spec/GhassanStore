@@ -60,6 +60,7 @@ import com.example.data.media.MediaStorage
 import com.example.core.util.ConnectivityUtil
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.state.userErrorString
+import androidx.core.net.toUri
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ReelEditorScreen(
@@ -72,7 +73,7 @@ fun ReelEditorScreen(
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val savedVideoUriString by viewModel.draftVideoUri.collectAsStateWithLifecycle()
     var selectedVideoUri by remember(savedVideoUriString) {
-        mutableStateOf(savedVideoUriString?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+        mutableStateOf(savedVideoUriString?.takeIf { it.isNotBlank() }?.let { (it).toUri() })
     }
     var reelTitle by rememberSaveable { mutableStateOf("") }
     var reelDescription by rememberSaveable { mutableStateOf("") }
@@ -227,7 +228,7 @@ fun ReelEditorScreen(
                 viewModel.updateReelUploadProgress(reelId, 0.5f)
                 val (persistentVideo, persistentThumb, persistentAudio) = withContext(Dispatchers.IO) {
                     val pVideo = MediaStorage.copyUriToPersistent(context, prep.outputUri, "reel_video")
-                    val thumbSource = customThumbnailUri?.let { Uri.parse(it) }
+                    val thumbSource = customThumbnailUri?.let { (it).toUri() }
                     val pThumb = if (thumbSource != null) {
                         MediaStorage.copyUriToPersistent(context, thumbSource, "reel_thumb")
                     } else {
@@ -242,7 +243,7 @@ fun ReelEditorScreen(
                             thumbnailUri?.takeIf { it.isNotBlank() && !it.startsWith("content://") } ?: pVideo
                         }
                     }
-                    val audioSource = customAudioUri?.let { Uri.parse(it) }
+                    val audioSource = customAudioUri?.let { (it).toUri() }
                     val pAudio = if (audioSource != null) {
                         MediaStorage.copyUriToPersistent(context, audioSource, "reel_audio")
                     } else ""
