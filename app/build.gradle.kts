@@ -21,7 +21,11 @@ ksp {
 }
 android {
     namespace = "com.example"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     fun isReleaseBuild(): Boolean =
         gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
     fun isBundleBuild(): Boolean =
