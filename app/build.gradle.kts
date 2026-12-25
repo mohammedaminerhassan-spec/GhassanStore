@@ -21,7 +21,7 @@ ksp {
 }
 android {
     namespace = "com.example"
-    compileSdk = 36
+    compileSdk = 37
     fun isReleaseBuild(): Boolean =
         gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
     fun isBundleBuild(): Boolean =
@@ -47,7 +47,7 @@ android {
     defaultConfig {
         applicationId = "com.example.ghassanstore"
         minSdk = 24
-        targetSdk = 36
+        targetSdk = 37
         versionCode = computedVersionCode
         versionName = computedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
