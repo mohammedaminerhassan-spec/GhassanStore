@@ -49,10 +49,10 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoriesBrowserScreen(
-    productViewModel: ProductViewModel = hiltViewModel(),
-    authViewModel: AuthViewModel = hiltViewModel(),
     shopViewModel: com.example.ui.viewmodel.ShopViewModel,
     modifier: Modifier = Modifier,
+    productViewModel: ProductViewModel = hiltViewModel(),
+    authViewModel: AuthViewModel = hiltViewModel(),
     onBack: () -> Unit = {},
     onProductClick: (String) -> Unit = {}
 ) {

@@ -244,7 +244,7 @@ fun launchWhatsAppSupport(context: Context) {
     val msg = "مرحباً، أود الاستفسار عن الدعم الفني لتطبيق Ghassanstore."
     try {
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            data = android.net.Uri.parse("https://api.whatsapp.com/send?phone=$phone&text=${java.net.URLEncoder.encode(msg, "UTF-8")}")
+            data = "https://api.whatsapp.com/send?phone=$phone&text=${java.net.URLEncoder.encode(msg, "UTF-8")}".toUri()
         }
         context.startActivity(intent)
     } catch (_: Exception) {}

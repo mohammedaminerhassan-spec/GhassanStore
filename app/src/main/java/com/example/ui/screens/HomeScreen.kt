@@ -57,12 +57,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class, kotlinx.coroutines.FlowPreview::class)
 @Composable
 fun HomeScreen(
-    productViewModel: ProductViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     authViewModel: com.example.ui.viewmodel.AuthViewModel,
     onNavigateToChat: () -> Unit,
     onProductClick: (String) -> Unit,
     onOpenDrawer: () -> Unit,
     modifier: Modifier = Modifier,
+    productViewModel: ProductViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     onOrdersClick: () -> Unit = {},
     onOpenCategories: () -> Unit = {},
     ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
