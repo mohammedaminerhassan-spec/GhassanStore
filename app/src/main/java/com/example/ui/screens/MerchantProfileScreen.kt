@@ -49,6 +49,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import androidx.core.net.toUri
 @Composable
 fun MerchantProfileScreen(
     merchantId: String,
@@ -457,11 +458,11 @@ fun MerchantProfileScreen(
                                     onClick = if (displayPhone == "غير محدد") null else ({
                                         val digits = displayPhone.filter { it.isDigit() }
                                         if (digits.isNotBlank()) {
-                                            val waIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits"))
+                                            val waIntent = Intent(Intent.ACTION_VIEW, ("https://wa.me/$digits").toUri())
                                             if (waIntent.resolveActivity(context.packageManager) != null) {
                                                 context.startActivity(waIntent)
                                             } else {
-                                                val telIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits"))
+                                                val telIntent = Intent(Intent.ACTION_DIAL, ("tel:$digits").toUri())
                                                 if (telIntent.resolveActivity(context.packageManager) != null) {
                                                     context.startActivity(telIntent)
                                                 }
