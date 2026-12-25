@@ -63,8 +63,8 @@ fun rememberIsOffline(): State<Boolean> {
 @Composable
 fun OfflineBanner(
     isOffline: Boolean,
-    onRetry: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onRetry: () -> Unit = {}
 ) {
     AnimatedVisibility(
         visible = isOffline,

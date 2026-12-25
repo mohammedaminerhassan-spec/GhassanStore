@@ -55,14 +55,14 @@ import androidx.core.net.toUri
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProductDetailsScreen(
-    shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel(),
-    ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel(),
     productId: String,
     onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    shopViewModel: com.example.ui.viewmodel.ShopViewModel = hiltViewModel(),
+    ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = hiltViewModel(),
     onNavigateToProfile: ((String) -> Unit)? = null,
     onNavigateToChat: ((String, String, String, String) -> Unit)? = null,
-    onNavigateToOrders: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onNavigateToOrders: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

@@ -60,10 +60,10 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ProfessionalModeScreen(
+    modifier: Modifier = Modifier,
     authViewModel: AuthViewModel = hiltViewModel(),
     onBack: () -> Unit = {},
-    onActivated: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onActivated: () -> Unit = {}
 ) {
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()

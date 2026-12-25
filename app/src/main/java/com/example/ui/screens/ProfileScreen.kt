@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.filter
 import androidx.core.net.toUri
 @Composable
 fun ProfileScreen(
+    modifier: Modifier = Modifier,
     profileViewModel: ProfileViewModel = hiltViewModel(),
     authViewModel: AuthViewModel = hiltViewModel(),
     productViewModel: ProductViewModel = hiltViewModel(),
@@ -66,8 +67,7 @@ fun ProfileScreen(
     onReelClick: (String) -> Unit = {},
     onNavigateToAddProduct: () -> Unit = {},
     onNavigateToReelEditor: () -> Unit = {},
-    onNavigateToProfessionalMode: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    onNavigateToProfessionalMode: (() -> Unit)? = null
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()

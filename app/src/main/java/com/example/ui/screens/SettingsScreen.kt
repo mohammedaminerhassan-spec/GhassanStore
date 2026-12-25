@@ -54,12 +54,12 @@ private const val SUPPORT_EMAIL = "support@ghassanstore.ma"
 fun SettingsScreen(
     viewModel: ShopViewModel,
     authViewModel: com.example.ui.viewmodel.AuthViewModel,
+    modifier: Modifier = Modifier,
     onNavigateToProfile: () -> Unit = {},
     onNavigateToSubscription: () -> Unit = {},
     onNavigateToPrivacy: () -> Unit = {},
     onNavigateToAccountSettings: () -> Unit = {},
-    onNavigateToProfessionalMode: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onNavigateToProfessionalMode: () -> Unit = {}
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val isDark by authViewModel.isDarkTheme.collectAsStateWithLifecycle()

@@ -139,9 +139,9 @@ fun ReelProfileThumbnail(
 fun EmptyTabPlaceholder(
     text: String,
     icon: ImageVector,
+    modifier: Modifier = Modifier,
     actionText: String? = null,
     onAction: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier.fillMaxSize(),

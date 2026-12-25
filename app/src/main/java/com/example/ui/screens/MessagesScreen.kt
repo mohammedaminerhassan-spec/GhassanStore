@@ -44,11 +44,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MessagesScreen(
-    chatViewModel: ChatViewModel = hiltViewModel(),
     onBack: () -> Unit,
     onNavigateToChat: (String) -> Unit,
-    onNewChat: () -> Unit = {},
     modifier: Modifier = Modifier,
+    chatViewModel: ChatViewModel = hiltViewModel(),
+    onNewChat: () -> Unit = {},
     lang: AppLanguage = AppLanguage.ARABIC
 ) {
     var searchQuery by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
