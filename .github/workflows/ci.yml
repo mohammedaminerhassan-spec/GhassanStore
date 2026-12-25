@@ -42,7 +42,7 @@ jobs:
             exit 1
           fi
           "$SDKMANAGER" --licenses < <(yes) >/dev/null
-          "$SDKMANAGER" "platforms;android-37"
+          "$SDKMANAGER" "platforms;android-37.0"
 
       - name: Prepare test configuration
         env:
