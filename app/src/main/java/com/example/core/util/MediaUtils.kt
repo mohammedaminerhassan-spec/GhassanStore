@@ -1,13 +1,15 @@
 package com.example.core.util
 import com.example.BuildConfig
+import android.os.Environment
+import java.io.File
 object MediaUtils {
     private val BASE: String = BuildConfig.BASE_URL.trimEnd('/')
     private val APP_PRIVATE_PREFIXES = listOf(
-        "/data/data/com.example.ghassanstore/",
-        "/data/user/0/com.example.ghassanstore/",
-        "/data/user_de/0/com.example.ghassanstore/",
-        "/storage/emulated/0/Android/data/com.example.ghassanstore/",
-        "/storage/emulated/0/Android/media/com.example.ghassanstore/"
+        File(Environment.getDataDirectory(), "data/${BuildConfig.APPLICATION_ID}").path + File.separator,
+        File(Environment.getDataDirectory(), "user/0/${BuildConfig.APPLICATION_ID}").path + File.separator,
+        File(Environment.getDataDirectory(), "user_de/0/${BuildConfig.APPLICATION_ID}").path + File.separator,
+        "/storage/emulated/0/Android/data/${BuildConfig.APPLICATION_ID}/",
+        "/storage/emulated/0/Android/media/${BuildConfig.APPLICATION_ID}/"
     )
     fun resolveMediaUrl(path: String): String {
         if (path.isBlank()) return path

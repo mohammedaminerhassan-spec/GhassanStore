@@ -51,6 +51,7 @@ import com.example.ui.navigation.components.AddProductBottomSheet
 import kotlinx.coroutines.launch
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.edit
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavigation() {
@@ -87,7 +88,7 @@ fun AppNavigation() {
                 splashDismissed = true
             },
             onLoginClick = {
-                introPrefs.edit().putBoolean("has_seen_intro_splash", true).apply()
+                introPrefs.edit { putBoolean("has_seen_intro_splash", true) }
                 splashDismissed = true
             }
         )

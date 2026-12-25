@@ -38,6 +38,7 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.example.core.common.ApplicationScope
 import kotlinx.coroutines.CoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.edit
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     @Inject

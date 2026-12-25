@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import androidx.core.content.edit
 @HiltViewModel
 class ShopViewModel @Inject constructor(
     application: Application,
@@ -300,15 +301,15 @@ class ShopViewModel @Inject constructor(
                 val key = "view_$reelId"
                 val now = System.currentTimeMillis()
                 val alreadyReported = synchronized(viewsPrefsLock) {
-                    val editor = prefs.edit()
                     var pruned = false
-                    for ((k, v) in prefs.all) {
-                        if (k.startsWith("view_") && v is Long && now - v > 24L * 60L * 60L * 1000L) {
-                            editor.remove(k)
-                            pruned = true
+                    prefs.edit {
+                        for ((k, v) in prefs.all) {
+                            if (k.startsWith("view_") && v is Long && now - v > 24L * 60L * 60L * 1000L) {
+                                remove(k)
+                                pruned = true
+                            }
                         }
                     }
-                    if (pruned) editor.apply()
                     now - prefs.getLong(key, 0L) < 24L * 60L * 60L * 1000L
                 }
                 if (alreadyReported) return@launch

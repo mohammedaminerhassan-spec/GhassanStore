@@ -289,10 +289,10 @@ class SecureStorage @Inject constructor(
         if (onMainThread() && !secureReady) {
             warmUpAsync()
             appScope.launch(Dispatchers.IO) {
-                try { securePrefsOrInit().edit().remove(key).commit() } catch (_: Exception) {}
+                try { securePrefsOrInit().edit(commit = true) { remove(key) } } catch (_: Exception) {}
             }
         } else {
-            try { securePrefsOrInit().edit().remove(key).commit() } catch (_: Exception) {}
+            try { securePrefsOrInit().edit(commit = true) { remove(key) } } catch (_: Exception) {}
         }
     }
     fun clearSession() {

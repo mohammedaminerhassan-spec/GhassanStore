@@ -567,7 +567,7 @@ private fun AuthSegmentedTabs(
             )
             Box(
                 modifier = Modifier
-                    .offset(x = pillOffset)
+                    .offset { androidx.compose.ui.unit.IntOffset(pillOffset.roundToPx(), 0) }
                     .width(tabWidth)
                     .height(46.dp)
                     .clip(RoundedCornerShape(AppRadius.md))
