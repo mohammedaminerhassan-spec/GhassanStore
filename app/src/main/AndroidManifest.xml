@@ -2,6 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+        </intent>
+    </queries>
+
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -15,8 +25,6 @@
         android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
 
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -50,7 +58,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.GhassanStore"
         android:usesCleartextTraffic="false"
-        tools:targetApi="31">
+        tools:targetApi="33">
 
         <provider
             android:name="androidx.startup.InitializationProvider"
@@ -87,38 +95,50 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:host="ghassanstore.ma"
-                    android:pathPrefix="/payment"
-                    android:scheme="https" />
-                <data
-                    android:host="ghassanstore.ma"
-                    android:pathPrefix="/product"
-                    android:scheme="https" />
-                <data
-                    android:host="ghassanstore.ma"
-                    android:pathPrefix="/reel"
-                    android:scheme="https" />
-                <data
-                    android:host="api.ghassanstore.ma"
-                    android:pathPrefix="/payment"
-                    android:scheme="https" />
-                <data
-                    android:host="api.ghassanstore.ma"
-                    android:pathPrefix="/product"
-                    android:scheme="https" />
-                <data
-                    android:host="api.ghassanstore.ma"
-                    android:pathPrefix="/reel"
-                    android:scheme="https" />
+                <data android:scheme="https" android:host="ghassanstore.ma" android:pathPrefix="/payment" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="ghassanstore.ma" android:pathPrefix="/product" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="ghassanstore.ma" android:pathPrefix="/reel" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="api.ghassanstore.ma" android:pathPrefix="/payment" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="api.ghassanstore.ma" android:pathPrefix="/product" />
+            </intent-filter>
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="api.ghassanstore.ma" android:pathPrefix="/reel" />
             </intent-filter>
 
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:host="product" android:scheme="ghassanstore" />
-                <data android:host="reel" android:scheme="ghassanstore" />
+                <data android:scheme="ghassanstore" android:host="product" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ghassanstore" android:host="reel" />
             </intent-filter>
 
             <intent-filter>

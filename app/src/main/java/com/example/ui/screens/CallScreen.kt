@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.util.Log
 import android.webkit.ConsoleMessage
@@ -96,6 +97,7 @@ private fun installCallJavascriptBridge(webView: WebView, bridge: CallJavascript
     webView.addJavascriptInterface(bridge, "AndroidBridge")
 }
 
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun CallScreen(
     peerName: String,

@@ -1,6 +1,7 @@
 [versions]
 
 agp = "9.0.1"
+archCore = "2.2.0"
 kotlin = "2.2.10"
 googleDevtoolsKsp = "2.2.10-2.0.2"
 
@@ -59,6 +60,7 @@ androidxTestCore = "1.6.1"
 [libraries]
 
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-arch-core-testing = { group = "androidx.arch.core", name = "core-testing", version.ref = "archCore" }
 
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 

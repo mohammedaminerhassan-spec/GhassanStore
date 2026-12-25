@@ -655,7 +655,7 @@ fun ProductDetailsScreen(
                         )
                         Spacer(Modifier.width(2.dp))
                         Text(
-                            text = String.format("%.1f", product.rating),
+                            text = String.format(java.util.Locale.US, "%.1f", product.rating),
                             color = LocalAppColors.current.warning,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
