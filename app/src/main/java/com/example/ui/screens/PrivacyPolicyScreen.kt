@@ -30,6 +30,7 @@ import com.example.R
 import com.example.core.localization.Localization
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.AuthViewModel
+import androidx.core.net.toUri
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrivacyPolicyScreen(
@@ -118,7 +119,7 @@ fun PrivacyPolicyScreen(
                                         return true
                                     }
                                     val allowedHosts = listOf(privacyUrl, termsUrl, deletionUrl)
-                                        .mapNotNull { runCatching { android.net.Uri.parse(it).host }.getOrNull() }
+                                        .mapNotNull { runCatching { (it).toUri().host }.getOrNull() }
                                     val blocked = url.host !in allowedHosts
                                     if (blocked) blockedNotice = "تم منع فتح الرابط الخارجي"
                                     return blocked

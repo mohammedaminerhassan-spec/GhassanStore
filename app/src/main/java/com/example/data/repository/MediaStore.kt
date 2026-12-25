@@ -10,6 +10,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
+import androidx.core.net.toUri
+import androidx.core.graphics.scale
 class MediaStore(
     private val context: Context,
     private val aiApiService: AiApiService,
@@ -58,11 +60,11 @@ class MediaStore(
             }
             var localPath = fileUri
             if (fileUri.startsWith("content://")) {
-                localPath = MediaStorage.copyUriToPersistent(context, Uri.parse(fileUri), "upload_tmp")
+                localPath = MediaStorage.copyUriToPersistent(context, (fileUri).toUri(), "upload_tmp")
                 if (localPath != fileUri && java.io.File(localPath).exists()) tempPath = localPath
             }
             if (localPath.startsWith("file://")) {
-                localPath = Uri.parse(localPath).path ?: localPath
+                localPath = (localPath).toUri().path ?: localPath
             }
             var effectiveMime = mimeType
             if (mimeType.startsWith("image/")) {
@@ -112,12 +114,7 @@ class MediaStore(
             val src = decoded!!
             val scale = maxDim.toFloat() / maxOf(src.width, src.height)
             scaled = if (scale < 1f) {
-                android.graphics.Bitmap.createScaledBitmap(
-                    src,
-                    (src.width * scale).toInt().coerceAtLeast(1),
-                    (src.height * scale).toInt().coerceAtLeast(1),
-                    true
-                )
+                src.scale((src.width * scale).toInt().coerceAtLeast(1), (src.height * scale).toInt().coerceAtLeast(1))
             } else src
             val out = java.io.File(
                 MediaStorage.getTempDir(context),
@@ -174,19 +171,19 @@ class MediaStore(
             tempPath = null
         }
         if (size == null && sourceUri.startsWith("content://")) {
-            val copied = MediaStorage.copyUriToPersistent(context, Uri.parse(sourceUri), "upload_tmp")
+            val copied = MediaStorage.copyUriToPersistent(context, (sourceUri).toUri(), "upload_tmp")
             if (copied != sourceUri && java.io.File(copied).exists()) {
                 tempPath = copied
                 size = java.io.File(copied).length().takeIf { it > 0L }
             }
         } else if (size == null && sourceUri.startsWith("file://")) {
-            size = Uri.parse(sourceUri).path?.let { java.io.File(it).length() }?.takeIf { it > 0L }
+            size = (sourceUri).toUri().path?.let { java.io.File(it).length() }?.takeIf { it > 0L }
         }
         if (size == null || size <= 0L) {
             discardTemp()
             return DirectOutcome.NotAvailable
         }
-        if (sourceUri.startsWith("content://") && tempPath == null) streamUri = Uri.parse(sourceUri)
+        if (sourceUri.startsWith("content://") && tempPath == null) streamUri = (sourceUri).toUri()
         val presign = try {
             aiApiService.presignMedia(
                 PresignMediaRequestDto(
@@ -301,7 +298,7 @@ class MediaStore(
         return DirectOutcome.Done(url)
     }
     private fun remoteSizeOf(uri: String): Long? = try {
-        val parsed = Uri.parse(uri)
+        val parsed = (uri).toUri()
         when (parsed.scheme) {
             "content" -> context.contentResolver.openFileDescriptor(parsed, "r")
                 ?.use { it.statSize }?.takeIf { it > 0L }
@@ -387,14 +384,14 @@ class MediaStore(
         sniffMagicMimeType(uri)?.let { return it }
         if (!uri.startsWith("content://")) return ""
         val resolved = runCatching {
-            context.contentResolver.getType(Uri.parse(uri))
+            context.contentResolver.getType((uri).toUri())
         }.getOrNull().orEmpty()
         return if (resolved.isBlank() || resolved == "application/octet-stream") "" else resolved
     }
     private fun sniffMagicMimeType(uri: String): String? = try {
         val stream: java.io.InputStream? = when {
-            uri.startsWith("content://") -> context.contentResolver.openInputStream(Uri.parse(uri))
-            uri.startsWith("file://") -> java.io.File(Uri.parse(uri).path ?: return null).inputStream()
+            uri.startsWith("content://") -> context.contentResolver.openInputStream((uri).toUri())
+            uri.startsWith("file://") -> java.io.File((uri).toUri().path ?: return null).inputStream()
             uri.startsWith("/") -> java.io.File(uri).inputStream()
             else -> null
         }

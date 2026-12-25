@@ -9,6 +9,7 @@ import com.example.data.ai.dto.SubscriptionStatusResponse
 import com.example.data.ai.remote.PayPalApiService
 import javax.inject.Inject
 import javax.inject.Singleton
+import androidx.core.net.toUri
 @Singleton
 class PayPalRepositoryImpl @Inject constructor(
     private val apiService: PayPalApiService
@@ -20,7 +21,7 @@ class PayPalRepositoryImpl @Inject constructor(
             )
             if (response.isSuccessful) {
                 val body = response.body()
-                val approvalUri = body?.approvalUrl?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                val approvalUri = body?.approvalUrl?.let { runCatching { (it).toUri() }.getOrNull() }
                 val approvalHost = approvalUri?.host?.lowercase().orEmpty()
                 val validApprovalUrl = approvalUri != null &&
                     approvalUri.scheme.equals("https", ignoreCase = true) &&

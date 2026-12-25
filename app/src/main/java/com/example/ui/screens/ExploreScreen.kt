@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.LoadState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.net.toUri
 private fun formatCommentTime(timestamp: Long): String {
     if (timestamp <= 0L) return ""
     val diff = System.currentTimeMillis() - timestamp
@@ -593,7 +594,7 @@ fun ReelFullScreenItem(
                                     videoError = true
                                 }
                             })
-                            setMediaItem(androidx.media3.common.MediaItem.fromUri(Uri.parse(resolvedVideoUrl)))
+                            setMediaItem(androidx.media3.common.MediaItem.fromUri((resolvedVideoUrl).toUri()))
                             prepare()
                             playWhenReady = latestIsPlaying
                         }

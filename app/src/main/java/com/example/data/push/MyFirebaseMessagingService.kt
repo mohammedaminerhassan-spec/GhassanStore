@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+import androidx.core.graphics.createBitmap
 @AndroidEntryPoint
 class MyFirebaseMessagingService : FirebaseMessagingService() {
     @Inject lateinit var secureStorage: SecureStorage
@@ -538,7 +539,7 @@ class MyFirebaseMessagingService : FirebaseMessagingService() {
     }
     private fun letterBitmap(letter: String): Bitmap {
         val size = 128
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         canvas.drawColor(Color.rgb(124, 58, 237))
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

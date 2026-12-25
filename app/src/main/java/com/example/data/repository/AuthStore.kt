@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.core.net.toUri
 class AuthStore(
     private val context: Context,
     private val shopDao: ShopDao,
@@ -347,10 +348,10 @@ class AuthStore(
     suspend fun updateProfile(name: String, phone: String, avatar: String, cover: String, responseTime: String? = null, paymentInfo: String? = null) = withContext(Dispatchers.IO) {
         val current = session.currentUserValue() ?: return@withContext
         val persistentAvatar = if (avatar.startsWith("content://")) {
-            MediaStorage.copyUriToPersistent(context, Uri.parse(avatar), "profile_avatar")
+            MediaStorage.copyUriToPersistent(context, (avatar).toUri(), "profile_avatar")
         } else avatar
         val persistentCover = if (cover.startsWith("content://")) {
-            MediaStorage.copyUriToPersistent(context, Uri.parse(cover), "profile_cover")
+            MediaStorage.copyUriToPersistent(context, (cover).toUri(), "profile_cover")
         } else cover
         val updated = current.copy(
             name = name,

@@ -88,6 +88,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.net.toUri
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
@@ -1325,7 +1326,7 @@ private fun ChatVoiceBubble(
             kotlinx.coroutines.suspendCancellableCoroutine { cont ->
                 try {
                     mp.reset()
-                    val uri = Uri.parse(msg.mediaUrl)
+                    val uri = (msg.mediaUrl).toUri()
                     if (localAudioPath != null) {
                         mp.setDataSource(localAudioPath)
                     } else if (msg.mediaUrl.startsWith("content://") || msg.mediaUrl.startsWith("file://")) {
@@ -1570,7 +1571,7 @@ private fun ChatFileBubble(
                     if (msg.mediaUrl.isNotBlank()) {
                         IconButton(onClick = {
                             try {
-                                val parsed = Uri.parse(msg.mediaUrl)
+                                val parsed = (msg.mediaUrl).toUri()
                                 if (parsed.scheme != "https" && parsed.scheme != "content") {
                                     android.widget.Toast.makeText(context, "رابط غير صالح", android.widget.Toast.LENGTH_SHORT).show()
                                 } else {
