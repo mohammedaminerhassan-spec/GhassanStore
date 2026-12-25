@@ -465,6 +465,9 @@ class ChatWebSocketClient @Inject constructor(
         synchronized(subscribedConversations) { subscribedConversations.clear() }
     }
     fun onAppBackground() {
+        // Never tear down signaling mid-call: the foreground call service
+        // keeps the process alive and signals must keep flowing.
+        if (CallSession.isCallActive) return
         reconnectJob?.cancel()
         reconnectJob = null
         generation.incrementAndGet()

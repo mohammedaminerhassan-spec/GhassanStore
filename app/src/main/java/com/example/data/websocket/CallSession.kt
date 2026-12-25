@@ -27,6 +27,14 @@ object CallSession {
     private val _incoming = MutableStateFlow<Incoming?>(null)
     val incoming: StateFlow<Incoming?> = _incoming.asStateFlow()
 
+    /** True while a call screen is active; keeps signaling alive in background. */
+    @Volatile
+    var isCallActive: Boolean = false
+
+    fun setCallActive(active: Boolean) {
+        isCallActive = active
+    }
+
     private val _signals = MutableSharedFlow<Signal>(extraBufferCapacity = 64)
     val signals: SharedFlow<Signal> = _signals.asSharedFlow()
 

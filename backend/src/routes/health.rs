@@ -55,10 +55,22 @@ fn is_private_or_loopback(ip: IpAddr) -> bool {
 }
 
 async fn metrics(req: HttpRequest, state: web::Data<AppState>) -> HttpResponse {
-    let allowed = req
-        .peer_addr()
-        .map(|addr| is_private_or_loopback(addr.ip()))
-        .unwrap_or(false);
+    // If METRICS_TOKEN is configured, require it (works behind a proxy where
+    // peer_addr is always the proxy). Otherwise loopback/private peers only.
+    let allowed = match &state.cfg.metrics_token {
+        Some(token) => {
+            let expected = format!("Bearer {token}");
+            req.headers()
+                .get("Authorization")
+                .and_then(|v| v.to_str().ok())
+                .map(|v| v.trim() == expected)
+                .unwrap_or(false)
+        }
+        None => req
+            .peer_addr()
+            .map(|addr| is_private_or_loopback(addr.ip()))
+            .unwrap_or(false),
+    };
     if !allowed {
         return HttpResponse::Forbidden().finish();
     }
@@ -125,47 +137,16 @@ fn deep_link_response(target: &str) -> HttpResponse {
     HttpResponse::Ok().content_type("text/html").body(html)
 }
 
-fn is_stored_media_filename(name: &str) -> bool {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
-        return false;
-    }
-    let ext = name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
-    matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "mp4" | "mov" | "webm" | "mp3" | "m4a" | "wav")
-}
-
-fn file_or_deep_link(
-    req: &HttpRequest,
-    state: &AppState,
-    filename: &str,
-    folder: &str,
-    target: &str,
-) -> HttpResponse {
-    if is_stored_media_filename(filename) {
-        let path = std::path::Path::new(&state.cfg.upload_dir).join(folder).join(filename);
-        return match actix_files::NamedFile::open(path) {
-            Ok(file) => file.into_response(req),
-            Err(_) => HttpResponse::NotFound().finish(),
-        };
-    }
-    deep_link_response(target)
-}
-
 async fn deep_link_reel(
-    req: HttpRequest,
-    state: web::Data<AppState>,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let filename = path.into_inner();
-    file_or_deep_link(&req, &state, &filename, "reel", &format!("reel/{filename}"))
+    deep_link_response(&format!("reel/{}", path.into_inner()))
 }
 
 async fn deep_link_product(
-    req: HttpRequest,
-    state: web::Data<AppState>,
     path: web::Path<String>,
 ) -> HttpResponse {
-    let filename = path.into_inner();
-    file_or_deep_link(&req, &state, &filename, "product", &format!("product/{filename}"))
+    deep_link_response(&format!("product/{}", path.into_inner()))
 }
 
 pub fn router(cfg: &mut web::ServiceConfig) {

@@ -109,24 +109,86 @@ fn first_non_empty<'a>(a: Option<&'a str>, b: Option<&'a str>) -> Option<&'a str
     a.or(b).filter(|v| !v.is_empty())
 }
 
-async fn send_email(state: &AppState, to: &str, subject: &str, text: &str) {
-    let api_key = std::env::var("RESEND_API_KEY").ok().filter(|v| !v.is_empty());
-    let Some(api_key) = api_key else {
-        log::info!("email to {to}: {subject} (RESEND_API_KEY unset, skipped)");
-        return;
+/// Mirrors the `phone_normalized` generated column (migration 001) so login
+/// and email checks accept 06…, 00212…, 212… and +212… interchangeably.
+fn normalize_phone_for_lookup(raw: &str) -> String {
+    let p: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '(' && *c != ')')
+        .collect();
+    if p.is_empty() || p.starts_with('+') {
+        return p;
+    }
+    if let Some(rest) = p.strip_prefix("00212") {
+        return format!("+212{rest}");
+    }
+    if p.starts_with("212") && (12..=13).contains(&p.len()) {
+        return format!("+{p}");
+    }
+    if (p.starts_with("06") || p.starts_with("07")) && p.len() == 10 {
+        return format!("+212{}", &p[1..]);
+    }
+    if p.len() == 9 && (p.starts_with('6') || p.starts_with('7')) {
+        return format!("+212{p}");
+    }
+    p
+}
+
+/// Sends via Resend. Returns false (and logs, without the body/code) when the
+/// provider rejects the request or the API key is not configured.
+async fn send_email(state: &AppState, to: &str, subject: &str, text: &str) -> bool {
+    let Some(api_key) = state.cfg.resend_api_key.as_deref().filter(|v| !v.is_empty()) else {
+        log::warn!("email to {to}: {subject} (RESEND_API_KEY unset, skipped)");
+        return false;
     };
-    let from = std::env::var("RESEND_FROM_EMAIL")
-        .unwrap_or_else(|_| "GhassanStore <no-reply@ghassanstore.ma>".to_string());
     let result = state
         .http
         .post("https://api.resend.com/emails")
         .bearer_auth(api_key)
-        .json(&json!({"from": from, "to": [to], "subject": subject, "text": text}))
+        .json(&json!({
+            "from": state.cfg.resend_from_email,
+            "to": [to],
+            "subject": subject,
+            "text": text,
+        }))
         .send()
         .await;
-    if let Err(err) = result {
-        log::warn!("resend email failed: {err}");
+    match result {
+        Ok(resp) if resp.status().is_success() => true,
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            log::warn!(
+                "resend email failed status={status} to={to} body={}",
+                body.chars().take(300).collect::<String>()
+            );
+            false
+        }
+        Err(err) => {
+            log::warn!("resend email failed to={to}: {err}");
+            false
+        }
     }
+}
+
+/// Resolves an email-or-phone identifier to (user_id, email).
+async fn resolve_user_by_identifier(state: &AppState, identifier: &str) -> Option<(String, String)> {
+    let raw = identifier.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let normalized = normalize_phone_for_lookup(raw);
+    sqlx::query_as::<_, (String, String)>(
+        "SELECT id, email FROM merchants \
+         WHERE lower(email) = lower($1) OR phone = $1 OR phone_normalized = $2 \
+         ORDER BY (lower(email) = lower($1)) DESC LIMIT 1",
+    )
+    .bind(raw)
+    .bind(&normalized)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
 }
 
 fn generate_code() -> String {
@@ -223,7 +285,14 @@ pub async fn register(
     if body.name.trim().is_empty() {
         return Err(bad_request("invalid_name"));
     }
-    if !email.contains('@') {
+    let email_valid = {
+        let parts: Vec<&str> = email.split('@').collect();
+        parts.len() == 2
+            && !parts[0].is_empty()
+            && parts[1].contains('.')
+            && !email.chars().any(|c| c.is_whitespace())
+    };
+    if !email_valid {
         return Err(bad_request("invalid_email"));
     }
     if body.password.len() < 8 {
@@ -294,20 +363,26 @@ pub async fn login(
         .trim()
         .to_string();
     check_rate_limit(&state, "login", &format!("{}:{identifier}", client_ip(&req)), 10, 300).await?;
+    let normalized_phone = normalize_phone_for_lookup(&identifier);
     let row = sqlx::query(
         "SELECT id, password_hash, is_banned FROM merchants \
-         WHERE lower(email) = lower($1) OR phone = $1 \
-         ORDER BY (lower(email) = lower($1)) DESC LIMIT 1",
+         WHERE lower(email) = lower($1) OR phone = $1 OR phone_normalized = $2 \
+         ORDER BY (lower(email) = lower($1)) DESC, (phone_normalized = $2) DESC LIMIT 1",
     )
     .bind(&identifier)
+    .bind(&normalized_phone)
     .fetch_optional(&state.db)
     .await?;
     let Some(row) = row else {
+        // Dummy Argon2 work so unknown identifiers cost the same time as real
+        // password checks (no user-enumeration timing signal).
+        let _ = hash_password_async(Uuid::new_v4().to_string()).await;
         return Err(ApiError::Unauthorized);
     };
     use sqlx::Row;
     let stored_hash: Option<String> = row.try_get("password_hash").unwrap_or(None);
     let Some(stored_hash) = stored_hash else {
+        let _ = hash_password_async(Uuid::new_v4().to_string()).await;
         return Err(ApiError::Unauthorized);
     };
     if !verify_password_async(body.password.clone(), stored_hash.clone()).await {
@@ -660,6 +735,16 @@ pub async fn professional_mode(
     body: Option<web::Json<ProfessionalModeBody>>,
 ) -> ApiResult<HttpResponse> {
     require_active(&state, &auth.id).await?;
+    if let Some(body) = body.as_ref() {
+        if let Some(name) = first_non_empty(
+            body.store_name.as_deref(),
+            body.store_name_camel.as_deref(),
+        ) {
+            if name.trim().chars().count() < 2 {
+                return Err(bad_request("invalid_store_name"));
+            }
+        }
+    }
     let empty = ProfessionalModeBody {
         store_name: None,
         store_name_camel: None,
@@ -751,7 +836,8 @@ pub async fn update_profile(
     let mut push_str = |builder: &mut sqlx::QueryBuilder<sqlx::Postgres>,
                     column: &str,
                     value: &Option<String>| {
-        if let Some(v) = value {
+        // Empty strings mean "no change" — never wipe stored fields with "".
+        if let Some(v) = value.as_ref().filter(|v| !v.trim().is_empty()) {
             if !first {
                 builder.push(", ");
             }
@@ -858,6 +944,14 @@ pub async fn delete_account(
     if !authorized {
         return Err(ApiError::Unauthorized);
     }
+    // Soft-delete owned media first; the periodic purge job removes the
+    // underlying S3 objects (merchant delete would only orphan them).
+    sqlx::query(
+        "UPDATE media_assets SET deleted_at = NOW() WHERE owner_id = $1 AND deleted_at IS NULL",
+    )
+    .bind(&auth.id)
+    .execute(&state.db)
+    .await?;
     sqlx::query("DELETE FROM merchants WHERE id = $1")
         .bind(&auth.id)
         .execute(&state.db)
@@ -888,10 +982,12 @@ pub async fn check_email(
     if identifier.is_empty() {
         return Err(bad_request("invalid_identifier"));
     }
+    let normalized_phone = normalize_phone_for_lookup(identifier);
     let exists: bool = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM merchants WHERE lower(email) = lower($1) OR phone = $1",
+        "SELECT COUNT(*) FROM merchants WHERE lower(email) = lower($1) OR phone = $1 OR phone_normalized = $2",
     )
     .bind(identifier)
+    .bind(&normalized_phone)
     .fetch_one(&state.db)
     .await?
         > 0;
@@ -959,7 +1055,12 @@ pub async fn verify_email(
     body: web::Json<CodeRequest>,
 ) -> ApiResult<HttpResponse> {
     check_rate_limit(&state, "verifyemail", &client_ip(&req), 10, 300).await?;
-    let email = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
+    let identifier = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
+    let email_owned = resolve_user_by_identifier(&state, identifier)
+        .await
+        .map(|(_, e)| e)
+        .unwrap_or_else(|| identifier.to_string());
+    let email = email_owned.as_str();
     if !verify_code_row(&state, "email_verification_tokens", email, &body.code).await? {
         return Err(bad_request("invalid_code"));
     }
@@ -982,17 +1083,12 @@ pub async fn request_email_verification(
     body: web::Json<EmailOnlyRequest>,
 ) -> ApiResult<HttpResponse> {
     check_rate_limit(&state, "verifyreq", &client_ip(&req), 5, 900).await?;
-    let email = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
-    let user_id: Option<String> =
-        sqlx::query_scalar("SELECT id FROM merchants WHERE lower(email) = lower($1)")
-            .bind(email)
-            .fetch_optional(&state.db)
-            .await?;
-    if let Some(user_id) = user_id {
-        if let Ok(code) = issue_code(&state, "email_verification_tokens", email, &user_id).await {
+    let identifier = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
+    if let Some((user_id, email)) = resolve_user_by_identifier(&state, identifier).await {
+        if let Ok(code) = issue_code(&state, "email_verification_tokens", &email, &user_id).await {
             send_email(
                 &state,
-                email,
+                &email,
                 "Your GhassanStore verification code",
                 &format!("Your verification code is: {code}\nIt expires in 15 minutes."),
             )
@@ -1014,17 +1110,12 @@ pub async fn request_password_reset(
     body: web::Json<EmailOnlyRequest>,
 ) -> ApiResult<HttpResponse> {
     check_rate_limit(&state, "resetreq", &client_ip(&req), 5, 900).await?;
-    let email = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
-    let user_id: Option<String> =
-        sqlx::query_scalar("SELECT id FROM merchants WHERE lower(email) = lower($1)")
-            .bind(email)
-            .fetch_optional(&state.db)
-            .await?;
-    if let Some(user_id) = user_id {
-        let code = issue_code(&state, "password_reset_tokens", email, &user_id).await?;
+    let identifier = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
+    if let Some((user_id, email)) = resolve_user_by_identifier(&state, identifier).await {
+        let code = issue_code(&state, "password_reset_tokens", &email, &user_id).await?;
         send_email(
             &state,
-            email,
+            &email,
             "Your GhassanStore password reset code",
             &format!("Your password reset code is: {code}\nIt expires in 15 minutes."),
         )
@@ -1039,7 +1130,12 @@ pub async fn verify_reset_code(
     body: web::Json<CodeRequest>,
 ) -> ApiResult<HttpResponse> {
     check_rate_limit(&state, "resetver", &client_ip(&req), 10, 900).await?;
-    let email = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
+    let identifier = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
+    let email_owned = resolve_user_by_identifier(&state, identifier)
+        .await
+        .map(|(_, e)| e)
+        .unwrap_or_else(|| identifier.to_string());
+    let email = email_owned.as_str();
     let valid = verify_code_row(&state, "password_reset_tokens", email, &body.code).await?;
     Ok(HttpResponse::Ok().json(json!({"valid": valid})))
 }
@@ -1053,7 +1149,12 @@ pub async fn reset_password(
     if body.new_password.len() < 8 {
         return Err(bad_request("invalid_password"));
     }
-    let email = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
+    let identifier = body.email.as_deref().or(body.identifier.as_deref()).unwrap_or_default();
+    let email_owned = resolve_user_by_identifier(&state, identifier)
+        .await
+        .map(|(_, e)| e)
+        .unwrap_or_else(|| identifier.to_string());
+    let email = email_owned.as_str();
     if !verify_code_row(&state, "password_reset_tokens", email, &body.code).await? {
         return Err(bad_request("invalid_code"));
     }

@@ -25,7 +25,6 @@ class ShopRepository @Inject constructor(
     private val aiApiService: com.example.data.ai.remote.AiApiService,
     @com.example.core.di.StorageClient private val storageClient: okhttp3.OkHttpClient,
     private val authApiService: com.example.data.ai.remote.AuthApiService,
-    private val moderationService: com.example.data.ai.remote.AiContentModerationService,
     private val payPalService: com.example.data.ai.remote.PayPalApiService,
     private val chatWsClient: com.example.data.websocket.ChatWebSocketClient? = null,
     private val draftRepository: DraftRepository,

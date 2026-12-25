@@ -323,8 +323,32 @@ pub async fn check_rate_limit(
         return Ok(());
     }
     let redis_key = format!("rl:{bucket}:{key}");
-    match state.redis_incr(&redis_key, window_secs).await {
-        Some(count) if count > limit => Err(ApiError::RateLimited("rate_limited".to_string())),
-        _ => Ok(()),
+    // Redis path when available; any Redis failure falls through to the
+    // in-memory limiter below so limits fail closed instead of open.
+    if state.redis.is_some() {
+        if let Some(count) = state.redis_incr(&redis_key, window_secs).await {
+            if count > limit {
+                return Err(ApiError::RateLimited("rate_limited".to_string()));
+            }
+            return Ok(());
+        }
+    }
+    let now = std::time::Instant::now();
+    let mut map = state
+        .rl_fallback
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if map.len() > 100_000 {
+        map.clear();
+    }
+    let entry = map.entry(redis_key).or_insert((0, now));
+    if now.duration_since(entry.1).as_secs() >= window_secs {
+        *entry = (0, now);
+    }
+    entry.0 += 1;
+    if entry.0 > limit {
+        Err(ApiError::RateLimited("rate_limited".to_string()))
+    } else {
+        Ok(())
     }
 }

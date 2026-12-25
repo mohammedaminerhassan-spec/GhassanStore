@@ -62,14 +62,13 @@ class MerchantStore(
     suspend fun getMerchantProfile(id: String): MerchantEntity? = withContext(Dispatchers.IO) {
         shopDao.getMerchantById(id)?.let { return@withContext it }
         try {
-            for (page in 1..3) {
-                val resp = aiApiService.getMerchants(page = page, limit = PAGE_SIZE)
-                if (!resp.isSuccessful) break
-                val users = resp.body()?.users.orEmpty()
-                if (users.isEmpty()) break
-                upsertMerchants(users)
-                shopDao.getMerchantById(id)?.let { return@withContext it }
-                if (users.size < PAGE_SIZE) break
+            val resp = aiApiService.getUserById(id)
+            if (resp.isSuccessful) {
+                val dto = resp.body()
+                if (dto != null && dto.id.isNotBlank()) {
+                    upsertMerchants(listOf(dto))
+                    shopDao.getMerchantById(id)?.let { return@withContext it }
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

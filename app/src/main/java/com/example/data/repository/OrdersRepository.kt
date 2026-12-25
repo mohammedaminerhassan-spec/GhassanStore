@@ -524,15 +524,20 @@ class OrdersRepository @Inject constructor(
             try {
                 flushPendingSync()
                 val remoteOrders = mutableListOf<com.example.data.ai.dto.ServerOrderDto>()
-                var offset = 0
                 var pageFailed = false
-                while (offset < 500) {
-                    val response = api.listOrders("buyer", 100, offset)
-                    if (!response.isSuccessful) { pageFailed = true; break }
-                    val page = response.body()?.orders ?: break
-                    remoteOrders.addAll(page)
-                    if (page.size < 100) break
-                    offset += 100
+                for (role in listOf("buyer", "merchant")) {
+                    var offset = 0
+                    while (offset < 500) {
+                        val response = api.listOrders(role, 100, offset)
+                        if (!response.isSuccessful) {
+                            if (role == "buyer" && remoteOrders.isEmpty()) pageFailed = true
+                            break
+                        }
+                        val page = response.body()?.orders ?: break
+                        remoteOrders.addAll(page)
+                        if (page.size < 100) break
+                        offset += 100
+                    }
                 }
                 if (pageFailed && remoteOrders.isEmpty()) return@withContext false
                 val next = synchronized(stateLock) {

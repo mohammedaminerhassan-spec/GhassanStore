@@ -203,6 +203,16 @@ LaunchedEffect(user, currentRoute) {
                                     launchSingleTop = true
                                 }
                             }
+                        } else if (user?.isProfessional == false && currentRoute in setOf(
+                                Screen.AddProduct.route,
+                                Screen.ReelEditor.route,
+                                Screen.ContentManagement.route,
+                                Screen.Dashboard.route
+                            )) {
+                            // Publishing/mercantile areas are professional-only.
+                            navController.navigate(Screen.ProfessionalMode.route) {
+                                launchSingleTop = true
+                            }
                         } else if (currentRoute == Screen.Login.route) {
                             navController.navigate(Screen.Home.route) {
                                 popUpTo(Screen.Login.route) { inclusive = true }

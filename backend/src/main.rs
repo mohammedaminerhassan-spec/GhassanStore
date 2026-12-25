@@ -67,12 +67,7 @@ async fn main() -> anyhow::Result<()> {
         None => None,
     };
 
-    for subdir in ["product", "reel", "avatar", "comment", "chat", "private"] {
-        let dir = std::path::Path::new(&cfg.upload_dir).join(subdir);
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .with_context(|| format!("creating upload dir {}", dir.display()))?;
-    }
+    // Media files live in object storage (Neon S3) — no local upload dirs.
 
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
@@ -97,7 +92,44 @@ async fn main() -> anyhow::Result<()> {
         paypal_token: Arc::new(Mutex::new(None)),
         fcm_token: Arc::new(Mutex::new(None)),
         fcm_sa: Arc::new(Mutex::new(None)),
+        rl_fallback: Arc::new(Mutex::new(HashMap::new())),
+        instance_id: uuid::Uuid::new_v4().simple().to_string(),
     });
+
+    // Cross-instance WebSocket fan-out over Redis pub/sub. No-op when Redis
+    // is not configured (single-instance deployments keep working locally).
+    tokio::spawn(crate::routes::chat_ws::run_fanout_subscriber(data.get_ref().clone()));
+
+    // Periodic maintenance: expire subscriptions, clean refresh tokens,
+    // reconcile denormalized counters. The DB-side claim guards make this
+    // safe even if several processes run it.
+    {
+        let maint_state = data.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                match sqlx::query_as::<_, (String, i64, String)>(
+                    "SELECT job, rows_affected, outcome FROM run_due_maintenance_jobs()",
+                )
+                .fetch_all(&maint_state.db)
+                .await
+                {
+                    Ok(rows) => {
+                        for (job, n, outcome) in rows {
+                            log::info!("maintenance {job}: {outcome} ({n} rows)");
+                        }
+                    }
+                    Err(e) => log::warn!("maintenance jobs failed: {e}"),
+                }
+                let purged = crate::routes::media::purge_deleted_media(&maint_state).await;
+                if purged > 0 {
+                    log::info!("maintenance purge_deleted_media: {purged} objects purged");
+                }
+            }
+        });
+    }
 
     HttpServer::new(move || {
         let cors_origin = data.cfg.cors_origin.clone();
@@ -193,20 +225,6 @@ async fn main() -> anyhow::Result<()> {
             .configure(routes::social::router)
             .configure(routes::admin::router)
             .configure(routes::ai::router)
-            .service(
-                actix_files::Files::new(
-                    "/avatar",
-                    format!("{}/avatar", data.cfg.upload_dir),
-                )
-                .prefer_utf8(true),
-            )
-            .service(
-                actix_files::Files::new(
-                    "/comment",
-                    format!("{}/comment", data.cfg.upload_dir),
-                )
-                .prefer_utf8(true),
-            )
     })
     .workers(workers)
     .keep_alive(Duration::from_secs(30))

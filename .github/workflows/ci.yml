@@ -103,6 +103,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           CERT_PINS: ${{ secrets.CERT_PINS }}
           RELEASE_BASE_URL: ${{ secrets.RELEASE_BASE_URL }}
+          BUILD_NUMBER: ${{ github.run_number }}
           SECRETS_PROPERTIES_B64: ${{ secrets.SECRETS_PROPERTIES_B64 }}
         run: |
           printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > app/google-services.json

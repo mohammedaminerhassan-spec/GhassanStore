@@ -9,6 +9,21 @@ pub fn decode_cursor_ms_id(cursor: &str) -> Option<(i64, String)> {
     Some((ms.parse().ok()?, id.to_string()))
 }
 
+/// Escapes a user term for use inside `ILIKE '%' || $1 || '%' ESCAPE '\'`.
+pub fn escape_like_pattern(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        match c {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn encode_cursor_ms_id(ms: i64, id: &str) -> String {
     URL_SAFE_NO_PAD.encode(format!("{ms}:{id}"))
 }

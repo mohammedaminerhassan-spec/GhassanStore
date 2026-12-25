@@ -181,7 +181,12 @@ class AuthStore(
             ?: idFromToken(token)
             ?: email.takeIf { it.isNotBlank() }
             ?: phone.takeIf { it.isNotBlank() }
-            ?: "token_" + token.hashCode().toUInt().toString(16)
+        if (canonicalId.isNullOrBlank()) {
+            // No usable identity in the response: refuse to invent one from
+            // the token hash (collisions would merge different accounts).
+            android.util.Log.w("AuthStore", "login response carried no usable identity; session not applied")
+            return
+        }
         val previousId = com.example.core.security.TokenStore.getUserId()
             ?: secureStorage.getString(SecureStorage.KEY_USER_ID, null)
         val crossUser = !previousId.isNullOrBlank() && previousId != canonicalId

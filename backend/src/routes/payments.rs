@@ -120,11 +120,7 @@ pub async fn create_order(
     let payment_id = Uuid::new_v4().to_string();
     let subscription_id = Uuid::new_v4().to_string();
 
-    let (paypal_order_id, approval_url) = if state.cfg.paypal_fake_mode {
-        let fake_id = format!("FAKE-{payment_id}");
-        let url = format!("https://www.sandbox.paypal.com/checkoutnow?token={fake_id}");
-        (fake_id, url)
-    } else {
+    let (paypal_order_id, approval_url) = {
         let token = paypal_access_token(&state).await?;
         let resp: Value = state
             .http
@@ -208,7 +204,6 @@ pub async fn create_order(
         "approval_url": approval_url,
         "payment_id": payment_id,
         "status": "CREATED",
-        "fake": state.cfg.paypal_fake_mode,
     })))
 }
 
@@ -367,7 +362,7 @@ pub async fn capture_order(
         activate_subscription(&state, &order_id, None).await?;
         return Ok(HttpResponse::Ok().json(json!({"success": true, "status": "completed", "order_id": order_id})));
     }
-    if !state.cfg.paypal_fake_mode {
+    {
         let token = paypal_access_token(&state).await?;
         let resp: Value = state
             .http
@@ -454,7 +449,7 @@ pub async fn webhook(
     body: web::Json<Value>,
 ) -> ApiResult<HttpResponse> {
     check_rate_limit(&state, "webhook", "paypal", 120, 60).await?;
-    if !state.cfg.paypal_fake_mode {
+    {
         let webhook_id = state.cfg.paypal_webhook_id.clone().unwrap_or_default();
         if webhook_id.is_empty() {
             return Err(ApiError::BadGateway("webhook_verification_failed".to_string()));
@@ -547,6 +542,7 @@ pub async fn webhook(
                 }
             } else {
                 log::warn!("paypal webhook amount/currency mismatch for order {paypal_order_id}");
+                return Err(bad_request("webhook_amount_mismatch"));
             }
         } else if is_negative_event {
             let mut tx = state.db.begin().await?;

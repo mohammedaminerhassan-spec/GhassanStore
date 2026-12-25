@@ -24,17 +24,86 @@ fn error_token(err: &ApiError) -> String {
     }
 }
 
-pub(crate) fn push_to_user(state: &AppState, user_id: &str, text: &str) {
+pub(crate) const WS_FANOUT_CHANNEL: &str = "gs:ws:fanout";
+const MAX_WS_FRAME_BYTES: usize = 256 * 1024;
+const MAX_SIGNAL_BYTES: usize = 64 * 1024;
+
+fn deliver_local(state: &AppState, user_id: &str, text: &str) {
     let senders: Vec<mpsc::Sender<String>> = {
         let registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
         registry
             .get(user_id)
-            .map(|entries| entries.iter().map(|(_, tx)| tx.clone()).collect())
+            .map(|entries| entries.iter().map(|(_, _, tx)| tx.clone()).collect())
             .unwrap_or_default()
     };
     for sender in senders {
         let _ = sender.try_send(text.to_string());
     }
+}
+
+fn publish_fanout(state: &AppState, user_id: &str, text: &str) {
+    let Some(mut conn) = state.redis.clone() else {
+        return;
+    };
+    let payload = json!({
+        "inst": state.instance_id,
+        "user": user_id,
+        "text": text,
+    })
+    .to_string();
+    tokio::spawn(async move {
+        let _: Result<usize, redis::RedisError> = redis::cmd("PUBLISH")
+            .arg(WS_FANOUT_CHANNEL)
+            .arg(payload)
+            .query_async(&mut conn)
+            .await;
+    });
+}
+
+pub(crate) fn push_to_user(state: &AppState, user_id: &str, text: &str) {
+    deliver_local(state, user_id, text);
+    publish_fanout(state, user_id, text);
+}
+
+/// Subscribes to the Redis fan-out channel and delivers frames published by
+/// other instances. Runs forever (reconnecting); no-op without a Redis URL.
+pub(crate) async fn run_fanout_subscriber(state: AppState) {
+    let Some(url) = state.cfg.redis_url.clone() else {
+        return;
+    };
+    loop {
+        match fanout_connect(&state, &url).await {
+            Ok(()) => log::warn!("ws fan-out subscription ended, reconnecting"),
+            Err(e) => log::warn!("ws fan-out subscription failed: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+async fn fanout_connect(state: &AppState, url: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let client = redis::Client::open(url.to_string())?;
+    let mut pubsub = client.get_async_pubsub().await?;
+    pubsub.subscribe(WS_FANOUT_CHANNEL).await?;
+    let mut stream = pubsub.on_message();
+    while let Some(msg) = stream.next().await {
+        let Ok(payload) = msg.get_payload::<String>() else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&payload) else {
+            continue;
+        };
+        if v.get("inst").and_then(Value::as_str) == Some(state.instance_id.as_str()) {
+            continue;
+        }
+        let (Some(user), Some(text)) = (
+            v.get("user").and_then(Value::as_str),
+            v.get("text").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        deliver_local(state, user, text);
+    }
+    Ok(())
 }
 
 fn field<'a>(value: &'a Value, snake: &str, camel: &str) -> Option<&'a Value> {
@@ -45,9 +114,14 @@ async fn handle_chat_text(
     state: &AppState,
     user_id: &str,
     subscribed: &mut HashSet<String>,
+    last_typing: &mut Instant,
     text: &str,
     out: &mpsc::Sender<String>,
 ) {
+    if text.len() > MAX_WS_FRAME_BYTES {
+        let _ = out.send(json!({"type": "error", "error": "message_too_large"}).to_string()).await;
+        return;
+    }
     let parsed: Value = match serde_json::from_str(text) {
         Ok(value) => value,
         Err(_) => {
@@ -71,6 +145,14 @@ async fn handle_chat_text(
             let is_typing = field(&parsed, "is_typing", "isTyping")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+            if is_typing {
+                // Rate-limit typing frames per connection (they are ephemeral).
+                let now = Instant::now();
+                if now.duration_since(*last_typing) < Duration::from_millis(250) {
+                    return;
+                }
+                *last_typing = now;
+            }
             if let Ok(other) =
                 crate::routes::conversations::other_party(state, conversation_id, user_id).await
             {
@@ -151,6 +233,14 @@ async fn handle_chat_text(
             }
         }
         "signal" => {
+            let payload_len = parsed
+                .get("payload")
+                .map(|p| p.to_string().len())
+                .unwrap_or(0);
+            if payload_len > MAX_SIGNAL_BYTES {
+                let _ = out.send(json!({"type": "error", "error": "signal_too_large"}).to_string()).await;
+                return;
+            }
             let Some(target) = field(&parsed, "targetUserId", "target_user_id")
                 .and_then(Value::as_str)
             else {
@@ -328,14 +418,17 @@ async fn chat_socket(
             return;
         }
 
-        let (user_count, total_count) = {
+        let (kind_count, total_count) = {
             let registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                registry.get(&user_id).map(|v| v.len()).unwrap_or(0),
-                registry.values().map(|v| v.len()).sum::<usize>(),
-            )
+            let entries = registry.get(&user_id);
+            let kind_count = entries
+                .map(|v| v.iter().filter(|(_, is_analytics, _)| *is_analytics == analytics_only).count())
+                .unwrap_or(0);
+            let total = registry.values().map(|v| v.len()).sum::<usize>();
+            (kind_count, total)
         };
-        if user_count >= 5 || total_count >= max_connections {
+        let kind_limit = if analytics_only { 2 } else { 5 };
+        if kind_count >= kind_limit || total_count >= max_connections {
             let _ = session
                 .text(json!({"type": "error", "error": "rate_limited"}).to_string())
                 .await;
@@ -346,14 +439,49 @@ async fn chat_socket(
         let (tx, mut rx) = mpsc::channel::<String>(32);
         {
             let mut registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
-            registry.entry(user_id.clone()).or_default().push((conn_id.clone(), tx.clone()));
+            registry.entry(user_id.clone()).or_default().push((conn_id.clone(), analytics_only, tx.clone()));
         }
 
         let _ = session
             .text(json!({"type": "connected", "user_id": user_id}).to_string())
             .await;
 
+        // Presence: notify conversation partners that this user is online.
+        if !analytics_only {
+            let partners: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT CASE WHEN user1_id = $1 THEN user2_id ELSE user1_id END \
+                 FROM conversations WHERE user1_id = $1 OR user2_id = $1",
+            )
+            .bind(&user_id)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+            for partner in &partners {
+                push_to_user(
+                    &state,
+                    partner,
+                    &json!({"type": "user_online", "userId": user_id}).to_string(),
+                );
+            }
+            // Snapshot: tell the newly connected user which partners are
+            // already online on this instance.
+            let online_now: Vec<String> = {
+                let registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
+                registry.keys().filter(|id| *id != &user_id).cloned().collect()
+            };
+            for partner in &partners {
+                if online_now.contains(partner) {
+                    push_to_user(
+                        &state,
+                        &user_id,
+                        &json!({"type": "user_online", "userId": partner}).to_string(),
+                    );
+                }
+            }
+        }
+
         let mut subscribed: HashSet<String> = HashSet::new();
+        let mut last_typing = Instant::now() - Duration::from_secs(1);
         let mut last_activity = Instant::now();
         let mut ticker = tokio::time::interval(Duration::from_secs(30));
         let _ = ticker.tick().await;
@@ -376,7 +504,7 @@ async fn chat_socket(
                                     break;
                                 }
                             } else {
-                                handle_chat_text(&state, &user_id, &mut subscribed, &text, &tx).await;
+                                handle_chat_text(&state, &user_id, &mut subscribed, &mut last_typing, &text, &tx).await;
                             }
                         }
                         Some(Ok(Message::Ping(bytes))) => {
@@ -429,13 +557,32 @@ async fn chat_socket(
             }
         }
 
-        {
+        let user_fully_offline = {
             let mut registry = state.ws_senders.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entries) = registry.get_mut(&user_id) {
-                entries.retain(|(id, _)| id != &conn_id);
+                entries.retain(|(id, _, _)| id != &conn_id);
                 if entries.is_empty() {
                     registry.remove(&user_id);
                 }
+            }
+            !registry.contains_key(&user_id)
+        };
+        // Presence: last socket closed -> notify conversation partners.
+        if !analytics_only && user_fully_offline {
+            let partners: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT CASE WHEN user1_id = $1 THEN user2_id ELSE user1_id END \
+                 FROM conversations WHERE user1_id = $1 OR user2_id = $1",
+            )
+            .bind(&user_id)
+            .fetch_all(&state.db)
+            .await
+            .unwrap_or_default();
+            for partner in partners {
+                push_to_user(
+                    &state,
+                    &partner,
+                    &json!({"type": "user_offline", "userId": user_id}).to_string(),
+                );
             }
         }
         let close_reason = if auth_expired {

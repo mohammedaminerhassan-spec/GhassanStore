@@ -62,6 +62,23 @@ class AuthViewModel @Inject constructor(
     val currentUser = shopRepository.currentUser
     val sessionResolved = shopRepository.sessionResolved
     init {
+        // SecureStorage reads on the main thread can miss the in-memory cache
+        // and return defaults; reload the stored theme/language off-main.
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val storedDark = secureStorage.getBoolean(StorageKeys.IS_DARK_THEME, _isDarkTheme.value)
+                if (storedDark != _isDarkTheme.value) _isDarkTheme.value = storedDark
+                val storedLang = AppLanguage.entries.find {
+                    it.code == secureStorage.getString(StorageKeys.LANG_CODE, null)
+                }
+                if (storedLang != null && storedLang != _appLanguage.value) {
+                    _appLanguage.value = storedLang
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+        }
         viewModelScope.launch {
             var lastPremiumCheckedId: String? = null
             shopRepository.currentUser.collect { user ->
@@ -236,6 +253,7 @@ class AuthViewModel @Inject constructor(
                 val sent = shopRepository.requestPasswordResetByEmail(email)
                 _otpSent.value = if (sent) email else null
                 _passwordResetResult.value = sent
+                if (!sent) _error.value = Localization.getString("error_network", _appLanguage.value)
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 _error.value = userErrorString(e)
                 _passwordResetResult.value = false
@@ -251,6 +269,7 @@ class AuthViewModel @Inject constructor(
             val valid = shopRepository.verifyPasswordResetCode(email, code)
             if (valid) _verificationCode = code
             _passwordResetVerified.value = valid
+            if (!valid) _error.value = Localization.getString("verification_failed", _appLanguage.value)
             return valid
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             _error.value = userErrorString(e)
@@ -270,6 +289,7 @@ class AuthViewModel @Inject constructor(
                 ).isSuccessful
                 if (success) _verificationCode = ""
                 _passwordUpdateResult.value = success
+                if (!success) _error.value = Localization.getString("verification_failed", _appLanguage.value)
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 _error.value = userErrorString(e)
                 _passwordUpdateResult.value = false

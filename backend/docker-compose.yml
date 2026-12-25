@@ -1,3 +1,11 @@
+# =============================================================================
+# GhassanStore — stack Docker (production: Oracle Cloud Ampere)
+# Usage:
+#   docker compose up -d                    # backend + redis (Postgres = Neon)
+#   docker compose --profile local-db up -d # + Postgres local (dev seulement)
+#   docker compose --profile turn up -d     # + coturn TURN (appels WebRTC)
+# Secrets: jamais en dur ici — tout vient de .env (gitignored).
+# =============================================================================
 services:
   # Local Postgres is OPTIONAL (enable with: docker compose --profile local-db up -d)
   # When using Neon Cloud Postgres (DATABASE_URL in .env), leave this stopped to save RAM.
@@ -65,7 +73,6 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgres://ghassan:${POSTGRES_PASSWORD:-CHANGE_ME}@db:5432/ghassanstore?sslmode=disable}
       REDIS_URL: ${REDIS_URL:-redis://:${REDIS_PASSWORD:-}@redis:6379}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
-      UPLOAD_DIR: /app/uploads
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://api.ghassanstore.ma}
       CORS_ORIGIN: ${CORS_ORIGIN:-https://ghassanstore.ma}
       TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-1}
@@ -84,9 +91,12 @@ services:
       redis:
         condition: service_healthy
 
-  # Optional TURN/STUN relay for WebRTC calls across 3G/4G/5G/symmetric NAT.
+  # TURN relay for WebRTC calls across 3G/4G/5G/symmetric NAT.
   # Start with: docker compose --profile turn up -d
-  # Open Oracle Cloud Security List: 3478/udp, 3478/tcp, 49152-65535/udp
+  # Required env: TURN_USER, TURN_PASS, TURN_EXTERNAL_IP (voir .env.example).
+  # Oracle Cloud Security List — ouvrir:
+  #   3478/udp, 3478/tcp (signaling TURN), 49152-65535/udp (plage media RTP)
+  # network_mode: host => les ports ci-dessus sont ceux de la VM elle-même.
   coturn:
     image: coturn/coturn:4.6-alpine
     profiles: ["turn"]
@@ -97,12 +107,12 @@ services:
       - "-n"
       - "--log-file=stdout"
       - "--realm=${TURN_REALM:-api.ghassanstore.ma}"
-      - "--external-ip=${TURN_EXTERNAL_IP:-}"
+      - "--external-ip=${TURN_EXTERNAL_IP:?TURN_EXTERNAL_IP must be set (IP publique Oracle)}"
       - "--listening-port=3478"
       - "--min-port=49152"
       - "--max-port=65535"
       - "--lt-cred-mech"
-      - "--user=${TURN_USER:-ghassan}:${TURN_PASS:-CHANGE_ME}"
+      - "--user=${TURN_USER:?TURN_USER must be set}:${TURN_PASS:?TURN_PASS must be set}"
       - "--no-multicast-peers"
       - "--no-cli"
 

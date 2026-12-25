@@ -579,11 +579,37 @@ pub async fn list_merchants(
     })))
 }
 
+pub async fn get_user(
+    state: web::Data<AppState>,
+    auth: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
+    require_active(&state, &auth.id).await?;
+    let user_id = path.into_inner();
+    let row: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT row_to_json(m) FROM (SELECT * FROM merchants WHERE id = $1 AND NOT is_banned) m",
+    )
+    .bind(&user_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some(row) = row else {
+        return Err(not_found("user_not_found"));
+    };
+    let mut user = merchant_json(&row);
+    if let Some(obj) = user.as_object_mut() {
+        obj.remove("email");
+        obj.remove("phone");
+        obj.remove("store_payment_info");
+    }
+    Ok(HttpResponse::Ok().json(user))
+}
+
 pub fn router(cfg: &mut web::ServiceConfig) {
     cfg.route("/api/v1/users/follow", web::post().to(follow))
         .route("/api/v1/users/follow/{id}", web::delete().to(unfollow))
         .route("/api/v1/users/following", web::get().to(following))
         .route("/api/v1/users", web::get().to(list_merchants))
+        .route("/api/v1/users/{id}", web::get().to(get_user))
         .route("/api/v1/notifications", web::get().to(notifications))
         .route("/api/v1/notifications/read-all", web::post().to(notifications_read_all))
         .route("/api/v1/notifications/{id}/read", web::post().to(notification_read))

@@ -66,50 +66,6 @@ async fn llm_chat(state: &AppState, system: &str, user: &str) -> ApiResult<Strin
     Ok(content.to_string())
 }
 
-fn parse_llm_json(text: &str) -> Value {
-    if let Ok(value) = serde_json::from_str::<Value>(text) {
-        return value;
-    }
-    if let Some(start) = text.find('{') {
-        if let Ok(value) = serde_json::from_str::<Value>(&text[start..]) {
-            return value;
-        }
-    }
-    json!({"analysis": text})
-}
-
-#[derive(Deserialize)]
-pub struct AnalyzeRequest {
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub category: Option<String>,
-    pub price: Option<f64>,
-}
-
-pub async fn analyze_product(
-    state: web::Data<AppState>,
-    auth: AuthUser,
-    body: web::Json<AnalyzeRequest>,
-) -> ApiResult<HttpResponse> {
-    require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
-    let prompt = format!(
-        "Analyze this marketplace product and reply with JSON only: \
-         {{\"score\":0-100,\"suggestions\":[\"...\"]}}.\nTitle: {}\nDescription: {}\nCategory: {}\nPrice: {:?}",
-        body.title.as_deref().unwrap_or_default(),
-        body.description.as_deref().unwrap_or_default(),
-        body.category.as_deref().unwrap_or_default(),
-        body.price
-    );
-    let text = llm_chat(
-        &state,
-        "You are a marketplace listing analyst. Reply with JSON only.",
-        &prompt,
-    )
-    .await?;
-    Ok(HttpResponse::Ok().json(parse_llm_json(&text)))
-}
-
 pub async fn product_score(
     state: web::Data<AppState>,
     auth: AuthUser,
@@ -276,6 +232,7 @@ pub async fn search(
     require_active(&state, &auth.id).await?;
     let page_size = body.page_size.or(body.page_size_camel).unwrap_or(20).clamp(1, 50);
     let query_text = body.query.as_deref().unwrap_or_default().trim().to_string();
+    let query_pattern = crate::models::escape_like_pattern(&query_text);
     let min_price = body.min_price.or(body.min_price_camel);
     let max_price = body.max_price.or(body.max_price_camel);
     let cursor = body.cursor.as_deref().and_then(decode_cursor_ms_id);
@@ -289,14 +246,14 @@ pub async fn search(
              AND ($2::float8 IS NULL OR p.price >= $2) \
              AND ($3::float8 IS NULL OR p.price <= $3) \
              AND ($4 = '' OR p.search_vector @@ plainto_tsquery('simple', $4) \
-                  OR p.title ILIKE '%' || $4 || '%' OR p.description ILIKE '%' || $4 || '%') \
+                  OR p.title ILIKE '%' || $4 || '%' ESCAPE '\' OR p.description ILIKE '%' || $4 || '%' ESCAPE '\') \
              AND (p.date_added, p.id) < ($5, $6) \
              ORDER BY p.date_added DESC, p.id DESC LIMIT $7) p"
         ))
         .bind(&body.category)
         .bind(min_price)
         .bind(max_price)
-        .bind(&query_text)
+        .bind(&query_pattern)
         .bind(cms)
         .bind(cid)
         .bind(page_size + 1)
@@ -312,13 +269,13 @@ pub async fn search(
              AND ($2::float8 IS NULL OR p.price >= $2) \
              AND ($3::float8 IS NULL OR p.price <= $3) \
              AND ($4 = '' OR p.search_vector @@ plainto_tsquery('simple', $4) \
-                  OR p.title ILIKE '%' || $4 || '%' OR p.description ILIKE '%' || $4 || '%') \
+                  OR p.title ILIKE '%' || $4 || '%' ESCAPE '\' OR p.description ILIKE '%' || $4 || '%' ESCAPE '\') \
              ORDER BY p.date_added DESC, p.id DESC LIMIT $5 OFFSET $6) p"
         ))
         .bind(&body.category)
         .bind(min_price)
         .bind(max_price)
-        .bind(&query_text)
+        .bind(&query_pattern)
         .bind(page_size + 1)
         .bind(page * page_size)
         .fetch_all(&state.db)
@@ -385,10 +342,11 @@ pub async fn autocomplete(
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT row_to_json(t) FROM (SELECT id, title FROM products \
          WHERE NOT is_deleted AND is_visible AND moderation_status = 'approved' \
-           AND (title ILIKE '%' || $1 || '%' OR search_vector @@ plainto_tsquery('simple', $1)) \
-         ORDER BY date_added DESC LIMIT $2) t",
+           AND (title ILIKE '%' || $2 || '%' ESCAPE '\' OR search_vector @@ plainto_tsquery('simple', $1)) \
+         ORDER BY date_added DESC LIMIT $3) t",
     )
     .bind(q)
+    .bind(crate::models::escape_like_pattern(q))
     .bind(limit)
     .fetch_all(&state.db)
     .await?;
@@ -567,87 +525,6 @@ pub async fn price_range(
 }
 
 #[derive(Deserialize)]
-pub struct ModerationParams {
-    pub text: Option<String>,
-    pub content: Option<String>,
-    pub query: Option<String>,
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub category: Option<String>,
-}
-
-const BLOCKED_TERMS: [&str; 13] = [
-    "free money",
-    "crypto giveaway",
-    "casino bonus",
-    "viagra",
-    "click here to win",
-    "work from home earn",
-    "فلوس مجانية",
-    "هدية كريبتو مجانية",
-    "كازينو بونص",
-    "اربح المال من المنزل",
-    "اضغط هنا لتربح",
-    "هدايا مجانية فورية",
-    "ربح سريع مضمون",
-];
-
-fn moderation_verdict(text: &str) -> Value {
-    let lower = text.to_lowercase();
-    let blocked = BLOCKED_TERMS.iter().any(|term| lower.contains(term));
-    if blocked {
-        json!({
-            "allowed": false, "action": "block", "reason": "blocked_term",
-            "is_safe": false, "evaluated": true, "verdict": "blocked",
-            "violations": ["blocked_term"],
-        })
-    } else {
-        json!({
-            "allowed": true, "action": "allow", "reason": "",
-            "is_safe": true, "evaluated": true, "verdict": "approved",
-            "violations": [],
-        })
-    }
-}
-
-pub async fn moderation_check(
-    state: web::Data<AppState>,
-    auth: AuthUser,
-    params: web::Query<ModerationParams>,
-    body: Option<web::Json<Value>>,
-) -> ApiResult<HttpResponse> {
-    require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
-    let mut parts: Vec<String> = Vec::new();
-    for value in [
-        params.text.as_deref(),
-        params.content.as_deref(),
-        params.query.as_deref(),
-        params.title.as_deref(),
-        params.description.as_deref(),
-        params.category.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !value.trim().is_empty() {
-            parts.push(value.to_string());
-        }
-    }
-    if let Some(value) = &body {
-        for key in ["text", "content", "query", "title", "description", "category", "video_url"] {
-            if let Some(s) = value.get(key).and_then(Value::as_str) {
-                if !s.trim().is_empty() {
-                    parts.push(s.to_string());
-                }
-            }
-        }
-    }
-    let text = parts.join(" ");
-    Ok(HttpResponse::Ok().json(moderation_verdict(&text)))
-}
-
-#[derive(Deserialize)]
 pub struct ChatRequest {
     pub message: Option<String>,
     pub text: Option<String>,
@@ -675,42 +552,6 @@ pub async fn salescoach_chat(
     )
     .await?;
     Ok(HttpResponse::Ok().json(json!({"reply": reply, "response": reply})))
-}
-
-#[derive(Deserialize)]
-pub struct AnalyzeImagesRequest {
-    pub image_urls: Option<Vec<String>>,
-    #[serde(alias = "imageUrls", alias = "images", alias = "urls")]
-    pub image_urls_alias: Option<Vec<String>>,
-}
-
-pub async fn analyze_images(
-    state: web::Data<AppState>,
-    auth: AuthUser,
-    body: web::Json<AnalyzeImagesRequest>,
-) -> ApiResult<HttpResponse> {
-    require_active(&state, &auth.id).await?;
-    quota(&state, &auth.id).await?;
-    let urls = body
-        .image_urls
-        .clone()
-        .or_else(|| body.image_urls_alias.clone())
-        .unwrap_or_default();
-    if urls.is_empty() {
-        return Err(bad_request("invalid_images"));
-    }
-    let prompt = format!(
-        "Describe these product images for moderation and listing quality. Reply with JSON only: \
-         {{\"safe\":bool,\"quality\":0-100,\"notes\":[\"...\"]}}.\nURLs: {}",
-        urls.join(", ")
-    );
-    let text = llm_chat(
-        &state,
-        "You are an image moderation analyst. Reply with JSON only.",
-        &prompt,
-    )
-    .await?;
-    Ok(HttpResponse::Ok().json(parse_llm_json(&text)))
 }
 
 #[derive(Deserialize)]
@@ -770,9 +611,20 @@ pub async fn analytics_overview(
     .fetch_one(&state.db)
     .await?;
     let views: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(views_count),0) FROM reels WHERE merchant_id = $1 AND NOT is_deleted",
+        "SELECT COALESCE(SUM(views_count),0) FROM reels WHERE merchant_id = $1 AND NOT is_deleted \
+         AND date_added >= (EXTRACT(EPOCH FROM NOW()) * 1000)::bigint - ($2::bigint * 86400000)",
     )
     .bind(&auth.id)
+    .bind(days as i64)
+    .fetch_one(&state.db)
+    .await?;
+    let clicks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM analytics_events e JOIN products p ON p.id = e.product_id \
+         WHERE p.merchant_id = $1 AND e.event_at >= NOW() - ($2::int * INTERVAL '1 day') \
+           AND e.event_type IN ('click','product_click')",
+    )
+    .bind(&auth.id)
+    .bind(days)
     .fetch_one(&state.db)
     .await?;
     let favorites: i64 = sqlx::query_scalar(
@@ -863,7 +715,7 @@ pub async fn analytics_overview(
         "generated_at": generated_at,
         "totals": {
             "views": views,
-            "clicks": 0,
+            "clicks": clicks,
             "favorites": favorites,
             "orders": orders,
             "revenue": revenue,
@@ -873,7 +725,7 @@ pub async fn analytics_overview(
             "new_products": new_products,
         },
         "rates": {
-            "ctr": 0.0,
+            "ctr": if views > 0 { clicks as f64 / views as f64 } else { 0.0 },
             "conversion": if views > 0 { orders as f64 / views as f64 } else { 0.0 },
         },
         "growth": {
@@ -889,8 +741,7 @@ pub async fn analytics_overview(
 }
 
 pub fn router(cfg: &mut web::ServiceConfig) {
-    cfg.route("/api/v1/ai/products/analyze", web::post().to(analyze_product))
-        .route("/api/v1/ai/product/{id}/score", web::get().to(product_score))
+    cfg.route("/api/v1/ai/product/{id}/score", web::get().to(product_score))
         .route("/api/v1/ai/feed/ranked", web::post().to(feed_ranked))
         .route("/api/v1/ai/feed/signal", web::post().to(feed_signal))
         .route("/api/v1/ai/search", web::post().to(search))
@@ -900,9 +751,6 @@ pub fn router(cfg: &mut web::ServiceConfig) {
         .route("/api/v1/ai/analytics/report", web::get().to(seller_report))
         .route("/api/v1/ai/analytics/track", web::post().to(track_event))
         .route("/api/v1/ai/products/price-range", web::post().to(price_range))
-        .route("/api/v1/moderation/check", web::post().to(moderation_check))
         .route("/api/v1/ai/salescoach/chat", web::post().to(salescoach_chat))
-        .route("/api/v1/ai/moderate-content", web::post().to(moderation_check))
-        .route("/api/v1/ai/analyze-images", web::post().to(analyze_images))
         .route("/api/v1/analytics/overview", web::get().to(analytics_overview));
 }

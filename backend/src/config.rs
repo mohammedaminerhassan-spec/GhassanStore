@@ -13,7 +13,6 @@ pub struct Config {
     pub jwt_audience: String,
     pub access_ttl_secs: i64,
     pub refresh_ttl_secs: i64,
-    pub upload_dir: String,
     pub public_base_url: String,
     pub cors_origin: String,
     pub ai_quota_per_day: i64,
@@ -29,7 +28,6 @@ pub struct Config {
     pub paypal_secret: Option<String>,
     pub paypal_webhook_id: Option<String>,
     pub paypal_mode: String,
-    pub paypal_fake_mode: bool,
     pub paypal_monthly_amount: String,
     pub paypal_yearly_amount: String,
     pub paypal_currency: String,
@@ -43,6 +41,18 @@ pub struct Config {
     pub facebook_app_secret: Option<String>,
     pub android_package_name: String,
     pub android_sha256_fingerprint: String,
+    pub resend_api_key: Option<String>,
+    pub resend_from_email: String,
+    pub metrics_token: Option<String>,
+    pub storage_endpoint: String,
+    pub storage_bucket: String,
+    pub storage_region: String,
+    pub storage_access_key_id: Option<String>,
+    pub storage_secret_access_key: Option<String>,
+    pub storage_public_base_url: String,
+    pub storage_max_bytes: i64,
+    pub storage_presign_ttl_secs: i64,
+    pub storage_virtual_host: bool,
 }
 
 fn env_opt(key: &str) -> Option<String> {
@@ -117,7 +127,7 @@ impl Config {
             jwt_audience: env_or("JWT_AUDIENCE", "ghassanstore-api"),
             access_ttl_secs: env_i64("ACCESS_TOKEN_TTL_SECS", 900).clamp(60, 86_400),
             refresh_ttl_secs: env_i64("REFRESH_TOKEN_TTL_SECS", 604_800).clamp(3600, 31_536_000),
-            upload_dir: env_or("UPLOAD_DIR", "./uploads"),
+
             public_base_url: env_or("PUBLIC_BASE_URL", "http://localhost:8080")
                 .trim_end_matches('/')
                 .to_string(),
@@ -131,7 +141,7 @@ impl Config {
                 .to_string(),
             nvidia_chat_model: env_or(
                 "NVIDIA_CHAT_MODEL",
-                "qwen/qwen3-next-80b-a3b-instruct",
+                "qwen/qwen4-35b-a3b",
             ),
             google_client_id: env_opt("GOOGLE_CLIENT_ID"),
             firebase_api_key: env_opt("FIREBASE_API_KEY"),
@@ -143,7 +153,6 @@ impl Config {
             paypal_secret: env_opt("PAYPAL_SECRET"),
             paypal_webhook_id: env_opt("PAYPAL_WEBHOOK_ID"),
             paypal_mode: env_or("PAYPAL_MODE", "sandbox"),
-            paypal_fake_mode: env_bool("PAYPAL_FAKE_MODE", false),
             paypal_monthly_amount: env_or("PAYPAL_MONTHLY_AMOUNT", "4.99"),
             paypal_yearly_amount: env_or("PAYPAL_YEARLY_AMOUNT", "49.99"),
             paypal_currency: env_or("PAYPAL_CURRENCY", "USD"),
@@ -164,6 +173,25 @@ impl Config {
             facebook_app_secret: env_opt("FACEBOOK_APP_SECRET"),
             android_package_name: env_or("ANDROID_PACKAGE_NAME", "com.example.ghassanstore"),
             android_sha256_fingerprint: env_or("ANDROID_SHA256_FINGERPRINT", ""),
+            resend_api_key: env_opt("RESEND_API_KEY"),
+            resend_from_email: env_or(
+                "RESEND_FROM_EMAIL",
+                "GhassanStore <no-reply@ghassanstore.ma>",
+            ),
+            metrics_token: env_opt("METRICS_TOKEN"),
+            storage_endpoint: env_or("STORAGE_UPLOAD_ENDPOINT", "")
+                .trim_end_matches('/')
+                .to_string(),
+            storage_bucket: env_or("STORAGE_UPLOAD_BUCKET", ""),
+            storage_region: env_or("STORAGE_UPLOAD_REGION", "us-east-2"),
+            storage_access_key_id: env_opt("STORAGE_UPLOAD_ACCESS_KEY_ID"),
+            storage_secret_access_key: env_opt("STORAGE_UPLOAD_SECRET_ACCESS_KEY"),
+            storage_public_base_url: env_or("STORAGE_UPLOAD_PUBLIC_BASE", "")
+                .trim_end_matches('/')
+                .to_string(),
+            storage_max_bytes: env_i64("STORAGE_UPLOAD_MAX_BYTES", 67_108_864).max(0),
+            storage_presign_ttl_secs: env_i64("STORAGE_UPLOAD_EXPIRES", 900).clamp(60, 3600),
+            storage_virtual_host: env_bool("STORAGE_VIRTUAL_HOST", false),
         })
     }
 

@@ -108,7 +108,7 @@ class SyncStore(
                             id = serverId,
                             title = p.title, description = p.description, price = p.price,
                             currency = p.currency, category = p.category, quantity = p.quantity,
-                            logoUri = remoteLogo.ifBlank { "default_logo" }, imagesUris = remoteImages,
+                            logoUri = remoteLogo, imagesUris = remoteImages,
                             merchantId = p.merchantId, merchantName = p.merchantName,
                             latitude = p.latitude, longitude = p.longitude,
                             address = p.address, commercialZone = p.commercialZone,

@@ -622,7 +622,7 @@ class MessagingStore(
             val body = response.body() ?: return@withContext 0
             val remote = body.messages.orEmpty()
             val hasMoreServerHistory = body.hasMore && !body.nextCursor.isNullOrBlank()
-            if (remote.isEmpty() || !hasMoreServerHistory) {
+            if (remote.isEmpty()) {
                 try { shopDao.markConversationHistoryExhausted(conversationId) } catch (_: Exception) {}
                 return@withContext 0
             }
@@ -633,8 +633,14 @@ class MessagingStore(
                 .map { remoteToEntity(it, conversationId, myId) }
                 .sortedBy { it.conversationSeq }
             val insertedCount = entities.count { it.id !in existingIds }
-            if (entities.isEmpty() || insertedCount == 0) return@withContext 0
-            shopDao.insertMessages(entities)
+            if (entities.isNotEmpty()) {
+                shopDao.insertMessages(entities)
+            }
+            // Last page (hasMore == false) still contains valid older messages:
+            // insert them first, then mark history exhausted.
+            if (!hasMoreServerHistory) {
+                try { shopDao.markConversationHistoryExhausted(conversationId) } catch (_: Exception) {}
+            }
             widenRecentWindow()
             insertedCount
         } catch (e: kotlinx.coroutines.CancellationException) {

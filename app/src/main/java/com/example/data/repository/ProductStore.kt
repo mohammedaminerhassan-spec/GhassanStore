@@ -117,7 +117,7 @@ class ProductStore(
             quantity = quantity,
             price = price,
             currency = currency,
-            logoUri = persistentLogoUri.ifEmpty { "default_logo" },
+            logoUri = persistentLogoUri,
             imagesUris = persistentImages,
             reelsUri = persistentReelsUri,
             merchantId = user.id,

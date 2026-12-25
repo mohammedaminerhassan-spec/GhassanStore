@@ -1,5 +1,4 @@
 use actix_web::{web, HttpResponse};
-use chrono::Utc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -56,12 +55,24 @@ pub async fn initiate(
     if call_type != "voice" && call_type != "video" {
         return Err(bad_request("invalid_call_type"));
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM merchants WHERE id = $1)")
-        .bind(&callee_id)
-        .fetch_one(&state.db)
-        .await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM merchants WHERE id = $1 AND NOT is_banned)",
+    )
+    .bind(&callee_id)
+    .fetch_one(&state.db)
+    .await?;
     if !exists {
         return Err(not_found("user_not_found"));
+    }
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM calls WHERE status = 'ringing' \
+         AND ring_expires_at > NOW() AND (caller_id = $1 OR callee_id = $1))",
+    )
+    .bind(&callee_id)
+    .fetch_one(&state.db)
+    .await?;
+    if busy {
+        return Err(ApiError::Conflict("callee_busy".to_string()));
     }
     let channel = Uuid::new_v4().to_string();
     let id: i64 = sqlx::query_scalar(
@@ -210,14 +221,18 @@ pub async fn end(
     if !is_party {
         return Err(ApiError::Forbidden("forbidden".to_string()));
     }
+    // A never-answered outgoing call ends as 'missed', not 'ended'.
+    let was_ringing = call.get("status").and_then(Value::as_str) == Some("ringing");
+    let target_status = if was_ringing { "missed" } else { "ended" };
     sqlx::query(
-        "UPDATE calls SET status = 'ended', ended_at = NOW(), \
+        "UPDATE calls SET status = $2, ended_at = NOW(), \
          duration_seconds = CASE WHEN accepted_at IS NOT NULL \
            THEN GREATEST(0, EXTRACT(EPOCH FROM (NOW() - accepted_at))::int) \
            ELSE duration_seconds END \
          WHERE id = $1 AND status IN ('ringing','accepted')",
     )
     .bind(id)
+    .bind(target_status)
     .execute(&state.db)
     .await?;
     let other_party = if call.get("caller_id").and_then(Value::as_str) == Some(auth.id.as_str()) {
@@ -262,157 +277,6 @@ pub async fn history(
     Ok(HttpResponse::Ok().json(json!({"calls": calls, "count": count})))
 }
 
-#[derive(Deserialize)]
-pub struct AgoraTokenRequest {
-    pub channel: Option<String>,
-    pub channel_name: Option<String>,
-    #[serde(alias = "channelName")]
-    pub channel_name_camel: Option<String>,
-    pub uid: Option<u32>,
-    pub role: Option<String>,
-}
-
-pub async fn agora_token(
-    state: web::Data<AppState>,
-    req: actix_web::HttpRequest,
-    auth: AuthUser,
-    body: web::Json<AgoraTokenRequest>,
-) -> ApiResult<HttpResponse> {
-    require_active(&state, &auth.id).await?;
-    check_rate_limit(&state, "agora", &auth.id, 30, 60).await?;
-    let _ = req;
-    let app_id = state
-        .cfg
-        .agora_app_id
-        .clone()
-        .ok_or_else(|| ApiError::NotImplemented("agora_not_configured".to_string()))?;
-    let cert = state
-        .cfg
-        .agora_app_certificate
-        .clone()
-        .ok_or_else(|| ApiError::NotImplemented("agora_not_configured".to_string()))?;
-    let channel = body
-        .channel
-        .clone()
-        .or_else(|| body.channel_name.clone())
-        .or_else(|| body.channel_name_camel.clone())
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| bad_request("invalid_channel"))?;
-    let authorized: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM calls WHERE channel = $1 AND (caller_id = $2 OR callee_id = $2))",
-    )
-    .bind(&channel)
-    .bind(&auth.id)
-    .fetch_one(&state.db)
-    .await?;
-    if !authorized {
-        return Err(ApiError::Forbidden("forbidden".to_string()));
-    }
-    let uid = body.uid.unwrap_or(0);
-    let publisher = !matches!(
-        body.role.as_deref(),
-        Some("audience") | Some("subscriber") | Some("viewer")
-    );
-    let expires_in: u32 = 3600;
-    let token = build_agora_token(&app_id, &cert, &channel, uid, expires_in, publisher);
-    Ok(HttpResponse::Ok().json(json!({
-        "token": token,
-        "app_id": app_id,
-        "channel_name": channel,
-        "uid": uid,
-        "expires_in": expires_in,
-    })))
-}
-
-fn pack_u16(buf: &mut Vec<u8>, v: u16) {
-    buf.extend_from_slice(&v.to_le_bytes());
-}
-
-fn pack_u32(buf: &mut Vec<u8>, v: u32) {
-    buf.extend_from_slice(&v.to_le_bytes());
-}
-
-fn pack_str(buf: &mut Vec<u8>, s: &str) {
-    pack_u16(buf, s.len() as u16);
-    buf.extend_from_slice(s.as_bytes());
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
-fn build_agora_token(
-    app_id: &str,
-    cert: &str,
-    channel: &str,
-    uid: u32,
-    ttl_secs: u32,
-    publisher: bool,
-) -> String {
-    use base64::Engine;
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-    type HmacSha256 = Hmac<Sha256>;
-
-    let now = Utc::now().timestamp().max(0) as u32;
-    let expire = now + ttl_secs;
-    let salt: u32 = rand::random();
-    let mut privileges: Vec<(u16, u32)> = vec![(1, expire)];
-    if publisher {
-        privileges.push((2, expire));
-        privileges.push((3, expire));
-    }
-    let mut svc = Vec::new();
-    pack_u16(&mut svc, 1);
-    pack_u16(&mut svc, privileges.len() as u16);
-    for (k, v) in &privileges {
-        pack_u16(&mut svc, *k);
-        pack_u32(&mut svc, *v);
-    }
-    pack_str(&mut svc, channel);
-    let uid_str = if uid == 0 {
-        String::new()
-    } else {
-        uid.to_string()
-    };
-    pack_str(&mut svc, &uid_str);
-
-    let mut content = Vec::new();
-    pack_u32(&mut content, salt);
-    pack_u32(&mut content, now);
-    pack_u16(&mut content, 1);
-    content.extend_from_slice(&svc);
-
-    let mut sig_msg = Vec::new();
-    pack_str(&mut sig_msg, app_id);
-    pack_u32(&mut sig_msg, now);
-    pack_u32(&mut sig_msg, salt);
-    pack_u16(&mut sig_msg, 1);
-    sig_msg.extend_from_slice(&svc);
-    let mut mac = HmacSha256::new_from_slice(cert.as_bytes()).expect("hmac key");
-    mac.update(&sig_msg);
-    let signature = mac.finalize().into_bytes();
-
-    let mut msg = Vec::new();
-    msg.extend_from_slice(&signature);
-    pack_u32(&mut msg, crc32(app_id.as_bytes()));
-    pack_u32(&mut msg, crc32(channel.as_bytes()));
-    pack_u16(&mut msg, content.len() as u16);
-    msg.extend_from_slice(&content);
-    format!(
-        "1{}",
-        base64::engine::general_purpose::STANDARD.encode(&msg)
-    )
-}
-
 pub async fn ice_servers(
     state: web::Data<AppState>,
     auth: AuthUser,
@@ -429,7 +293,9 @@ pub async fn ice_servers(
                 "credential": credential,
             }));
         } else {
-            servers.push(json!({"urls": state.cfg.turn_urls}));
+            // Never offer an unauthenticated TURN server: it would fail
+            // allocation and only add delay/failure noise to call setup.
+            log::warn!("TURN_URLS is set but TURN_USER/TURN_PASS are missing; TURN omitted from iceServers");
         }
     }
     Ok(HttpResponse::Ok().json(json!({"iceServers": servers})))
@@ -440,6 +306,5 @@ pub fn router(cfg: &mut web::ServiceConfig) {
         .route("/api/v1/calls/ice-servers", web::get().to(ice_servers))
         .route("/api/v1/calls/{id}/respond", web::post().to(respond))
         .route("/api/v1/calls/{id}/end", web::post().to(end))
-        .route("/api/v1/calls/history", web::get().to(history))
-        .route("/api/v1/agora/token", web::post().to(agora_token));
+        .route("/api/v1/calls/history", web::get().to(history));
 }

@@ -12,7 +12,7 @@ video{width:100%;height:100%;object-fit:cover}
 <video id="remote" autoplay playsinline></video>
 <video id="local" autoplay playsinline muted></video>
 <script>
-let pc = null, localStream = null, pendingSignals = [], iceRestartCount = 0;
+let pc = null, localStream = null, pendingSignals = [], iceRestartCount = 0, hasConnected = false;
 const remote = document.getElementById('remote');
 const local = document.getElementById('local');
 const DEFAULT_ICE = [
@@ -54,6 +54,17 @@ window.startCall = async function(){
       }
     };
 
+    // After a successful connection, a network switch (Wi-Fi <-> 4G) needs a
+    // fresh offer with ICE restart; restartIce() alone never renegotiates.
+    pc.onnegotiationneeded = async () => {
+      if (!hasConnected || !cfg.initiator) return;
+      try {
+        const offer = await pc.createOffer({ iceRestart: true });
+        await pc.setLocalDescription(offer);
+        if (window.AndroidBridge) AndroidBridge.signal('offer', offer.sdp);
+      } catch(e){}
+    };
+
     pc.ontrack = e => {
       if (e.streams && e.streams[0]) {
         remote.srcObject = e.streams[0];
@@ -66,6 +77,7 @@ window.startCall = async function(){
       const st = pc.connectionState;
       notify('onStateChange', st);
       if (st === 'connected') {
+        hasConnected = true;
         iceRestartCount = 0;
         notify('onConnected');
       } else if (st === 'failed') {
@@ -82,6 +94,7 @@ window.startCall = async function(){
       if (!pc) return;
       const st = pc.iceConnectionState;
       if (st === 'connected' || st === 'completed') {
+        hasConnected = true;
         iceRestartCount = 0;
         notify('onConnected');
       } else if (st === 'disconnected' && iceRestartCount < 2 && typeof pc.restartIce === 'function') {

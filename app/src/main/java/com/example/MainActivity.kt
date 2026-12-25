@@ -294,13 +294,18 @@ class MainActivity : ComponentActivity() {
     }
     private fun intentAlreadyConsumed(intent: Intent): Boolean {
         val fingerprint = intentFingerprint(intent)
-        val stored = try {
-            secureStorage.uiPrefs.getString(KEY_CONSUMED_INTENT_FINGERPRINT, null)
-        } catch (_: Exception) { null }
-        if (stored == fingerprint) return true
+        val seen = try {
+            secureStorage.uiPrefs.getStringSet(KEY_CONSUMED_INTENT_FINGERPRINT, emptySet())
+                ?.toMutableSet() ?: mutableSetOf()
+        } catch (_: Exception) { mutableSetOf() }
+        if (seen.contains(fingerprint)) return true
+        seen.add(fingerprint)
+        while (seen.size > 16) {
+            seen.remove(seen.first())
+        }
         try {
             secureStorage.uiPrefs.edit {
-                putString(KEY_CONSUMED_INTENT_FINGERPRINT, fingerprint)
+                putStringSet(KEY_CONSUMED_INTENT_FINGERPRINT, seen)
             }
         } catch (_: Exception) {}
         return false

@@ -2,7 +2,6 @@ package com.example.core.di
 import android.content.Context
 import com.example.core.security.SecureStorage
 import com.example.data.ai.remote.AiApiService
-import com.example.data.ai.remote.AiContentModerationService
 import com.example.data.ai.remote.AuthApiService
 import com.example.data.ai.remote.PayPalApiService
 import com.example.data.database.ShopDatabase
@@ -37,14 +36,13 @@ object RepositoryModule {
         aiApiService: AiApiService,
         @StorageClient storageClient: okhttp3.OkHttpClient,
         authApiService: AuthApiService,
-        moderationService: AiContentModerationService,
         payPalService: PayPalApiService,
         chatWsClient: com.example.data.websocket.ChatWebSocketClient,
         draftRepository: com.example.data.repository.DraftRepository,
         engagementRepository: com.example.data.repository.EngagementRepository,
         ordersRepository: com.example.data.repository.OrdersRepository,
         @javax.inject.Named("refresh_client") refreshClient: okhttp3.OkHttpClient
-    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, appScope, aiApiService, storageClient, authApiService, moderationService, payPalService, chatWsClient, draftRepository, engagementRepository, ordersRepository, refreshClient)
+    ): ShopRepository = ShopRepository(context, shopDao, secureStorage, appScope, aiApiService, storageClient, authApiService, payPalService, chatWsClient, draftRepository, engagementRepository, ordersRepository, refreshClient)
     @Provides
     @Singleton
     fun provideNotificationRepository(

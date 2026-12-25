@@ -18,7 +18,6 @@ class MediaStore(
     private val session: SessionState,
     private val storageClient: okhttp3.OkHttpClient
 ) {
-    private val presignUnavailable = java.util.concurrent.atomic.AtomicBoolean(false)
     companion object {
         const val TAG = "MediaStore"
         internal fun isTransientUploadFailure(code: Int): Boolean =
@@ -46,18 +45,6 @@ class MediaStore(
             tempPath = null
         }
         try {
-            if (!privateMedia && !presignUnavailable.get()) {
-                when (val direct = uploadDirect(fileUri, mimeType, onProgress, kind, existingPresignKey, existingPresignSize, onPresigned)) {
-                    is DirectOutcome.Done -> return@withContext direct.url
-                    is DirectOutcome.Failed -> {
-                        android.util.Log.w(TAG, "direct upload failed: ${direct.reason}")
-                        return@withContext null
-                    }
-                    is DirectOutcome.NotAvailable -> {
-                        android.util.Log.i(TAG, "direct upload not available, using the backend")
-                    }
-                }
-            }
             var localPath = fileUri
             if (fileUri.startsWith("content://")) {
                 localPath = MediaStorage.copyUriToPersistent(context, (fileUri).toUri(), "upload_tmp")
@@ -78,18 +65,21 @@ class MediaStore(
                 }
             }
             val file = java.io.File(localPath)
-            if (!file.exists() || !file.isFile) return@withContext null
-            if (file.length() <= 0L) return@withContext null
-            if (file.length() > 16L * 1024L * 1024L) {
-                android.util.Log.w(TAG, "backend fallback upload refused: ${file.length()} bytes > 16MB cap")
-                return@withContext null
+            if (!file.exists() || !file.isFile || file.length() <= 0L) return@withContext null
+            // Direct-to-storage upload (presigned PUT). Private chat media uses
+            // the "private" kind and is served back through the backend.
+            val effectiveKind = if (privateMedia) "private" else kind
+            return@withContext when (val direct = uploadDirect(localPath, effectiveMime, onProgress, effectiveKind, existingPresignKey, existingPresignSize, onPresigned)) {
+                is DirectOutcome.Done -> direct.url
+                is DirectOutcome.Failed -> {
+                    android.util.Log.w(TAG, "direct upload failed: ${direct.reason}")
+                    null
+                }
+                is DirectOutcome.NotAvailable -> {
+                    android.util.Log.w(TAG, "direct upload not available (storage not configured?)")
+                    null
+                }
             }
-            val baseBody = file.asRequestBody(effectiveMime.toMediaTypeOrNull())
-            val requestFile: okhttp3.RequestBody =
-                if (onProgress != null) CountingRequestBody(baseBody, onProgress) else baseBody
-            val body = okhttp3.MultipartBody.Part.createFormData("file", file.name, requestFile)
-            val response = aiApiService.uploadMedia(if (privateMedia) "private" else kind, body)
-            if (response.isSuccessful) response.body()?.cdn_url else null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -203,7 +193,7 @@ class MediaStore(
             discardTemp()
             return DirectOutcome.NotAvailable
         }
-        if (presign.code() == 501) { presignUnavailable.set(true); discardTemp(); return DirectOutcome.NotAvailable }
+        if (presign.code() == 501) { discardTemp(); return DirectOutcome.NotAvailable }
         if (!presign.isSuccessful) {
             discardTemp()
             return if (isTransientUploadFailure(presign.code())) {
@@ -329,7 +319,7 @@ class MediaStore(
             existingPresignKey = existingPresignKey, existingPresignSize = existingPresignSize,
             onPresigned = onPresigned
         )
-            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/uploads/") }
+            ?.takeIf { it.startsWith("http://") || it.startsWith("https://") || it.startsWith("/uploads/") || it.startsWith("/api/v1/media/") }
             ?: ""
     }
     private class StreamingUriRequestBody(

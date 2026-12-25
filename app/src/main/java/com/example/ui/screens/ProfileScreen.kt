@@ -282,6 +282,17 @@ fun ProfileScreen(
                         color = Success
                     )
                 }
+                if (user != null) {
+                    Spacer(Modifier.height(4.dp))
+                    com.example.ui.components.GsBadge(
+                        text = if (user.isProfessional) {
+                            if (lang == AppLanguage.ENGLISH) "Business account" else "حساب تجاري"
+                        } else {
+                            if (lang == AppLanguage.ENGLISH) "Personal account" else "حساب شخصي"
+                        },
+                        color = if (user.isProfessional) Brand else LocalAppColors.current.onSurfaceMuted
+                    )
+                }
                 val savedBio = user?.storeDescription?.takeIf { it.isNotBlank() }
                 if (savedBio != null) {
                     Text(

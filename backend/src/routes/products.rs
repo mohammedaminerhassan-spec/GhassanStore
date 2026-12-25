@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::auth::{require_active, require_professional, AuthUser};
+use crate::auth::{require_professional, AuthUser};
 use crate::error::{bad_request, not_found, ApiError, ApiResult};
 use crate::models::{decode_cursor_ms_id, encode_cursor_ms_id};
 use crate::routes::optional_user_id;
@@ -52,7 +52,7 @@ pub async fn list(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string);
+        .map(crate::models::escape_like_pattern);
     let cursor = params
         .cursor
         .as_deref()
@@ -70,7 +70,7 @@ pub async fn list(
          AND ($1::text IS NULL OR p.merchant_id = $1) \
          AND ($2::text IS NULL OR p.category = $2) \
          AND ($3::text IS NULL OR p.search_vector @@ plainto_tsquery('simple', $3) \
-              OR p.title ILIKE '%' || $3 || '%') \
+              OR p.title ILIKE '%' || $3 || '%' ESCAPE '\') \
          AND ($4::bigint IS NULL OR (p.date_added, p.id) < ($4, $5)) \
          ORDER BY p.date_added DESC, p.id DESC LIMIT $6) p"
     ))
@@ -264,7 +264,7 @@ pub async fn create(
          logo_uri, images_uris, images_uris_json, reels_uri, merchant_id, merchant_name, \
          merchant_phone, facebook_link, instagram_link, whatsapp_number, latitude, longitude, \
          address, commercial_zone, barcode_value, barcode_image_uri, barcode_type, moderation_status, is_visible) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'pending',FALSE)",
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'approved',TRUE)",
     )
     .bind(&id)
     .bind(title)
@@ -400,7 +400,7 @@ pub async fn delete(
     auth: AuthUser,
     path: web::Path<String>,
 ) -> ApiResult<HttpResponse> {
-    require_active(&state, &auth.id).await?;
+    require_professional(&state, &auth.id).await?;
     let id = path.into_inner();
     let existing = load_product(&state, &id).await?;
     if existing.get("merchant_id").and_then(Value::as_str) != Some(auth.id.as_str()) {

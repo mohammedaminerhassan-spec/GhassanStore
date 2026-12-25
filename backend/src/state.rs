@@ -7,7 +7,8 @@ use tokio::sync::mpsc;
 
 use crate::config::Config;
 
-pub type WsSenders = Arc<Mutex<HashMap<String, Vec<(String, mpsc::Sender<String>)>>>>;
+/// user_id -> Vec<(conn_id, analytics_only, sender)>
+pub type WsSenders = Arc<Mutex<HashMap<String, Vec<(String, bool, mpsc::Sender<String>)>>>>;
 
 #[derive(Clone)]
 pub struct FcmServiceAccount {
@@ -26,6 +27,10 @@ pub struct AppState {
     pub paypal_token: Arc<Mutex<Option<(String, std::time::Instant)>>>,
     pub fcm_token: Arc<Mutex<Option<(String, std::time::Instant)>>>,
     pub fcm_sa: Arc<Mutex<Option<FcmServiceAccount>>>,
+    /// In-memory rate-limit fallback used when Redis is unavailable (fail-closed).
+    pub rl_fallback: Arc<Mutex<std::collections::HashMap<String, (i64, std::time::Instant)>>>,
+    /// Unique id of this process; used to avoid echoing own Redis fan-out frames.
+    pub instance_id: String,
 }
 
 impl AppState {

@@ -91,20 +91,19 @@ class AuthStoreSessionPersistenceTest {
     }
 
     @Test
-    fun `stable fallback identity derives from token when JWT has no subject`() = runTest {
+    fun `login with no usable identity does not apply a session`() = runTest {
         val token = "not-a-jwt"
         whenever(api.googleLogin(any())).thenReturn(
             Response.success(LoginResponseDto(token = token, user = null))
         )
         whenever(session.awaitPendingLocalClear()).thenReturn(Unit)
 
+        // HTTP succeeded, but there is no user/JWT-subject/email/phone identity:
+        // the store must refuse to invent one and apply no session.
         assertTrue(store.performGoogleLogin("id-token", "user@gmail.com", "User", ""))
 
-        val captor = org.mockito.kotlin.argumentCaptor<String>()
-        verify(secureStorage, org.mockito.kotlin.atLeast(2)).putString(
-            org.mockito.kotlin.eq(SecureStorage.KEY_USER_ID),
-            captor.capture()
-        )
-        assertEquals("token_" + token.hashCode().toUInt().toString(16), captor.allValues.first())
+        verify(session, org.mockito.kotlin.never()).setCurrentUser(any())
+        verify(secureStorage, org.mockito.kotlin.never())
+            .putString(org.mockito.kotlin.eq(SecureStorage.KEY_USER_ID), any<String>())
     }
 }

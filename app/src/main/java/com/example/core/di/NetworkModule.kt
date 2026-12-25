@@ -1,7 +1,6 @@
 package com.example.core.di
 import android.content.Context
 import com.example.data.ai.remote.AiApiService
-import com.example.data.ai.remote.AiContentModerationService
 import com.example.data.ai.remote.AuthApiService
 import com.example.data.ai.remote.PayPalApiService
 import com.example.core.security.SecureStorage
@@ -402,9 +401,6 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideAuthApiService(retrofit: Retrofit): AuthApiService = retrofit.create(AuthApiService::class.java)
-    @Provides
-    @Singleton
-    fun provideAiContentModerationService(retrofit: Retrofit): AiContentModerationService = retrofit.create(AiContentModerationService::class.java)
     @Provides
     @Singleton
     fun providePayPalApiService(retrofit: Retrofit): PayPalApiService = retrofit.create(PayPalApiService::class.java)

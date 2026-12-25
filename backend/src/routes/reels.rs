@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::auth::{require_active, AuthUser};
+use crate::auth::{require_active, require_professional, AuthUser};
 use crate::error::{bad_request, not_found, ApiError, ApiResult};
 use crate::models::{decode_cursor_ms_id, encode_cursor_ms_id};
 use crate::routes::optional_user_id;
@@ -151,7 +151,7 @@ pub async fn create(
     auth: AuthUser,
     body: web::Json<ReelBody>,
 ) -> ApiResult<HttpResponse> {
-    require_active(&state, &auth.id).await?;
+    require_professional(&state, &auth.id).await?;
     let video_uri = pick(body.video_uri.as_ref(), body.video_uri_camel.as_ref())
         .map(|s| s.trim())
         .unwrap_or_default();
@@ -203,7 +203,7 @@ pub async fn create(
         "INSERT INTO reels (id, product_id, video_uri, thumbnail_uri, audio_uri, description, \
          title, category, language, media_type, mime_type, file_size, duration_seconds, width, \
          height, merchant_id, merchant_name, merchant_avatar, moderation_status, moderation_frame_urls, is_visible) \
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'pending',$19,FALSE)",
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'approved',$19,TRUE)",
     )
     .bind(&id)
     .bind(product_id)
@@ -253,7 +253,7 @@ pub async fn update(
     path: web::Path<String>,
     body: web::Json<ReelBody>,
 ) -> ApiResult<HttpResponse> {
-    require_active(&state, &auth.id).await?;
+    require_professional(&state, &auth.id).await?;
     let id = path.into_inner();
     let existing = load_reel(&state, &id).await?;
     if existing.get("merchant_id").and_then(Value::as_str) != Some(auth.id.as_str()) {
@@ -318,7 +318,7 @@ pub async fn delete(
     auth: AuthUser,
     path: web::Path<String>,
 ) -> ApiResult<HttpResponse> {
-    require_active(&state, &auth.id).await?;
+    require_professional(&state, &auth.id).await?;
     let id = path.into_inner();
     let existing = load_reel(&state, &id).await?;
     if existing.get("merchant_id").and_then(Value::as_str) != Some(auth.id.as_str()) {

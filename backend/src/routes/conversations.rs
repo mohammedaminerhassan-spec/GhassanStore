@@ -287,7 +287,9 @@ pub async fn list(
         "SELECT row_to_json(c) FROM (\
          SELECT c.id, c.user1_id, c.user2_id, c.last_message, c.last_message_at, \
                 c.last_seq, c.created_at, c.updated_at, \
-                (c.last_seq - COALESCE((SELECT r.last_read_seq FROM conversation_reads r \
+                (SELECT COUNT(*) FROM messages m \
+                 WHERE m.conversation_id = c.id AND m.sender_id <> $1 \
+                   AND m.conversation_seq > COALESCE((SELECT r.last_read_seq FROM conversation_reads r \
                  WHERE r.conversation_id = c.id AND r.user_id = $1), 0)) AS unread_count, \
                 CASE WHEN c.user1_id = $1 THEN c.user2_id ELSE c.user1_id END AS other_user_id, \
                 o.name AS other_user_name, o.avatar_uri AS other_user_avatar \

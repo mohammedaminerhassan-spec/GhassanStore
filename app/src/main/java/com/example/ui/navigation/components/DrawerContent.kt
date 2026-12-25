@@ -62,6 +62,40 @@ fun DrawerContent(
                 .verticalScroll(rememberScrollState())
         ) {
         Spacer(Modifier.height(16.dp))
+        if (user != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(24.dp))
+                        .background(BrandLight.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        user.name.trim().firstOrNull()?.toString()?.uppercase() ?: "?",
+                        fontWeight = FontWeight.Bold,
+                        color = BrandLight
+                    )
+                }
+                Column {
+                    Text(
+                        user.name,
+                        fontWeight = FontWeight.Bold,
+                        color = LocalAppColors.current.onBackground,
+                        maxLines = 1
+                    )
+                    Text(
+                        if (user.isProfessional) "حساب تجاري" else "حساب شخصي",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (user.isProfessional) BrandLight else LocalAppColors.current.onSurfaceMuted
+                    )
+                }
+            }
+            HorizontalDivider(color = LocalAppColors.current.border)
+            Spacer(Modifier.height(8.dp))
+        }
         DrawerNavItem(
             label = Localization.getString("nav_notifications", lang),
             icon = Icons.Default.Notifications,

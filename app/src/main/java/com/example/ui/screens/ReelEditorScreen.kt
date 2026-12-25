@@ -1,67 +1,87 @@
 package com.example.ui.screens
-import android.Manifest
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
-import android.util.Log
+
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Publish
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import com.example.data.database.ReelEntity
-import com.example.ui.components.*
-import com.example.ui.theme.*
+import com.example.data.media.MediaStorage
+import com.example.data.media.ReelVideoCache
+import com.example.data.media.ReelVideoTranscoder
+import com.example.ui.components.GsTextField
+import com.example.ui.components.PrimaryButton
+import com.example.ui.theme.LocalAppColors
 import com.example.ui.viewmodel.ShopViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
-import com.example.data.media.ReelVideoTranscoder
-import com.example.data.media.MediaStorage
-import com.example.core.util.ConnectivityUtil
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.ui.state.userErrorString
-import androidx.core.net.toUri
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+
+/**
+ * Reel editor: pick a video, compress it for real (Media3, 720p when
+ * needed), upload it foreground with a true 0-70% compression /
+ * 70-100% upload progress, then publish. Falls back to the local
+ * outbox (background worker) when offline or when upload fails.
+ */
 @Composable
 fun ReelEditorScreen(
     viewModel: ShopViewModel,
@@ -69,359 +89,261 @@ fun ReelEditorScreen(
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    val bringIntoViewRequester = remember { BringIntoViewRequester() }
-    val savedVideoUriString by viewModel.draftVideoUri.collectAsStateWithLifecycle()
-    var selectedVideoUri by remember(savedVideoUriString) {
-        mutableStateOf(savedVideoUriString?.takeIf { it.isNotBlank() }?.let { (it).toUri() })
-    }
-    var reelTitle by rememberSaveable { mutableStateOf("") }
-    var reelDescription by rememberSaveable { mutableStateOf("") }
-    var reelHashtags by rememberSaveable { mutableStateOf("") }
-    var processingStep by remember { mutableIntStateOf(0) }
-    var moderationRejected by remember { mutableStateOf(false) }
-    var isGeneratingDescription by remember { mutableStateOf(false) }
-    var processingMessage by remember { mutableStateOf("") }
-    var isPublishing by remember { mutableStateOf(false) }
-    var aiRejectionReason by remember { mutableStateOf("") }
-    var showRejectionDialog by remember { mutableStateOf(false) }
-    var compressProgress by remember { mutableFloatStateOf(0f) }
-    var wasReencoded by remember { mutableStateOf(false) }
-    var savedPercent by remember { mutableFloatStateOf(0f) }
-    var probedInfo by remember { mutableStateOf<ReelVideoTranscoder.VideoProbe?>(null) }
-    var isCompressing by remember { mutableStateOf(false) }
-    var thumbnailUri by remember { mutableStateOf<String?>(null) }
-    var selectedThumbnailIndex by remember { mutableIntStateOf(0) }
-    var coverFrames by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
-    var customThumbnailUri by rememberSaveable { mutableStateOf<String?>(null) }
-    var customAudioUri by rememberSaveable { mutableStateOf<String?>(null) }
-    var linkedProductId by rememberSaveable { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val colors = LocalAppColors.current
+
     val sessionUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val sellerProductsFlow = remember(sessionUser?.id) {
         viewModel.productsForMerchant(sessionUser?.id.orEmpty())
     }
     val sellerProducts by sellerProductsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? -> uri?.let { customThumbnailUri = it.toString() } }
-    val audioPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? -> uri?.let { customAudioUri = it.toString() } }
-    val reelUploadState by viewModel.reelUploadState.collectAsStateWithLifecycle()
 
-    fun runPublishInspection(onAccepted: (() -> Unit)? = null) {
-        viewModel.inspectContentForPublish(
-            title = reelTitle.ifEmpty { "منتوج مميز" },
-            category = sellerProducts.find { it.id == linkedProductId }?.category?.takeIf { it.isNotBlank() } ?: "ترفيه",
-            desc = reelDescription
-        ) { decision ->
-            when (decision) {
-                is ShopViewModel.PublishModerationDecision.Accepted -> {
-                    if (decision.generatedDescription.isNotBlank() && reelDescription.isBlank()) {
-                        reelDescription = decision.generatedDescription
+    val draftVideoUri by viewModel.draftVideoUri.collectAsStateWithLifecycle()
+    var selectedVideoUri by remember(draftVideoUri) {
+        mutableStateOf(draftVideoUri?.takeIf { it.isNotBlank() }?.let { it.toUri() })
+    }
+    var probe by remember { mutableStateOf<ReelVideoTranscoder.VideoProbe?>(null) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var description by rememberSaveable { mutableStateOf("") }
+    var hashtags by rememberSaveable { mutableStateOf("") }
+    var linkedProductId by rememberSaveable { mutableStateOf("") }
+    var customThumbUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+    var publishing by remember { mutableStateOf(false) }
+    var publishJob by remember { mutableStateOf<Job?>(null) }
+    var stageLabel by remember { mutableStateOf("") }
+    var overallProgress by remember { mutableFloatStateOf(0f) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val player = remember(context) { ReelVideoCache.createReelPlayer(context) }
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+    LaunchedEffect(selectedVideoUri) {
+        val uri = selectedVideoUri
+        if (uri != null) {
+            player.setMediaItem(MediaItem.fromUri(uri))
+            player.prepare()
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            selectedVideoUri = uri
+            viewModel.setDraftVideoUri(uri.toString())
+            probe = null
+            errorText = null
+            scope.launch {
+                val result = ReelVideoTranscoder.probeVideo(context, uri)
+                result.onSuccess { probe = it }
+                    .onFailure {
+                        errorText = "تعذر قراءة الفيديو: ${it.message}"
+                        selectedVideoUri = null
+                        viewModel.setDraftVideoUri(null)
                     }
-                    if (reelHashtags.isBlank()) {
-                        reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
-                    }
-                    moderationRejected = false
-                    processingStep = 3
-                    processingMessage = "المحتوى مقبول — سيتم الضغط عند النشر"
-                    onAccepted?.invoke()
-                }
-                is ShopViewModel.PublishModerationDecision.Rejected -> {
-                    moderationRejected = true
-                    processingStep = 4
-                    aiRejectionReason = decision.reason
-                    showRejectionDialog = true
-                    processingMessage = "المحتوى مرفوض"
-                }
-                ShopViewModel.PublishModerationDecision.OfflineSkipped -> {
-                    if (reelHashtags.isBlank()) {
-                        reelHashtags = "#GhassanStore #المغرب #منتجات_مغربية #تسوق_اون_لاين"
-                    }
-                    processingStep = 3
-                    processingMessage = "وضع محلي — سيُحفظ الريلز على جهازك"
-                    onAccepted?.invoke()
-                }
             }
         }
     }
-    fun invalidateModerationVerdict() {
-        if (processingStep == 3 || processingStep == 4) {
-            processingStep = 0
-            moderationRejected = false
-            aiRejectionReason = ""
-            processingMessage = "تم تعديل المحتوى — سيتم إعادة الفحص عند النشر"
-        }
+    val thumbPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        customThumbUri = uri?.toString()
     }
 
-    fun launchReelPublish() {
-        if (reelTitle.isBlank()) {
+    val isProfessional = sessionUser?.isProfessional == true
+    val canPublish = selectedVideoUri != null && title.isNotBlank() && !publishing && isProfessional
+
+    fun publish() {
+        val uri = selectedVideoUri ?: return
+        if (title.isBlank()) {
             Toast.makeText(context, "الرجاء إدخال عنوان للريلز", Toast.LENGTH_SHORT).show()
             return
         }
-        if (isPublishing) return
-        val videoUriSnapshot = selectedVideoUri
-        if (videoUriSnapshot == null) {
-            Toast.makeText(context, "اختر فيديو أولاً", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val online = ConnectivityUtil.isOnline(context)
-        isPublishing = true
-        coroutineScope.launch {
+        if (publishing) return
+        val user = sessionUser ?: return
+        publishing = true
+        errorText = null
+        overallProgress = 0f
+        val job = scope.launch {
             val reelId = "reel_${UUID.randomUUID()}"
             viewModel.startReelUpload(reelId)
             try {
-                val user = sessionUser
-                val finalDescription = reelDescription.ifBlank { reelTitle }
-                val hashtagsSuffix = reelHashtags
-                viewModel.updateReelUploadProgress(reelId, 0.05f)
-                isCompressing = true
-                processingMessage = "جارٍ ضغط الفيديو..."
-                var lastProgressEmit = 0L
-                val prepareResult = ReelVideoTranscoder.prepareReelVideo(
-                    context = context,
-                    inputUri = videoUriSnapshot,
-                    forceNormalize = false,
-                    onProgress = { p ->
-                        val now = System.currentTimeMillis()
-                        if (now - lastProgressEmit >= 200 || p >= 1f) {
-                            lastProgressEmit = now
-                            compressProgress = p
-                            viewModel.updateReelUploadProgress(reelId, 0.05f + p * 0.4f)
-                        }
-                    }
-                )
-                isCompressing = false
-                compressProgress = 1f
-                if (prepareResult.isFailure) {
-                    throw IllegalStateException("فشل ضغط الفيديو: ${prepareResult.exceptionOrNull()?.message}")
-                }
-                var prep = prepareResult.getOrThrow()
-                if (prep.sizeAfter > 8L * 1024L * 1024L) {
-                    processingMessage = "الفيديو كبير — ضغط إضافي 480p..."
-                    val compactResult = ReelVideoTranscoder.prepareReelVideoCompact(
-                        context = context,
-                        inputUri = prep.outputUri,
-                        onProgress = { p ->
-                            compressProgress = p
-                            viewModel.updateReelUploadProgress(reelId, 0.40f + p * 0.05f)
-                        }
-                    )
-                    val compact = compactResult.getOrNull()
-                    if (compact != null && compact.sizeAfter in 1 until prep.sizeAfter) {
-                        runCatching {
-                            val old = prep.outputUri
-                            if (old.scheme == "file") {
-                                val f = old.path?.let { java.io.File(it) }
-                                if (f != null && f.exists()) f.delete()
-                            }
-                        }
-                        prep = compact
-                        Log.i("ReelEditorScreen", "Tier-2 compact applied: saved ${"%.0f".format(prep.compressionRatio)}%")
-                    }
-                }
-                wasReencoded = prep.wasReencoded
-                savedPercent = prep.compressionRatio
-                processingMessage = "تم الضغط — جارٍ الحفظ..."
-                Log.i("ReelEditorScreen", "Publish compress: ${prep.originalWidth}x${prep.originalHeight} → ${if (prep.sizeAfter > 0 && prep.sizeAfter <= 8L * 1024L * 1024L) "480p/720p" else "720p"}, saved ${"%.0f".format(prep.compressionRatio)}%")
-                viewModel.updateReelUploadProgress(reelId, 0.5f)
-                val (persistentVideo, persistentThumb, persistentAudio) = withContext(Dispatchers.IO) {
+                // Stage 1: real compression, mapped to 0..70% of the bar.
+                stageLabel = "جارٍ ضغط الفيديو…"
+                val prep = ReelVideoTranscoder.prepareReelVideo(context, uri) { p ->
+                    overallProgress = p * 0.7f
+                    viewModel.updateReelUploadProgress(reelId, overallProgress)
+                }.getOrElse { throw it }
+
+                val (persistentVideo, persistentThumb) = withContext(Dispatchers.IO) {
                     val pVideo = MediaStorage.copyUriToPersistent(context, prep.outputUri, "reel_video")
-                    val thumbSource = customThumbnailUri?.let { (it).toUri() }
-                    val pThumb = if (thumbSource != null) {
-                        MediaStorage.copyUriToPersistent(context, thumbSource, "reel_thumb")
+                    val custom = customThumbUri?.let { it.toUri() }
+                    val pThumb = if (custom != null) {
+                        MediaStorage.copyUriToPersistent(context, custom, "reel_thumb")
                     } else {
                         val small = ReelVideoTranscoder.generateThumbnailSmall(context, prep.outputUri).getOrNull()
                         if (small != null && small.exists() && small.length() > 0) {
-                            val persisted = MediaStorage.copyUriToPersistent(
-                                context, Uri.fromFile(small), "reel_thumb"
-                            )
-                            runCatching { if (small.exists()) small.delete() }
+                            val persisted = MediaStorage.copyUriToPersistent(context, android.net.Uri.fromFile(small), "reel_thumb")
+                            runCatching { small.delete() }
                             persisted.ifBlank { pVideo }
                         } else {
-                            thumbnailUri?.takeIf { it.isNotBlank() && !it.startsWith("content://") } ?: pVideo
+                            pVideo
                         }
                     }
-                    val audioSource = customAudioUri?.let { (it).toUri() }
-                    val pAudio = if (audioSource != null) {
-                        MediaStorage.copyUriToPersistent(context, audioSource, "reel_audio")
-                    } else ""
-                    Triple(pVideo, pThumb, pAudio)
+                    pVideo to pThumb
                 }
-                val newReel = ReelEntity(
-                    id = reelId,
-                    productId = linkedProductId,
-                    videoUri = persistentVideo,
-                    thumbnailUri = persistentThumb,
-                    audioUri = persistentAudio,
-                    description = "$finalDescription\n$hashtagsSuffix".trim(),
-                    viewsCount = 0,
-                    likesCount = 0,
-                    merchantId = user?.id ?: "",
-                    merchantName = user?.name ?: "تاجر",
-                    merchantAvatar = user?.avatarUri ?: "",
-                    isVisible = false
+
+                val finalDescription = listOf(description.ifBlank { title.trim() }, hashtags.trim())
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+
+                // Stage 2: foreground upload, mapped to 70..100% of the bar.
+                stageLabel = "جارٍ رفع الفيديو…"
+                val remoteVideo = viewModel.repository.uploadToCdn(
+                    localUri = persistentVideo,
+                    kind = "reel",
+                    onProgress = { p ->
+                        overallProgress = 0.7f + p * 0.3f
+                        viewModel.updateReelUploadProgress(reelId, overallProgress)
+                    }
                 )
-                viewModel.repository.insertReel(newReel)
-                com.example.data.sync.SyncManager(context).enqueueReelUpload(reelId, replace = true)
-                viewModel.updateReelUploadProgress(reelId, 0.55f)
+
+                var published = false
+                if (remoteVideo.isNotBlank()) {
+                    stageLabel = "جارٍ إنهاء النشر…"
+                    val remoteThumb = viewModel.repository.uploadToCdn(
+                        localUri = persistentThumb,
+                        kind = "reel"
+                    )
+                    val (code, body) = viewModel.repository.createReelOnServerDetailed(
+                        reelId = reelId,
+                        productId = linkedProductId,
+                        videoUrl = remoteVideo,
+                        description = finalDescription,
+                        thumbnailUrl = remoteThumb.ifBlank { remoteVideo },
+                        audioUrl = "",
+                        moderationFrameUrls = emptyList()
+                    )
+                    if (code in 200..299 && body != null) {
+                        viewModel.repository.insertReel(
+                            ReelEntity(
+                                id = reelId,
+                                productId = linkedProductId,
+                                videoUri = body.videoUri.ifBlank { remoteVideo },
+                                thumbnailUri = body.thumbnailUri.ifBlank { remoteThumb },
+                                audioUri = body.audioUri,
+                                description = finalDescription,
+                                viewsCount = 0,
+                                likesCount = 0,
+                                merchantId = user.id,
+                                merchantName = user.name,
+                                merchantAvatar = user.avatarUri,
+                                isVisible = body.isVisible
+                            ).resolved()
+                        )
+                        published = true
+                    }
+                }
+
+                if (published) {
+                    Toast.makeText(context, "تم نشر الريلز", Toast.LENGTH_SHORT).show()
+                } else {
+                    // Offline / upload failure: keep locally; the outbox worker
+                    // (created by insertReel for local videos) retries the upload.
+                    viewModel.repository.insertReel(
+                        ReelEntity(
+                            id = reelId,
+                            productId = linkedProductId,
+                            videoUri = persistentVideo,
+                            thumbnailUri = persistentThumb,
+                            audioUri = "",
+                            description = finalDescription,
+                            viewsCount = 0,
+                            likesCount = 0,
+                            merchantId = user.id,
+                            merchantName = user.name,
+                            merchantAvatar = user.avatarUri,
+                            isVisible = false
+                        )
+                    )
+                    Toast.makeText(context, "تم الحفظ محلياً — سيُنشر تلقائياً عند توفر الاتصال", Toast.LENGTH_LONG).show()
+                }
+
+                overallProgress = 1f
                 viewModel.finishReelUpload()
                 viewModel.setDraftVideoUri(null)
                 delay(300)
-                isPublishing = false
-                Toast.makeText(
-                    context,
-                    if (online) {
-                        "تم حفظ الريلز — جاري الرفع في الخلفية، تابع التقدم من شاشة المتابعة"
-                    } else {
-                        "تم الحفظ محلياً — سيُنشر تلقائياً عند الاتصال"
-                    },
-                    Toast.LENGTH_LONG
-                ).show()
                 onPublishSuccess(reelId)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                try { viewModel.failReelUpload() } catch (_: Exception) {}
-                isPublishing = false
-                throw e
-            } catch (e: Throwable) {
-                Log.e("ReelEditorScreen", "Reel publish failed", e)
+            } catch (ce: CancellationException) {
                 viewModel.failReelUpload()
-                isPublishing = false
-                isCompressing = false
-                Toast.makeText(context, userErrorString(e, "فشل النشر، حاول مرة أخرى"), Toast.LENGTH_LONG).show()
+                stageLabel = ""
+                throw ce
+            } catch (e: Throwable) {
+                viewModel.failReelUpload()
+                errorText = "فشل النشر: ${e.message}"
+            } finally {
+                publishing = false
             }
         }
+        publishJob = job
     }
-    val videoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        uri?.let {
-            selectedVideoUri = it
-            viewModel.setDraftVideoUri(it.toString())
-            thumbnailUri = it.toString()
-            coroutineScope.launch {
-                processingStep = 1
-                compressProgress = 0f
-                processingMessage = "جارٍ تحليل الفيديو..."
-                probedInfo = null
-                wasReencoded = false
-                val probe = ReelVideoTranscoder.probeVideo(context, it)
-                if (probe.isFailure) {
-                    processingMessage = "تعذر قراءة الفيديو"
-                    Toast.makeText(
-                        context,
-                        "تعذر قراءة الفيديو: ${probe.exceptionOrNull()?.message}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    processingStep = 0
-                    return@launch
-                }
-                probedInfo = probe.getOrThrow()
-                selectedVideoUri = it
-                viewModel.setDraftVideoUri(it.toString())
-                val thumbResult = ReelVideoTranscoder.generateThumbnail(context, it, 1f)
-                thumbnailUri = if (thumbResult.isSuccess) {
-                    Uri.fromFile(thumbResult.getOrThrow()).toString()
-                } else {
-                    it.toString()
-                }
-                val durationSec = probedInfo?.durationMs?.let { ms -> ms / 1000f } ?: 0f
-                if (durationSec > 0.5f) {
-                    val strip = mutableListOf<java.io.File>()
-                    for (fraction in listOf(0.05f, 0.3f, 0.5f, 0.7f, 0.92f)) {
-                        val r = ReelVideoTranscoder.generateThumbnailSmall(
-                            context, it, (durationSec * fraction).coerceAtLeast(0.1f)
-                        )
-                        if (r.isSuccess) strip += r.getOrThrow()
-                    }
-                    coverFrames = strip
-                    if (strip.isNotEmpty()) {
-                        selectedThumbnailIndex = (strip.size / 2).coerceAtMost(strip.lastIndex)
-                    }
-                } else {
-                    coverFrames = emptyList()
-                }
-                processingStep = 2
-                processingMessage = "جارٍ فحص المحتوى..."
-                runPublishInspection()
-            }
-        }
-    }
-    val scrollState = rememberScrollState()
-    val reelFilledSteps = (if (selectedVideoUri != null) 1 else 0) +
-        (if (reelTitle.isNotBlank()) 1 else 0) +
-        (if (processingStep >= 3 && !moderationRejected) 1 else 0)
+
     Scaffold(
-        containerColor = LocalAppColors.current.background,
+        containerColor = colors.background,
         topBar = {
-            ReelEditorTopBar(
-                onBack = {
-                    onCancel()
-                },
-                filledSteps = reelFilledSteps,
-                processingStep = processingStep
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onCancel) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = colors.onBackground)
+                }
+                Text(
+                    "نشر ريلز",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onBackground
+                )
+            }
         },
         bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (isPublishing) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(LocalAppColors.current.surface.copy(alpha = 0.95f))
-                            .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
-                        ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = processingMessage.ifBlank { "جاري النشر…" },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LocalAppColors.current.onBackground
-                            )
-                        }
-                        val realProgress = reelUploadState?.progress?.coerceIn(0.02f, 1f) ?: 0.05f
-                        LinearProgressIndicator(
-                            progress = { realProgress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp)),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = LocalAppColors.current.border
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (publishing) {
+                    LinearProgressIndicator(
+                        progress = { overallProgress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "$stageLabel ${(overallProgress * 100).toInt()}%",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceMuted,
+                            modifier = Modifier.weight(1f)
                         )
+                        TextButton(onClick = { publishJob?.cancel() }) {
+                            Text("إلغاء")
+                        }
                     }
                 }
-            ReelPublishBar(
-                visible = selectedVideoUri != null,
-                isLoading = isPublishing,
-                onPublish = {
-                    if (moderationRejected) {
-                        Toast.makeText(context, "المحتوى مرفوض — يرجى تعديل العنوان أو الوصف", Toast.LENGTH_SHORT).show()
-                        return@ReelPublishBar
-                    }
-                    if (isPublishing) return@ReelPublishBar
-                    if (processingStep in 1..2) {
-                        Toast.makeText(context, "الفحص لا يزال جارياً — انتظر انتهاءه", Toast.LENGTH_SHORT).show()
-                        return@ReelPublishBar
-                    }
-                    if (processingStep == 0) {
-                        processingStep = 2
-                        processingMessage = "جارٍ فحص المحتوى..."
-                        runPublishInspection(onAccepted = { launchReelPublish() })
-                        return@ReelPublishBar
-                    }
-                    launchReelPublish()
+                if (errorText != null) {
+                    Text(
+                        errorText.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
-            )
+                PrimaryButton(
+                    text = "نشر الريلز",
+                    onClick = { publish() },
+                    enabled = canPublish,
+                    icon = Icons.Filled.Publish,
+                    isLoading = publishing,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     ) { padding ->
@@ -429,866 +351,121 @@ fun ReelEditorScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Spacer(Modifier.height(4.dp))
-            ReelSectionCard(
-                number = "1",
-                title = "فيديو الريلز",
-                subtitle = "MP4 / MOV — ضغط تلقائي 720p",
-                index = 0
-            ) {
-                val previewUri = selectedVideoUri
-                if (previewUri == null) {
-                    VideoPickerCard(
-                        onPickVideo = { videoPickerLauncher.launch("video/*") }
-                    )
-                } else {
-                    VideoPreviewCard(
-                    videoUri = previewUri,
-                    processingStep = processingStep,
-                    processingMessage = processingMessage,
-                    compressProgress = compressProgress,
-                    isCompressing = isCompressing,
-                    wasReencoded = wasReencoded,
-                    savedPercent = savedPercent,
-                    probedInfo = probedInfo,
-                    selectedThumbnailIndex = selectedThumbnailIndex,
-                    coverFrames = coverFrames,
-                    onThumbnailSelected = { idx ->
-                        selectedThumbnailIndex = idx
-                        coverFrames.getOrNull(idx)?.let { f -> thumbnailUri = Uri.fromFile(f).toString() }
-                    },
-                    onChangeVideo = {
-                        selectedVideoUri = null
-                        viewModel.setDraftVideoUri(null)
-                        processingStep = 0
-                        processingMessage = ""
-                        reelTitle = ""
-                        reelDescription = ""
-                        reelHashtags = ""
-                        linkedProductId = ""
-                        customThumbnailUri = null
-                        customAudioUri = null
-                        thumbnailUri = null
-                        probedInfo = null
-                        coverFrames = emptyList()
-                        selectedThumbnailIndex = 0
-                    }
-                        )
-                }
-            }
-            AnimatedVisibility(
-                visible = selectedVideoUri != null && processingStep >= 1,
-                enter = fadeIn() + slideInVertically(initialOffsetY = { it })
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    ReelSectionCard(
-                        number = "2",
-                        title = "التفاصيل",
-                        subtitle = "العنوان والوصف والهاشتاقات",
-                        index = 1
-                    ) {
-                    GsTextField(
-                        value = reelTitle,
-                        onValueChange = { reelTitle = it; invalidateModerationVerdict() },
-                        label = "عنوان الريلز",
-                        placeholder = "مثال: أجمل قفطان مغربي لموسم 2026",
-                        leadingIcon = Icons.Default.Title
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "الوصف",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LocalAppColors.current.onSurfaceMuted
-                            )
-                            if (isGeneratingDescription) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(12.dp),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        strokeWidth = 2.dp
-                                    )
-                                    Text(
-                                        text = "الذكاء الاصطناعي يكتب...",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.clickable {
-                                        if (reelTitle.isBlank()) {
-                                            Toast.makeText(context, "اكتب العنوان أولاً", Toast.LENGTH_SHORT).show()
-                                            return@clickable
-                                        }
-                                        coroutineScope.launch {
-                                            isGeneratingDescription = true
-                                            viewModel.inspectAndGenerateAd(
-                                                title = reelTitle,
-                                                category = "منتجات",
-                                                desc = reelDescription
-                                            ) { isSafe, reason, description ->
-                                                if (isSafe && description.isNotBlank()) {
-                                                    reelDescription = description
-                                                    invalidateModerationVerdict()
-                                                } else if (!isSafe) {
-                                                    Toast.makeText(context, "تعذر التوليد: $reason", Toast.LENGTH_SHORT).show()
-                                                }
-                                                isGeneratingDescription = false
-                                            }
-                                        }
-                                    }
-                                ) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                    Text(
-                                        text = "توليد بالذكاء الاصطناعي",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
-                        GsTextField(
-                            value = reelDescription,
-                            onValueChange = { reelDescription = it; invalidateModerationVerdict() },
-                            placeholder = "اكتب وصفاً جذاباً للريلز...",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .bringIntoViewRequester(bringIntoViewRequester)
-                                .onFocusEvent { if (it.isFocused) coroutineScope.launch { try { bringIntoViewRequester.bringIntoView() } catch (_: Exception) {} } },
-                            singleLine = false,
-                            minHeight = 130.dp,
-                            maxLines = 6
-                        )
-                    }
-                    GsTextField(
-                        value = reelHashtags,
-                        onValueChange = { reelHashtags = it },
-                        label = "الهاشتاقات",
-                        placeholder = "#GhassanStore #المغرب",
-                        leadingIcon = Icons.Default.Tag
-                    )
-                    }
-                    ReelSectionCard(
-                        number = "3",
-                        title = "الغلاف والربط",
-                        subtitle = "صورة الغلاف والصوت والمنتج (اختياري)",
-                        index = 2
-                    ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(100.dp)
-                                .clip(RoundedCornerShape(AppRadius.md))
-                                .background(LocalAppColors.current.surfaceVariant)
-                                .border(1.dp, if (customThumbnailUri != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
-                                .clickable { imagePickerLauncher.launch("image/*") },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val previewThumbnailUri = customThumbnailUri
-                            if (previewThumbnailUri != null) {
-                                AsyncImage(
-                                    model = com.example.core.util.MediaUtils.resolveMediaUrl(previewThumbnailUri),
-                                    contentDescription = "صورة مصغّرة مخصّصة",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Text("صورة الغلاف", color = LocalAppColors.current.onSurfaceMuted, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(100.dp)
-                                .clip(RoundedCornerShape(AppRadius.md))
-                                .background(LocalAppColors.current.surfaceVariant)
-                                .border(1.dp, if (customAudioUri != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.border, RoundedCornerShape(AppRadius.md))
-                                .clickable { audioPickerLauncher.launch("audio/*") },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (customAudioUri != null) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = LocalAppColors.current.success)
-                                    Text("تم إرفاق الصوت", color = LocalAppColors.current.success, style = MaterialTheme.typography.labelSmall)
-                                }
-                            } else {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Icon(Icons.Default.Audiotrack, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Text("إرفاق صوت/موسيقى", color = LocalAppColors.current.onSurfaceMuted, style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                    }
-                    var productDropdownExpanded by remember { mutableStateOf(false) }
-                    val selectedProduct = sellerProducts.find { it.id == linkedProductId }
-                    ExposedDropdownMenuBox(
-                        expanded = productDropdownExpanded,
-                        onExpandedChange = { productDropdownExpanded = it }
-                    ) {
-                        OutlinedTextField(
-                            value = selectedProduct?.title ?: "بدون منتج (اضغط للاختيار)",
-                            onValueChange = {},
-                            readOnly = true,
-                            label = { Text("ربط بمنتج (اختياري)") },
-                            leadingIcon = { Icon(Icons.Default.Link, null, tint = MaterialTheme.colorScheme.primary) },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = productDropdownExpanded) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-                            shape = RoundedCornerShape(AppRadius.md),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = LocalAppColors.current.border,
-                                focusedLabelColor = MaterialTheme.colorScheme.primary,
-                                focusedTextColor = LocalAppColors.current.onBackground,
-                                unfocusedTextColor = LocalAppColors.current.onBackground,
-                                cursorColor = MaterialTheme.colorScheme.primary,
-                                focusedContainerColor = LocalAppColors.current.surface,
-                                unfocusedContainerColor = LocalAppColors.current.surface
-                            )
-                        )
-                        ExposedDropdownMenu(
-                            expanded = productDropdownExpanded,
-                            onDismissRequest = { productDropdownExpanded = false },
-                            containerColor = LocalAppColors.current.surfaceHigh
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("بدون منتج", color = LocalAppColors.current.onBackground) },
-                                onClick = { linkedProductId = ""; productDropdownExpanded = false }
-                            )
-                            sellerProducts.forEach { product ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            AsyncImage(
-                                                model = product.logoUri.ifBlank { product.imagesUris.split(",").firstOrNull() },
-                                                contentDescription = null,
-                                                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(LocalAppColors.current.surfaceVariant),
-                                                contentScale = ContentScale.Crop
-                                            )
-                                            Column {
-                                                Text(product.title, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-                                                Text(formatPrice(product.price, product.currency), color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
-                                            }
-                                        }
-                                    },
-                                    onClick = { linkedProductId = product.id; productDropdownExpanded = false }
-                                )
-                            }
-                        }
-                    }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(96.dp))
-        }
-    }
-    if (showRejectionDialog) {
-        AlertDialog(
-            onDismissRequest = { showRejectionDialog = false },
-            icon = {
-                Icon(
-                    Icons.Default.Block,
-                    contentDescription = "تم رفض المحتوى",
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(32.dp)
-                )
-            },
-            title = {
-                Text(
-                    "تم رفض المحتوى",
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.error
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "لا يمكن نشر هذا الريلز لأن المحتوى لا يتوافق مع سياسة GhassanStore.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    if (aiRejectionReason.isNotBlank()) {
-                        Text(
-                            text = "السبب: $aiRejectionReason",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LocalAppColors.current.onSurfaceMuted
-                        )
-                    }
-                    Text(
-                        text = "يرجى تعديل العنوان أو الوصف والمحاولة مجدداً.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalAppColors.current.warning
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showRejectionDialog = false
-                    moderationRejected = false
-                    processingStep = 1
-                    processingMessage = ""
-                }) {
-                    Text("تعديل وإعادة المحاولة", color = MaterialTheme.colorScheme.primary)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showRejectionDialog = false
-                    try {
-                        val uri = selectedVideoUri
-                        if (uri != null && uri.scheme == "file") {
-                            val path = uri.path
-                            if (path != null && path.startsWith(context.cacheDir.absolutePath)) {
-                                try { java.io.File(path).delete() } catch (_: Exception) {}
-                            }
-                        }
-                    } catch (_: Exception) {}
-                    try { viewModel.setDraftVideoUri(null) } catch (_: Exception) {}
-                    selectedVideoUri = null
-                    thumbnailUri = null
-                    reelTitle = ""
-                    reelDescription = ""
-                    aiRejectionReason = ""
-                    moderationRejected = false
-                    processingStep = 0
-                    processingMessage = ""
-                    onCancel()
-                }) {
-                    Text("حذف الفيديو والرجوع", color = MaterialTheme.colorScheme.error)
-                }
-            }
-        )
-    }
-}
-@Composable
-private fun ReelEditorTopBar(onBack: () -> Unit, filledSteps: Int, processingStep: Int) {
-    val steps = filledSteps.coerceIn(0, 3)
-    val colors = LocalAppColors.current
-    val statusText = when (processingStep) {
-        1 -> "الذكاء الاصطناعي يجهز الفيديو..."
-        2 -> "الذكاء الاصطناعي يفحص المحتوى..."
-        3 -> "تمت الموافقة — جاهز للنشر"
-        4 -> "المحتوى مرفوض — عدّل وحاول مجدداً"
-        else -> "صوّر • حرّر • انشر بجودة عالية"
-    }
-    Surface(
-        color = colors.surface,
-        shadowElevation = 2.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(colors.surfaceVariant, CircleShape)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        "رجوع",
-                        tint = colors.onSurface
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "استوديو الريلز",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = colors.onSurface
-                    )
-                    Text(
-                        statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (processingStep == 3) colors.success else colors.onSurfaceMuted,
-                        maxLines = 1
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Brand.copy(alpha = 0.14f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.MovieCreation,
-                            null,
-                            tint = BrandLight,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            "$steps/3",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = BrandLight
-                        )
-                    }
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                repeat(3) { i ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(
-                                if (i < steps) Brush.horizontalGradient(listOf(Brand, BrandLight))
-                                else Brush.horizontalGradient(listOf(colors.surfaceVariant, colors.surfaceVariant))
-                            )
-                    )
-                }
-            }
-        }
-    }
-}
-@Composable
-private fun ReelPublishBar(visible: Boolean, isLoading: Boolean, onPublish: () -> Unit) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
-        exit = fadeOut() + slideOutVertically(targetOffsetY = { it })
-    ) {
-        Surface(
-            color = LocalAppColors.current.background.copy(alpha = 0.96f),
-            tonalElevation = 8.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Button(
-                onClick = onPublish,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .imePadding()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .height(56.dp),
-                shape = MaterialTheme.shapes.medium,
-                enabled = !isLoading
-            ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(22.dp)
-                    )
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Send,
-                            null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            "نشر الريلز",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-@Composable
-private fun ReelSectionCard(
-    number: String,
-    title: String,
-    subtitle: String,
-    index: Int = 0,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { delay(index * 130L); visible = true }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(400)) + slideInVertically(tween(400)) { it / 4 }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(AppRadius.lg))
-                .background(LocalAppColors.current.surface)
-                .border(1.dp, LocalAppColors.current.border.copy(alpha = 0.6f), RoundedCornerShape(AppRadius.lg))
-                .padding(AppSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(
-                    modifier = Modifier.size(30.dp)
-                        .background(MaterialTheme.colorScheme.primary, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(number, color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium)
-                }
-                Column {
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = LocalAppColors.current.onBackground, fontWeight = FontWeight.Bold)
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = LocalAppColors.current.onSurfaceMuted)
-                }
-            }
-            HorizontalDivider(color = LocalAppColors.current.border.copy(alpha = 0.5f), thickness = 0.5.dp)
-            content()
-        }
-    }
-}
-@Composable
-private fun VideoPickerCard(onPickVideo: () -> Unit) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(270.dp)
-            .clickable { onPickVideo() },
-        shape = RoundedCornerShape(AppRadius.lg),
-        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surfaceVariant),
-        border = androidx.compose.foundation.BorderStroke(1.dp, LocalAppColors.current.border)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier.padding(AppSpacing.xl),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(84.dp)
-                        .background(MaterialTheme.colorScheme.primary, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.VideoLibrary,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(38.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(18.dp))
-                Text(
-                    text = "اختر فيديو الريلز",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = LocalAppColors.current.onBackground
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "9:16 • MP4 / MOV • ضغط ذكي تلقائي 720p",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalAppColors.current.onSurfaceMuted,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-    }
-}
-@Composable
-private fun VideoPreviewCard(
-    videoUri: Uri,
-    processingStep: Int,
-    processingMessage: String,
-    compressProgress: Float,
-    isCompressing: Boolean,
-    wasReencoded: Boolean,
-    savedPercent: Float,
-    probedInfo: ReelVideoTranscoder.VideoProbe?,
-    selectedThumbnailIndex: Int,
-    onThumbnailSelected: (Int) -> Unit,
-    onChangeVideo: () -> Unit,
-    coverFrames: List<java.io.File> = emptyList()
-) {
-    var previewView by remember { mutableStateOf<android.widget.VideoView?>(null) }
-    var previewVisible by remember { mutableStateOf(true) }
-    val previewLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
-    DisposableEffect(previewLifecycleOwner) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
-                runCatching { previewView?.pause() }
-            } else if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && previewVisible) {
-                runCatching { if (previewView?.isPlaying == false) previewView?.start() }
-            }
-        }
-        previewLifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { previewLifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    LaunchedEffect(previewVisible) {
-        val view = previewView ?: return@LaunchedEffect
-        runCatching {
-            if (previewVisible) {
-                if (!view.isPlaying) view.start()
-            } else {
-                view.pause()
-            }
-        }
-    }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(AppRadius.lg),
-        colors = CardDefaults.cardColors(containerColor = LocalAppColors.current.surface)
-    ) {
-        Column {
+            // Preview 9:16
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(280.dp)
-                    .clip(RoundedCornerShape(topStart = AppRadius.lg, topEnd = AppRadius.lg))
-                    .onGloballyPositioned { coordinates ->
-                        val rect = coordinates.boundsInWindow()
-                        previewVisible = rect.bottom > 0f &&
-                            rect.top < windowInfo.containerSize.height.toFloat()
-                    }
+                    .aspectRatio(9f / 16f)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color.Black)
+                    .border(1.dp, colors.border, RoundedCornerShape(20.dp))
             ) {
-                androidx.compose.ui.viewinterop.AndroidView(
-                    factory = { context ->
-                        android.widget.VideoView(context).apply {
-                            previewView = this
-                            setVideoURI(videoUri)
-                            setOnPreparedListener { mp ->
-                                mp.isLooping = true
-                                mp.setVolume(0f, 0f)
-                                if (previewVisible) start()
+                if (selectedVideoUri != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                this.player = player
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
                             }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    update = { view ->
-                        if (view.tag != videoUri) {
-                            view.tag = videoUri
-                            view.setVideoURI(videoUri)
-                            view.start()
-                        }
-                    },
-                    onRelease = { view ->
-                        try {
-                            view.stopPlayback()
-                            view.suspend()
-                        } catch (_: Exception) {}
-                    }
-                )
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(AppSpacing.sm)
-                        .heightIn(min = 48.dp)
-                        .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(AppRadius.sm))
-                        .clickable { onChangeVideo() }
-                        .padding(horizontal = AppSpacing.sm, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "تغيير",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
+                        },
+                        modifier = Modifier.fillMaxSize()
                     )
-                }
-                if (processingStep in 1..2) {
+                } else {
                     Column(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = processingMessage,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
-                        if (processingStep == 1 && !isCompressing) {
-                            LinearProgressIndicator(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp)),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = Color.White.copy(alpha = 0.2f)
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                progress = { compressProgress.coerceIn(0.05f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp)),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = Color.White.copy(alpha = 0.2f)
-                            )
-                        }
-                        if (isCompressing && compressProgress > 0f) {
-                            Text(
-                                text = "جاري الضغط: ${(compressProgress * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.9f)
-                            )
-                        }
-                    }
-                }
-                if (processingStep == 3) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(AppSpacing.sm)
-                            .background(LocalAppColors.current.success.copy(alpha = 0.9f), RoundedCornerShape(AppRadius.xs))
-                            .padding(horizontal = AppSpacing.sm, vertical = 4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = "أيقونة",
-                                tint = Color.White,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "جاهز للنشر",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
+                        Icon(Icons.Filled.Videocam, contentDescription = null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(48.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text("لم يتم اختيار فيديو بعد", color = Color.White.copy(alpha = 0.7f))
                     }
                 }
             }
-            AnimatedVisibility(visible = processingStep >= 1) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
-                    ) {
-                        Icon(
-                            imageVector = when {
-                                wasReencoded -> Icons.Default.Compress
-                                probedInfo != null -> Icons.Default.HourglassEmpty
-                                else -> Icons.Default.CheckCircle
-                            },
-                            contentDescription = null,
-                            tint = if (wasReencoded || probedInfo != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.success,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (wasReencoded)
-                                "تم الضغط عند النشر: 720p — وفّر ${savedPercent.toInt()}% من الحجم"
-                            else {
-                                val probe = probedInfo
-                                if (probe != null) "بانتظار الضغط عند النشر (${probe.width}x${probe.height})"
-                                else "اختر فيديو لعرض التفاصيل"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = if (wasReencoded || probedInfo != null) MaterialTheme.colorScheme.primary else LocalAppColors.current.success
-                        )
-                    }
-                    probedInfo?.let { probe ->
-                        if (probe.height > 0) {
-                            val ratio = probe.width.toFloat() / probe.height.toFloat()
-                            if (ratio < 0.45f || ratio > 0.65f) {
-                                Text(
-                                    text = "تنبيه: هذا الفيديو ليس بنسبة 9:16 — سيظهر بأشرطة أو يُقصّ عند النشر. للنتائج الأفضل صوّر عمودياً.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                        if (probe.sizeBytes > 0) {
-                            val sizeMb = probe.sizeBytes / (1024.0 * 1024.0)
-                            Text(
-                                text = "الحجم الحالي: %.1f MB — سيتم ضغطه إلى 720p عند النشر".format(java.util.Locale.US, sizeMb),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LocalAppColors.current.onSurfaceMuted
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(AppSpacing.sm))
-                }
-            }
-            if (coverFrames.isNotEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = AppSpacing.lg, vertical = AppSpacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)
-                ) {
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AssistChip(
+                    onClick = { videoPicker.launch("video/*") },
+                    label = { Text(if (selectedVideoUri == null) "اختيار فيديو" else "تغيير الفيديو") },
+                    leadingIcon = { Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceVariant)
+                )
+                AssistChip(
+                    onClick = { thumbPicker.launch("image/*") },
+                    label = { Text(if (customThumbUri == null) "صورة غلاف" else "تغيير الغلاف") },
+                    leadingIcon = { Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    colors = AssistChipDefaults.assistChipColors(containerColor = colors.surfaceVariant)
+                )
+                if (probe != null) {
+                    val p = probe!!
+                    val dur = "%d:%02d".format(p.durationMs / 60000, (p.durationMs / 1000) % 60)
+                    val mb = "%.1f MB".format(p.sizeBytes / (1024.0 * 1024.0))
                     Text(
-                        text = "غلاف الريلز",
+                        "$dur • $mb • ${p.width}×${p.height}",
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = LocalAppColors.current.onBackground
+                        color = colors.onSurfaceMuted,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        coverFrames.forEachIndexed { idx, file ->
-                            Box(
-                                modifier = Modifier
-                                    .padding(2.dp)
-                                    .background(
-                                        if (idx == selectedThumbnailIndex) MaterialTheme.colorScheme.primary
-                                        else Color.Transparent,
-                                        RoundedCornerShape(AppRadius.sm)
-                                    )
-                                    .padding(2.dp)
-                                    .clip(RoundedCornerShape(AppRadius.sm))
-                                    .clickable { onThumbnailSelected(idx) }
-                            ) {
-                                AsyncImage(
-                                    model = file,
-                                    contentDescription = "غلاف الريلز رقم ${idx + 1}",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.width(54.dp).height(96.dp)
-                                )
-                            }
-                        }
-                    }
                 }
             }
+
+            if (!isProfessional && sessionUser != null) {
+                Text(
+                    "النشر متاح للحسابات التجارية فقط. فعّل الوضع الاحترافي من الإعدادات لنشر الريلز.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            GsTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = "عنوان الريلز",
+                placeholder = "عنوان قصير واضح",
+                leadingIcon = Icons.Filled.Add
+            )
+            GsTextField(
+                value = description,
+                onValueChange = { description = it },
+                label = "الوصف",
+                placeholder = "اكتب وصف الريلز…",
+                singleLine = false,
+                maxLines = 5
+            )
+            GsTextField(
+                value = hashtags,
+                onValueChange = { hashtags = it },
+                label = "هاشتاغ (اختياري)",
+                placeholder = "#GhassanStore #المغرب"
+            )
+
+            Text(
+                "منتج مرتبط (اختياري)",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurfaceMuted
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = linkedProductId.isEmpty(),
+                        onClick = { linkedProductId = "" },
+                        label = { Text("بدون منتج") }
+                    )
+                }
+                items(sellerProducts, key = { it.id }) { product ->
+                    FilterChip(
+                        selected = linkedProductId == product.id,
+                        onClick = { linkedProductId = product.id },
+                        label = { Text(product.title, maxLines = 1) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

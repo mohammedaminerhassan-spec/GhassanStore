@@ -3,10 +3,6 @@ import com.example.data.ai.dto.*
 import retrofit2.Response
 import retrofit2.http.*
 interface AiApiService {
-    @POST("api/v1/moderation/check")
-    suspend fun moderateContentJson(
-        @Body request: com.example.data.ai.dto.ModerationCheckRequest
-    ): Response<com.example.data.ai.dto.ContentModerationResponseDto>
     @GET("api/v1/analytics/overview")
     suspend fun getDashboardOverview(
         @Query("period") period: String = "week"
@@ -30,12 +26,6 @@ interface AiApiService {
         @Query("offset") offset: Int = 0,
         @Query("cursor") cursor: String? = null
     ): Response<MessagesListResponseDto>
-    @Multipart
-    @POST("api/v1/media/upload")
-    suspend fun uploadMedia(
-        @Query("type") type: String = "product",
-        @Part file: okhttp3.MultipartBody.Part
-    ): Response<MediaUploadResponseDto>
     @POST("api/v1/media/presign")
     suspend fun presignMedia(
         @Body request: PresignMediaRequestDto
@@ -121,6 +111,10 @@ interface AiApiService {
         @Query("page") page: Int? = null,
         @Query("limit") limit: Int = 50
     ): Response<MerchantsListResponseDto>
+    @GET("api/v1/users/{id}")
+    suspend fun getUserById(
+        @Path("id") userId: String
+    ): Response<com.example.data.ai.dto.MerchantSyncDto>
     @POST("api/v1/users/follow")
     suspend fun followUser(
         @Body request: FollowRequestDto

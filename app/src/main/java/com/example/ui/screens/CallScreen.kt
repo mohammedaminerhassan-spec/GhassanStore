@@ -142,6 +142,8 @@ fun CallScreen(
             chatViewModel.endCallAsync(cid)
         }
         CallSession.clearIncoming(callId)
+        CallSession.setCallActive(false)
+        com.example.data.websocket.CallForegroundService.stop(context.applicationContext)
         onEndCall()
     }
 
@@ -164,6 +166,12 @@ fun CallScreen(
     }
     LaunchedEffect(Unit) {
         if (!permGranted) permissionLauncher.launch(requiredPerms)
+        CallSession.setCallActive(true)
+    }
+    LaunchedEffect(permGranted) {
+        if (permGranted) {
+            com.example.data.websocket.CallForegroundService.start(context.applicationContext, isVideo)
+        }
     }
 
     val bridge: CallJavascriptBridge = remember<CallJavascriptBridge> {
@@ -251,7 +259,8 @@ fun CallScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(permGranted, pageLoaded) {
+        if (!permGranted || !pageLoaded) return@LaunchedEffect
         delay(45_000)
         if (!connected && !ended) finish()
     }
@@ -274,6 +283,8 @@ fun CallScreen(
                 if (cid > 0L) chatViewModel.endCallAsync(cid)
                 CallSession.clearIncoming(callId)
             }
+            CallSession.setCallActive(false)
+            com.example.data.websocket.CallForegroundService.stop(context.applicationContext)
             webView.post {
                 try { webView.destroy() } catch (_: Exception) {}
             }
@@ -505,9 +516,11 @@ fun IncomingCallOverlay(
                             .background(LocalAppColors.current.success)
                             .clickable {
                                 scope.launch {
-                                    chatViewModel.respondCall(session.callId.toLongOrNull() ?: 0L, "accept")
+                                    val ok = chatViewModel.respondCall(session.callId.toLongOrNull() ?: 0L, "accept")
                                     CallSession.clearIncoming(session.callId)
-                                    onAccept(session)
+                                    // Only enter the call screen if the backend accepted
+                                    // (expired/rejected calls stay on the current screen).
+                                    if (ok) onAccept(session)
                                 }
                             },
                         contentAlignment = Alignment.Center
