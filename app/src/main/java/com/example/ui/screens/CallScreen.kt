@@ -92,6 +92,10 @@ private class CallJavascriptBridge(
     fun callEnded() = onCallEnded.invoke()
 }
 
+private fun installCallJavascriptBridge(webView: WebView, bridge: CallJavascriptBridge) {
+    webView.addJavascriptInterface(bridge, "AndroidBridge")
+}
+
 @Composable
 fun CallScreen(
     peerName: String,
@@ -160,7 +164,7 @@ fun CallScreen(
         if (!permGranted) permissionLauncher.launch(requiredPerms)
     }
 
-    val bridge = remember {
+    val bridge: CallJavascriptBridge = remember<CallJavascriptBridge> {
         CallJavascriptBridge(
             onSignal = { type, payload ->
                 scope.launch {
@@ -221,7 +225,7 @@ fun CallScreen(
 
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
             }
-            addJavascriptInterface(bridge, "AndroidBridge")
+            installCallJavascriptBridge(this, bridge)
         }
     }
 
