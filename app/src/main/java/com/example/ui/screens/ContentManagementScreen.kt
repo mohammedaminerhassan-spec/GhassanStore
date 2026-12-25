@@ -526,7 +526,7 @@ private fun SimpleAddProductSheet(
             GsTextField(value = title, onValueChange = { title = it }, label = "اسم المنتج *", placeholder = "مثال: iPhone 15", leadingIcon = Icons.Default.ShoppingBag, modifier = Modifier.fillMaxWidth())
             ExposedDropdownMenuBox(expanded = categoryExpanded, onExpandedChange = { categoryExpanded = it }) {
                 OutlinedTextField(value = category, onValueChange = {}, readOnly = true, label = { Text("الفئة") }, leadingIcon = { Icon(Icons.Default.Category, null, tint = MaterialTheme.colorScheme.primary) },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) }, modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable), shape = RoundedCornerShape(AppRadius.md), colors = gsTextFieldColors())
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) }, modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable), shape = RoundedCornerShape(AppRadius.md), colors = gsTextFieldColors())
                 ExposedDropdownMenu(expanded = categoryExpanded, onDismissRequest = { categoryExpanded = false }, containerColor = LocalAppColors.current.surfaceHigh) {
                     categories.forEach { cat -> DropdownMenuItem(text = { Text(cat, color = LocalAppColors.current.onBackground) }, onClick = { category = cat; categoryExpanded = false }) }
                 }
@@ -535,7 +535,7 @@ private fun SimpleAddProductSheet(
                 GsTextField(value = price, onValueChange = { price = it }, label = "السعر *", leadingIcon = Icons.Default.AttachMoney, modifier = Modifier.weight(1f))
                 ExposedDropdownMenuBox(expanded = currencyExpanded, onExpandedChange = { currencyExpanded = it }, modifier = Modifier.width(110.dp)) {
                     OutlinedTextField(value = currency, onValueChange = {}, readOnly = true, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = currencyExpanded) },
-                        modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable), shape = RoundedCornerShape(AppRadius.md), colors = gsTextFieldColors())
+                        modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable), shape = RoundedCornerShape(AppRadius.md), colors = gsTextFieldColors())
                     ExposedDropdownMenu(expanded = currencyExpanded, onDismissRequest = { currencyExpanded = false }, containerColor = LocalAppColors.current.surfaceHigh) {
                         currencies.forEach { curr -> DropdownMenuItem(text = { Text(curr, color = LocalAppColors.current.onBackground) }, onClick = { currency = curr; currencyExpanded = false }) }
                     }

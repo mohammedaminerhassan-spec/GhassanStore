@@ -399,7 +399,7 @@ fun AddProductScreen(
                                 readOnly = true,
                                 label = { Text("العملة") },
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = currencyExpanded) },
-                                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                                modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
                                 shape = RoundedCornerShape(AppRadius.md),
                                 colors = gsTextFieldColors()
                             )
@@ -428,7 +428,7 @@ fun AddProductScreen(
                             label = { Text("الفئة") },
                             leadingIcon = { Icon(Icons.Default.Category, null, tint = MaterialTheme.colorScheme.primary) },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryExpanded) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
                             shape = RoundedCornerShape(AppRadius.md),
                             colors = gsTextFieldColors()
                         )
@@ -524,7 +524,7 @@ fun AddProductScreen(
                             label = { Text("المنطقة التجارية") },
                             leadingIcon = { Icon(Icons.Default.Store, null, tint = MaterialTheme.colorScheme.primary) },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = zoneExpanded) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
                             shape = RoundedCornerShape(AppRadius.md),
                             colors = gsTextFieldColors()
                         )

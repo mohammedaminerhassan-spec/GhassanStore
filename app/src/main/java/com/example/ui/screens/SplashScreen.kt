@@ -36,7 +36,7 @@ fun SplashScreen(
         contentAlignment = Alignment.Center
     ) {
         Image(
-            painter = painterResource(id = com.example.R.drawable.ic_launcher_lockup),
+            painter = painterResource(id = com.example.R.drawable.app_launcher_art),
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize().padding(48.dp)
