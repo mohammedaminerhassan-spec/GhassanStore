@@ -6,6 +6,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.core.graphics.createBitmap
 object QrCodeUtils {
     suspend fun generateQrBitmap(content: String, size: Int = 512): Bitmap? =
         withContext(Dispatchers.IO) { generateQrBitmapBlocking(content, size) }
@@ -22,7 +23,7 @@ object QrCodeUtils {
                     pixels[y * size + x] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
                 }
             }
-            Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565).apply {
+            createBitmap(size, size, Bitmap.Config.RGB_565).apply {
                 setPixels(pixels, 0, size, 0, 0, size, size)
             }
         } catch (_: Exception) {

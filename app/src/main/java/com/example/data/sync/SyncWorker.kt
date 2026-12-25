@@ -7,6 +7,7 @@ import androidx.work.WorkerParameters
 import com.example.data.repository.ShopRepository
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
+import androidx.core.content.edit
 @HiltWorker
 class SyncWorker @AssistedInject constructor(
     @Assisted appContext: Context,
@@ -117,7 +118,7 @@ class SyncWorker @AssistedInject constructor(
                     secureStorage.putString(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN, legacy)
                 }.isSuccess
                 if (putOk) {
-                    try { prefs.edit().remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN).apply() } catch (_: Exception) {}
+                    try { prefs.edit { remove(com.example.core.security.StorageKeys.PENDING_FCM_TOKEN) } } catch (_: Exception) {}
                 }
             }
             legacy?.takeIf { it.isNotBlank() }
