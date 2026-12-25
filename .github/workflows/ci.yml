@@ -41,7 +41,7 @@ jobs:
             echo "Android sdkmanager was not found" >&2
             exit 1
           fi
-          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" --licenses < <(yes) >/dev/null
           "$SDKMANAGER" "platforms;android-37"
 
       - name: Prepare test configuration
