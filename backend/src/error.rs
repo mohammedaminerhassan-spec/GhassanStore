@@ -22,8 +22,6 @@ pub enum ApiError {
     NotImplemented(String),
     #[error("{0}")]
     BadGateway(String),
-    #[error("{0}")]
-    Unavailable(String),
     #[error(transparent)]
     Database(#[from] sqlx::Error),
     #[error(transparent)]
@@ -56,7 +54,6 @@ impl ResponseError for ApiError {
             ApiError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             ApiError::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
             ApiError::BadGateway(_) => StatusCode::BAD_GATEWAY,
-            ApiError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Database(err) => match err {
                 sqlx::Error::RowNotFound => StatusCode::NOT_FOUND,
                 sqlx::Error::PoolTimedOut
@@ -78,8 +75,7 @@ impl ResponseError for ApiError {
             | ApiError::UnsupportedMediaType(msg)
             | ApiError::RateLimited(msg)
             | ApiError::NotImplemented(msg)
-            | ApiError::BadGateway(msg)
-            | ApiError::Unavailable(msg) => msg.clone(),
+            | ApiError::BadGateway(msg) => msg.clone(),
             ApiError::Unauthorized => "unauthorized".to_string(),
             ApiError::Database(err) => match err {
                 sqlx::Error::RowNotFound => "not_found".to_string(),

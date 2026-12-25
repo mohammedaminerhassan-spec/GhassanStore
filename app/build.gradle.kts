@@ -84,6 +84,15 @@ android {
             keyPassword = System.getenv("KEY_PASSWORD")
                 ?: localProps.getProperty("KEY_PASSWORD", "")
         }
+        // Repo debug keystore: every debug build (local + CI) is signed with
+        // the SAME key, so the SHA-1/SHA-256 registered in Firebase always
+        // match. Standard Android debug passwords (public knowledge).
+        create("debugKey") {
+            storeFile = file("${rootProject.projectDir}/config/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
     buildTypes {
         release {
@@ -105,6 +114,7 @@ android {
                 ?: project.findProperty("DEBUG_BASE_URL")?.toString()
                 ?: "http://10.0.2.2:8080/"
             buildConfigField("String", "BASE_URL", "\"$debugUrl\"")
+            signingConfig = signingConfigs.getByName("debugKey")
         }
     }
     splits {

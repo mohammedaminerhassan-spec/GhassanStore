@@ -1,0 +1,55 @@
+{
+  "project_info": {
+    "project_number": "521281512081",
+    "project_id": "ghassanstore-b8408",
+    "storage_bucket": "ghassanstore-b8408.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:521281512081:android:4a20207d0d975169e11530",
+        "android_client_info": {
+          "package_name": "com.ghassanstore.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "521281512081-7lcq66h8l020joue694ibgutpm0ti6rq.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.ghassanstore.app",
+            "certificate_hash": "d1f72145e7b2896427834d0dd91acb64a1418358"
+          }
+        },
+        {
+          "client_id": "521281512081-koj056sifi57k4mq4v2ujefbiqaj20de.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.ghassanstore.app",
+            "certificate_hash": "a1b04c4b3a05e62a1283feaa4030b04c7c189519"
+          }
+        },
+        {
+          "client_id": "521281512081-p29kv6mitkjcvvpe89huaji0ohp2mkqd.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD_xY53U3BpzNeXD4ZuYAJwzoGEeBwPbCg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "521281512081-p29kv6mitkjcvvpe89huaji0ohp2mkqd.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -5,6 +5,7 @@ on:
     branches: ['**']
   pull_request:
     branches: ['**']
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -20,6 +21,8 @@ jobs:
     timeout-minutes: 60
     env:
       HAS_RELEASE_SECRETS: ${{ secrets.GOOGLE_SERVICES_JSON_B64 != '' && secrets.KEYSTORE_B64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' && secrets.CERT_PINS != '' }}
+      # Debug APK built in CI targets the real server domain (device testing).
+      DEBUG_BASE_URL: https://api.ghassanstore.ma/
     steps:
       - uses: actions/checkout@v4
 
@@ -117,6 +120,21 @@ jobs:
       - name: Explain release verification was skipped
         if: ${{ env.HAS_RELEASE_SECRETS != 'true' }}
         run: echo "::warning::Release verification skipped; the debug build and tests were still executed."
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghassanstore-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
+
+      - name: Upload release APK artifacts
+        if: ${{ env.HAS_RELEASE_SECRETS == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghassanstore-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
 
   backend:
     name: Backend (Actix) release build + Docker
