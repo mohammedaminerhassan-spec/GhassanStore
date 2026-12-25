@@ -17,15 +17,15 @@
 }
 -if interface * { @retrofit2.http.* <methods>; }
 -keep,allowobfuscation interface <1>
--keepnames class com.example.data.ai.dto.**
--keepnames interface com.example.data.ai.remote.**
+-keepnames class com.ghassanstore.app.data.ai.dto.**
+-keepnames interface com.ghassanstore.app.data.ai.remote.**
 -keep class * implements com.squareup.moshi.JsonAdapter { *; }
 -keep @com.squareup.moshi.JsonClass class * { *; }
 -keep class kotlin.Metadata { *; }
 -dontwarn org.jetbrains.annotations.**
 -dontwarn kotlin.reflect.**
 -dontwarn kotlin.Unit
--keepnames class com.example.data.database.**
+-keepnames class com.ghassanstore.app.data.database.**
 -keepclassmembers class * extends androidx.room.RoomDatabase {
     abstract <methods>;
 }
@@ -50,10 +50,10 @@
 }
 -keep class dagger.hilt.android.internal.lifecycle.** { *; }
 -keep class dagger.internal.DoubleCheck { *; }
--keepclassmembers class com.example.** {
+-keepclassmembers class com.ghassanstore.app.** {
     *** Companion;
 }
--keep class com.example.app.GhassanStoreApplication { *; }
+-keep class com.ghassanstore.app.app.GhassanStoreApplication { *; }
 -keep class * implements android.os.Parcelable { *; }
 -keep class * extends androidx.fragment.app.Fragment { *; }
 -keepclassmembers enum * { *; }
@@ -73,10 +73,10 @@
     public static int i(...);
     public static int w(...);
 }
--keep class com.example.core.security.** { *; }
+-keep class com.ghassanstore.app.core.security.** { *; }
 -keepclassmembers class * {
     @kotlin.coroutines.jvm.internal.DebugMetadata *;
 }
 -dontwarn kotlinx.coroutines.**
--keep class com.example.BuildConfig { *; }
+-keep class com.ghassanstore.app.BuildConfig { *; }
 -dontwarn com.google.android.gms.internal.location.zze

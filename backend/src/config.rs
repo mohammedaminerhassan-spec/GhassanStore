@@ -32,8 +32,6 @@ pub struct Config {
     pub paypal_yearly_amount: String,
     pub paypal_currency: String,
     pub trust_proxy_headers: bool,
-    pub agora_app_id: Option<String>,
-    pub agora_app_certificate: Option<String>,
     pub turn_urls: Vec<String>,
     pub turn_user: Option<String>,
     pub turn_pass: Option<String>,
@@ -157,8 +155,6 @@ impl Config {
             paypal_yearly_amount: env_or("PAYPAL_YEARLY_AMOUNT", "49.99"),
             paypal_currency: env_or("PAYPAL_CURRENCY", "USD"),
             trust_proxy_headers: env_bool("TRUST_PROXY_HEADERS", false),
-            agora_app_id: env_opt("AGORA_APP_ID"),
-            agora_app_certificate: env_opt("AGORA_APP_CERTIFICATE"),
             turn_urls: env_opt("TURN_URLS")
                 .map(|raw| {
                     raw.split(',')
@@ -171,7 +167,7 @@ impl Config {
             turn_pass: env_opt("TURN_PASS"),
             facebook_app_id: env_opt("FACEBOOK_APP_ID"),
             facebook_app_secret: env_opt("FACEBOOK_APP_SECRET"),
-            android_package_name: env_or("ANDROID_PACKAGE_NAME", "com.example.ghassanstore"),
+            android_package_name: env_or("ANDROID_PACKAGE_NAME", "com.ghassanstore.app"),
             android_sha256_fingerprint: env_or("ANDROID_SHA256_FINGERPRINT", ""),
             resend_api_key: env_opt("RESEND_API_KEY"),
             resend_from_email: env_or(

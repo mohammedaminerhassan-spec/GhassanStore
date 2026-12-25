@@ -1,0 +1,929 @@
+package com.ghassanstore.app.ui.navigation
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.ghassanstore.app.data.database.ProductEntity
+import com.ghassanstore.app.data.database.ReelEntity
+import com.ghassanstore.app.ui.components.AppSpacing
+import com.ghassanstore.app.ui.components.AppRadius
+import com.ghassanstore.app.ui.components.GsBadge
+import com.ghassanstore.app.ui.components.liquidGlass
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import com.ghassanstore.app.ui.screens.*
+import com.ghassanstore.app.ui.theme.*
+import com.ghassanstore.app.ui.viewmodel.AuthViewModel
+import com.ghassanstore.app.ui.viewmodel.ProductViewModel
+import com.ghassanstore.app.ui.viewmodel.ReelViewModel
+import com.ghassanstore.app.ui.viewmodel.AIViewModel
+import com.ghassanstore.app.ui.viewmodel.ProfileViewModel
+import com.ghassanstore.app.ui.viewmodel.ChatViewModel
+import com.ghassanstore.app.ui.viewmodel.NotificationViewModel
+import com.ghassanstore.app.core.localization.AppLanguage
+import com.ghassanstore.app.core.localization.Localization
+import com.ghassanstore.app.ui.navigation.components.DrawerContent
+import com.ghassanstore.app.ui.navigation.components.AddProductBottomSheet
+import kotlinx.coroutines.launch
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.core.content.edit
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppNavigation() {
+    val authViewModel: AuthViewModel = hiltViewModel()
+    val navController = rememberNavController()
+    val user by authViewModel.currentUser.collectAsStateWithLifecycle()
+    val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
+    val isDarkTheme by authViewModel.isDarkTheme.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val hasSeenIntro by produceState<Boolean?>(initialValue = null) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            context.getSharedPreferences("ghassan_intro_prefs", Context.MODE_PRIVATE)
+                .getBoolean("has_seen_intro_splash", false)
+        }
+    }
+    var splashDismissed by rememberSaveable { mutableStateOf(false) }
+    val showIntroSplash = hasSeenIntro == false && !splashDismissed
+    val introPrefs = remember { context.getSharedPreferences("ghassan_intro_prefs", Context.MODE_PRIVATE) }
+    val sessionResolved by authViewModel.sessionResolved.collectAsStateWithLifecycle()
+    var settleTimedOut by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(6000)
+        settleTimedOut = true
+    }
+    val sessionSettled = sessionResolved || settleTimedOut
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (showIntroSplash || hasSeenIntro == null || !sessionSettled) {
+        if (showIntroSplash) {
+        SplashScreen(
+            onVideoEnd = {
+                introPrefs.edit { putBoolean("has_seen_intro_splash", true) }
+                splashDismissed = true
+            },
+            onLoginClick = {
+                introPrefs.edit { putBoolean("has_seen_intro_splash", true) }
+                splashDismissed = true
+            }
+        )
+        } else {
+            Box(
+                modifier = Modifier.fillMaxSize().background(LocalAppColors.current.background),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    com.ghassanstore.app.ui.components.AppLogoMini(size = 72.dp, corner = 20.dp)
+                    Text(
+                        text = "جاري تحميل الجلسة…",
+                        color = LocalAppColors.current.onSurfaceMuted,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    CircularProgressIndicator(color = BrandLight)
+                }
+            }
+        }
+    } else {
+        val chatViewModel: ChatViewModel = hiltViewModel()
+        val notificationViewModel: NotificationViewModel = hiltViewModel()
+        val shopViewModel: com.ghassanstore.app.ui.viewmodel.ShopViewModel = hiltViewModel()
+        val notifications by notificationViewModel.notifications.collectAsStateWithLifecycle()
+        val unreadNotifCount by remember {
+            derivedStateOf { notifications.count { !it.isRead } }
+        }
+        fun navigateSingle(route: String) {
+            navController.navigate(route) { launchSingleTop = true }
+        }
+        var showAddDialog by rememberSaveable { mutableStateOf(false) }
+        val drawerBackStackEntry by navController.currentBackStackEntryAsState()
+        val drawerRoute = drawerBackStackEntry?.destination?.route
+        val drawerEnabled = user != null && drawerRoute == Screen.Home.route
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = drawerEnabled,
+            drawerContent = {
+                ModalDrawerSheet(
+                    drawerContainerColor = LocalAppColors.current.surface,
+                    drawerContentColor = LocalAppColors.current.onBackground,
+                    modifier = Modifier.width(300.dp)
+                ) {
+                    DrawerContent(
+                        authViewModel = authViewModel,
+                        user = user,
+                        lang = lang,
+                        navController = navController,
+                        unreadNotifCount = unreadNotifCount,
+                        onCloseDrawer = { scope.launch { drawerState.close() } },
+                        onShowPrivacy = { navController.navigate(Screen.PrivacyPolicy.route) },
+                        onLoginClick = { navigateSingle(Screen.Login.route) },
+                        context = context
+                    )
+                }
+            }
+        ) {
+            val navBackStackEntry by navController.currentBackStackEntryAsState()
+            val currentRoute = navBackStackEntry?.destination?.route
+            val bottomBarRoutes = remember {
+                setOf(
+                    Screen.Home.route,
+                    Screen.Explore.route,
+                    Screen.Merchants.route,
+                    Screen.Dashboard.route,
+                    Screen.Profile.route
+                )
+            }
+            val showBar = user != null && currentRoute in bottomBarRoutes
+            Scaffold(
+                containerColor = LocalAppColors.current.background,
+                bottomBar = {
+                    AnimatedVisibility(
+                        visible = showBar,
+                        enter = slideInVertically(
+                            initialOffsetY = { it },
+                            animationSpec = androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                        ) + fadeIn(animationSpec = androidx.compose.animation.core.tween(200)),
+                        exit = slideOutVertically(
+                            targetOffsetY = { it },
+                            animationSpec = androidx.compose.animation.core.tween(180, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                        ) + fadeOut(animationSpec = androidx.compose.animation.core.tween(140))
+                    ) {
+                        AppBottomNavigation(
+                            navController = navController,
+                            currentRoute = currentRoute,
+                            lang = lang,
+                            isProfessional = user?.isProfessional == true,
+                            onAddClick = { showAddDialog = true }
+                        )
+                    }
+                }
+            ) { innerPadding ->
+                if (showAddDialog) {
+                    AddProductBottomSheet(navController = navController, onDismiss = { showAddDialog = false })
+                }
+                val startDestination = if (!sessionResolved) Screen.Login.route
+                    else if (user == null) Screen.Login.route else Screen.Home.route
+                fun isPublicRoute(route: String?): Boolean {
+                    if (route == null) return true
+                    if (route == Screen.Login.route) return true
+                    if (route.startsWith("forgot_password")) return true
+                    if (route.startsWith("privacy_policy")) return true
+                    if (route.startsWith("email_verification")) return true
+                    return false
+                }
+LaunchedEffect(user, currentRoute) {
+                        if (user == null) {
+                            if (currentRoute != null && !isPublicRoute(currentRoute) && currentRoute != Screen.Login.route) {
+                                navController.navigate(Screen.Login.route) {
+                                    popUpTo(navController.graph.id) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            }
+                        } else if (user?.isProfessional == false && currentRoute in setOf(
+                                Screen.AddProduct.route,
+                                Screen.ReelEditor.route,
+                                Screen.ContentManagement.route,
+                                Screen.Dashboard.route
+                            )) {
+                            // Publishing/mercantile areas are professional-only.
+                            navController.navigate(Screen.ProfessionalMode.route) {
+                                launchSingleTop = true
+                            }
+                        } else if (currentRoute == Screen.Login.route) {
+                            navController.navigate(Screen.Home.route) {
+                                popUpTo(Screen.Login.route) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                LaunchedEffect(user?.id) {
+                    if (user == null) authViewModel.clearResults()
+                }
+                LaunchedEffect(user?.id) {
+                    if (user != null) notificationViewModel.fetchNotifications()
+                }
+                val deepLink by com.ghassanstore.app.data.push.DeepLinkManager.pending.collectAsStateWithLifecycle()
+                LaunchedEffect(deepLink, user?.id) {
+                    val target = deepLink ?: return@LaunchedEffect
+                    val currentUser = user ?: return@LaunchedEffect
+                    val navigated = try {
+                        when (target) {
+                            is com.ghassanstore.app.data.push.DeepLinkManager.Target.Follow -> {
+                                val uid = target.userId
+                                if (uid == currentUser.id) navigateSingle(Screen.Profile.route)
+                                else navigateSingle(Screen.MerchantProfile.createRoute(uid))
+                            }
+                            is com.ghassanstore.app.data.push.DeepLinkManager.Target.Reel ->
+                                navigateSingle(Screen.ReelView.createRoute(target.reelId))
+                            is com.ghassanstore.app.data.push.DeepLinkManager.Target.Product ->
+                                navigateSingle(Screen.ProductDetails.createRoute(target.productId))
+                            is com.ghassanstore.app.data.push.DeepLinkManager.Target.Chat ->
+                                navigateSingle(Screen.Chat.createRoute(target.conversationId))
+                            is com.ghassanstore.app.data.push.DeepLinkManager.Target.Orders ->
+                                navigateSingle(Screen.Orders.route)
+                        }
+                        true
+                    } catch (e: Exception) {
+                        android.util.Log.e("AppNavigation", "Failed to navigate deep link: $target", e)
+                        false
+                    }
+                    if (navigated) com.ghassanstore.app.data.push.DeepLinkManager.consume()
+                }
+                val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                val dir = if (isRtl) -1 else 1
+                val screenSpring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntOffset>(
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy
+                )
+                val fadeSpring = androidx.compose.animation.core.spring<Float>(
+                    stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                    dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy
+                )
+                NavHost(
+                        navController = navController,
+                        startDestination = startDestination,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(
+                                top = innerPadding.calculateTopPadding(),
+                                bottom = if (showBar) innerPadding.calculateBottomPadding() else 0.dp
+                            ),
+                        enterTransition = {
+                            slideInHorizontally(initialOffsetX = { dir * (it / 5) }, animationSpec = screenSpring) +
+                            fadeIn(animationSpec = fadeSpring)
+                        },
+                        exitTransition = {
+                            slideOutHorizontally(targetOffsetX = { -dir * (it / 5) }, animationSpec = screenSpring) +
+                            fadeOut(animationSpec = fadeSpring)
+                        },
+                        popEnterTransition = {
+                            slideInHorizontally(initialOffsetX = { -dir * (it / 5) }, animationSpec = screenSpring) +
+                            fadeIn(animationSpec = fadeSpring)
+                        },
+                        popExitTransition = {
+                            slideOutHorizontally(targetOffsetX = { dir * (it / 5) }, animationSpec = screenSpring) +
+                            fadeOut(animationSpec = fadeSpring)
+                        }
+                    ) {
+                    composable(Screen.Home.route) {
+                        HomeScreen(
+                            authViewModel = authViewModel,
+                            onNavigateToChat = { navController.navigate(Screen.Messages.route) },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            },
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOrdersClick = { navigateSingle(Screen.Orders.route) },
+                            onOpenCategories = { navigateSingle(Screen.CategoriesBrowser.route) }
+                        )
+                    }
+                    composable(Screen.Login.route) {
+                        LoginScreen(
+                            authViewModel = authViewModel,
+                            onLoginSuccess = {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(Screen.Login.route) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onNavigateToForgotPassword = { email ->
+                                navigateSingle(Screen.ForgotPassword.createRoute(email))
+                            },
+                            onOpenPrivacy = {
+                                navController.navigate(Screen.PrivacyPolicy.route)
+                            }
+                        )
+                    }
+                    composable(
+                        route = Screen.ForgotPassword.route,
+                        arguments = listOf(
+                            androidx.navigation.navArgument("email") {
+                                type = androidx.navigation.NavType.StringType
+                                defaultValue = ""
+                            }
+                        )
+                    ) { backStackEntry ->
+                        val email = backStackEntry.arguments?.getString("email") ?: ""
+                        ForgotPasswordScreen(
+                            email = email,
+                            authViewModel = authViewModel,
+                            onBack = { navController.popBackStack() },
+                            onResetComplete = {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(Screen.Login.route) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+                    composable(Screen.Explore.route) {
+                        ExploreScreen(
+                            viewModel = shopViewModel,
+                            authViewModel = authViewModel,
+                            lang = lang,
+                            onNavigateToProfile = { merchantId ->
+                                if (merchantId == user?.id) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                } else {
+                                    navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                }
+                            },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            }
+                        )
+                    }
+                    composable(Screen.Dashboard.route) {
+                        DashboardScreen(
+                            authViewModel = authViewModel,
+                            onNavigateToContentManagement = { navController.navigate(Screen.ContentManagement.route) },
+                            onOpenProduct = { navController.navigate(Screen.ProductDetails.createRoute(it)) },
+                            onOpenReel = { navController.navigate(Screen.ReelView.createRoute(it)) }
+                        )
+                    }
+                    composable(Screen.ContentManagement.route) {
+                        ContentManagementScreen(
+                            onBack = { navController.popBackStack() },
+                            onNavigateToReelEditor = { navController.navigate(Screen.ReelEditor.route) },
+                            initialOpenAddProduct = false,
+                            onPublishSuccess = {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true; inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onNavigateToAddProduct = { navigateSingle(Screen.AddProduct.route) }
+                        )
+                    }
+                    composable(Screen.AddProduct.route) {
+                        AddProductScreen(
+                            onBack = { navController.popBackStack() },
+                            onSuccess = {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true; inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+                    composable(Screen.Settings.route) {
+                        SettingsScreen(
+                            viewModel = shopViewModel,
+                            authViewModel = authViewModel,
+                            onNavigateToProfile = { navController.navigate(Screen.Profile.route) },
+                            onNavigateToSubscription = { navController.navigate(Screen.Subscription.route) },
+                            onNavigateToPrivacy = { navController.navigate(Screen.PrivacyPolicy.route) },
+                            onNavigateToAccountSettings = { navController.navigate(Screen.AccountSettings.route) },
+                            onNavigateToProfessionalMode = { navigateSingle(Screen.ProfessionalMode.route) }
+                        )
+                    }
+                    composable(Screen.ProfessionalMode.route) {
+                        ProfessionalModeScreen(
+                            authViewModel = authViewModel,
+                            onBack = { navController.popBackStack() },
+                            onActivated = {
+                                navController.popBackStack(Screen.Home.route, inclusive = false)
+                            }
+                        )
+                    }
+                    composable(Screen.AccountSettings.route) {
+                        AccountSettingsScreen(
+                            authViewModel = authViewModel,
+                            shopViewModel = shopViewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(Screen.Favorites.route) {
+                        FavoritesScreen(
+                            viewModel = shopViewModel,
+                            authViewModel = authViewModel,
+                            onNavigateBack = { navController.popBackStack() },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            },
+                            onReelClick = { reelId ->
+                                navController.navigate(Screen.ReelView.createRoute(reelId))
+                            }
+                        )
+                    }
+                    composable(Screen.Merchants.route) {
+                        MerchantsScreen(
+                            viewModel = shopViewModel,
+                            authViewModel = authViewModel,
+                            onMerchantClick = { merchantId ->
+                                if (merchantId == user?.id) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                } else {
+                                    navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                }
+                            }
+                        )
+                    }
+                    composable(Screen.Orders.route) {
+                        com.ghassanstore.app.ui.screens.OrdersScreen(
+                            onBack = { navController.popBackStack() },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            }
+                        )
+                    }
+                    composable(Screen.MerchantProfile.route) { backStackEntry ->
+                        val merchantId = backStackEntry.arguments?.getString("merchantId") ?: return@composable
+                        MerchantProfileScreen(
+                            merchantId = merchantId,
+                            shopViewModel = shopViewModel,
+                            authViewModel = authViewModel,
+                            onBack = { navController.popBackStack() },
+                            onNavigateToMessage = { conversationId, targetId, targetName, targetAvatar ->
+                                navController.navigate(Screen.Chat.createRoute(conversationId, targetId, targetName, targetAvatar))
+                            },
+                            onReelClick = { reelId ->
+                                navController.navigate(Screen.ReelView.createRoute(reelId))
+                            }
+                        )
+                    }
+                    composable(Screen.Profile.route) {
+                        ProfileScreen(
+                            authViewModel = authViewModel,
+                            onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            },
+                            onReelClick = { reelId ->
+                                navController.navigate(Screen.ReelView.createRoute(reelId))
+                            },
+                            onNavigateToAddProduct = { navController.navigate(Screen.AddProduct.route) },
+                            onNavigateToReelEditor = { navController.navigate(Screen.ReelEditor.route) },
+                            onNavigateToProfessionalMode = { navigateSingle(Screen.ProfessionalMode.route) }
+                        )
+                    }
+                    composable(
+                        Screen.ReelView.route,
+                        enterTransition = { fadeIn(animationSpec = tween(180)) },
+                        exitTransition = { fadeOut(animationSpec = tween(140)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(140)) }
+                    ) { backStackEntry ->
+                        val reelId = backStackEntry.arguments?.getString("reelId") ?: return@composable
+                        ReelViewScreen(
+                            reelId = reelId,
+                            viewModel = shopViewModel,
+                            lang = lang,
+                            onBack = { navController.popBackStack() },
+                            onNavigateToProfile = { merchantId ->
+                                if (merchantId == user?.id) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
+                                } else {
+                                    navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                }
+                            },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            }
+                        )
+                    }
+                    composable(Screen.ReelEditor.route) {
+                        ReelEditorScreen(
+                            viewModel = shopViewModel,
+                            onPublishSuccess = { reelId ->
+                                navController.navigate(Screen.ReelTracking.createRoute(reelId)) {
+                                    popUpTo(Screen.ReelEditor.route) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onCancel = { navController.popBackStack() }
+                        )
+                    }
+                    composable(Screen.Notifications.route) {
+                        NotificationsScreen(
+                            notificationViewModel = notificationViewModel,
+                            onBack = { navController.popBackStack() },
+                            onNotificationClick = { notif ->
+                                notificationViewModel.markAsRead(notif.id)
+                                when (notif.type.lowercase()) {
+                                    "order" -> navigateSingle(Screen.Orders.route)
+                                    "message", "chat", "new_message" -> {
+                                        val cid = notif.metadata["conversation_id"]
+                                            ?: notif.metadata["conversationId"]
+                                            ?: ""
+                                        if (cid.isNotBlank()) {
+                                            navigateSingle(Screen.Chat.createRoute(cid))
+                                        } else {
+                                            navigateSingle(Screen.Messages.route)
+                                        }
+                                    }
+                                    "follow" -> {
+                                        val uid = notif.metadata["actor_id"]
+                                            ?: notif.metadata["follower_id"]
+                                            ?: notif.metadata["user_id"]
+                                            ?: ""
+                                        if (uid.isNotBlank()) {
+                                            navigateSingle(Screen.MerchantProfile.createRoute(uid))
+                                        } else {
+                                            navigateSingle(Screen.Merchants.route)
+                                        }
+                                    }
+                                    "like", "comment", "reel", "new_reel" -> {
+                                        val rid = notif.metadata["reel_id"]
+                                            ?: notif.metadata["reelId"]
+                                            ?: ""
+                                        if (rid.isNotBlank()) {
+                                            navigateSingle(Screen.ReelView.createRoute(rid))
+                                        }
+                                    }
+                                    "product", "new_product" -> {
+                                        val pid = notif.metadata["product_id"]
+                                            ?: notif.metadata["productId"]
+                                            ?: ""
+                                        if (pid.isNotBlank()) {
+                                            navigateSingle(Screen.ProductDetails.createRoute(pid))
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        )
+                    }
+                    composable(Screen.Messages.route) {
+                        MessagesScreen(
+                            chatViewModel = chatViewModel,
+                            onBack = { navController.popBackStack() },
+                            onNavigateToChat = { convId ->
+                                navController.navigate(Screen.Chat.createRoute(convId))
+                            },
+                            onNewChat = {
+                                navController.navigate(Screen.Merchants.route)
+                            },
+                            lang = lang
+                        )
+                    }
+                    composable(
+                        route = Screen.Chat.route,
+                        enterTransition = { fadeIn(animationSpec = tween(180)) },
+                        exitTransition = { fadeOut(animationSpec = tween(140)) },
+                        popEnterTransition = { fadeIn(animationSpec = tween(180)) },
+                        popExitTransition = { fadeOut(animationSpec = tween(140)) },
+                        arguments = listOf(
+                            androidx.navigation.navArgument("conversationId") { type = androidx.navigation.NavType.StringType },
+                            androidx.navigation.navArgument("otherUserId") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("otherUserName") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("otherUserAvatar") { type = androidx.navigation.NavType.StringType; defaultValue = "" }
+                        )
+                    ) { backStackEntry ->
+                        val convId = backStackEntry.arguments?.getString("conversationId") ?: ""
+                        val argUserId = backStackEntry.arguments?.getString("otherUserId") ?: ""
+                        val argUserName = backStackEntry.arguments?.getString("otherUserName") ?: ""
+                        val argUserAvatar = backStackEntry.arguments?.getString("otherUserAvatar") ?: ""
+                        val conversationList by chatViewModel.conversations.collectAsStateWithLifecycle()
+                        val currentConv = conversationList.firstOrNull { it.id == convId }
+                        val resolvedOtherUserId = if (currentConv?.otherUserId?.isNotBlank() == true) currentConv.otherUserId else argUserId
+                        val resolvedOtherUserName = if (currentConv?.name?.isNotBlank() == true) currentConv.name else if (argUserName.isNotBlank()) argUserName else "تاجر غسان ستور"
+                        val resolvedOtherAvatar = if (currentConv?.otherUserAvatar?.isNotBlank() == true) currentConv.otherUserAvatar else argUserAvatar
+                        ChatScreen(
+                            chatViewModel = chatViewModel,
+                            productViewModel = hiltViewModel(),
+                            conversationId = convId,
+                            otherUserId = resolvedOtherUserId,
+                            otherUserName = resolvedOtherUserName,
+                            otherUserAvatar = resolvedOtherAvatar,
+                            lang = lang,
+                            onBack = { navController.popBackStack() },
+                            onProfile = { userId ->
+                                if (userId.isNotBlank()) {
+                                    navController.navigate(Screen.MerchantProfile.createRoute(userId))
+                                }
+                            },
+                            onVoiceCall = { userId, name, initial, callId, channel ->
+                                navController.navigate(
+                                    Screen.Call.createRoute(name, initial, userId, false, callId, channel, false)
+                                )
+                            },
+                            onVideoCall = { userId, name, initial, callId, channel ->
+                                navController.navigate(
+                                    Screen.Call.createRoute(name, initial, userId, true, callId, channel, false)
+                                )
+                            },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            }
+                        )
+                    }
+                    composable(
+                        route = Screen.Call.route,
+                        arguments = listOf(
+                            androidx.navigation.navArgument("peerName") { type = androidx.navigation.NavType.StringType },
+                            androidx.navigation.navArgument("peerInitial") { type = androidx.navigation.NavType.StringType },
+                            androidx.navigation.navArgument("userId") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("video") { type = androidx.navigation.NavType.StringType; defaultValue = "false" },
+                            androidx.navigation.navArgument("callId") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("channel") { type = androidx.navigation.NavType.StringType; defaultValue = "" },
+                            androidx.navigation.navArgument("incoming") { type = androidx.navigation.NavType.StringType; defaultValue = "false" }
+                        )
+                    ) { backStackEntry ->
+                        val peerName = backStackEntry.arguments?.getString("peerName") ?: "User"
+                        val peerInitial = backStackEntry.arguments?.getString("peerInitial") ?: "?"
+                        val callUserId = backStackEntry.arguments?.getString("userId") ?: ""
+                        val callIsVideo = backStackEntry.arguments?.getString("video") == "true"
+                        val callIdArg = backStackEntry.arguments?.getString("callId") ?: ""
+                        val callChannel = backStackEntry.arguments?.getString("channel") ?: ""
+                        val callIncoming = backStackEntry.arguments?.getString("incoming") == "true"
+                        CallScreen(
+                            peerName = peerName,
+                            peerInitial = peerInitial,
+                            peerId = callUserId,
+                            isVideo = callIsVideo,
+                            callId = callIdArg,
+                            channel = callChannel,
+                            isIncoming = callIncoming,
+                            lang = lang,
+                            chatViewModel = chatViewModel,
+                            onEndCall = { navController.popBackStack() }
+                        )
+                    }
+                    composable(Screen.EmailVerification.route) { backStackEntry ->
+                        val email = backStackEntry.arguments?.getString("email") ?: ""
+                        if (email.isBlank()) {
+                            LaunchedEffect(Unit) { navController.popBackStack() }
+                            return@composable
+                        }
+                        EmailVerificationScreen(
+                            email = email,
+                            onVerificationSuccess = {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { inclusive = true }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(Screen.ProductDetails.route) { backStackEntry ->
+                        val productId = backStackEntry.arguments?.getString("productId") ?: ""
+                        ProductDetailsScreen(
+                            shopViewModel = shopViewModel,
+                            productId = productId,
+                            onBack = { navController.popBackStack() },
+                            onNavigateToProfile = { merchantId ->
+                                if (merchantId == user?.id) {
+                                    navController.navigate(Screen.Profile.route) {
+                                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                        launchSingleTop = true; restoreState = true
+                                    }
+                                } else {
+                                    navController.navigate(Screen.MerchantProfile.createRoute(merchantId))
+                                }
+                            },
+                            onNavigateToChat = { convId, otherId, otherName, otherAvatar ->
+                                navController.navigate(Screen.Chat.createRoute(convId, otherId, otherName, otherAvatar))
+                            },
+                            onNavigateToOrders = { navigateSingle(Screen.Orders.route) }
+                        )
+                    }
+                    composable(Screen.PrivacyPolicy.route) {
+                        PrivacyPolicyScreen(onBack = { navController.popBackStack() })
+                    }
+                    composable(Screen.Subscription.route) {
+                        SubscriptionScreen(
+                            viewModel = shopViewModel,
+                            authViewModel = authViewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(Screen.AiChat.route) {
+                        AiChatScreen(
+                            authViewModel = authViewModel,
+                            shopViewModel = shopViewModel,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable(Screen.CategoriesBrowser.route) {
+                        CategoriesBrowserScreen(
+                            authViewModel = authViewModel,
+                            shopViewModel = shopViewModel,
+                            onBack = { navController.popBackStack() },
+                            onProductClick = { productId ->
+                                navController.navigate(Screen.ProductDetails.createRoute(productId))
+                            }
+                        )
+                    }
+                    composable(
+                        route = Screen.ReelTracking.route,
+                        arguments = listOf(
+                            androidx.navigation.navArgument("reelId") { type = androidx.navigation.NavType.StringType }
+                        )
+                    ) { backStackEntry ->
+                        val reelId = backStackEntry.arguments?.getString("reelId") ?: return@composable
+                        ReelTrackingScreen(
+                            reelId = reelId,
+                            viewModel = shopViewModel,
+                            onDone = {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true; inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                }
+            }
+        }
+        }
+        IncomingCallOverlay(
+            lang = lang,
+            onAccept = { incoming ->
+                navController.navigate(
+                    Screen.Call.createRoute(
+                        incoming.peerName,
+                        incoming.peerInitial,
+                        incoming.peerId,
+                        incoming.isVideo,
+                        incoming.callId,
+                        incoming.channel,
+                        true
+                    )
+                )
+            }
+        )
+    }
+}
+@Composable
+fun AppBottomNavigation(
+    navController: NavHostController,
+    currentRoute: String?,
+    modifier: Modifier = Modifier,
+    lang: AppLanguage = AppLanguage.ARABIC,
+    isProfessional: Boolean = false,
+    onAddClick: () -> Unit = {}
+) {
+    val glassHighlight = LocalAppColors.current.glassHighlight
+    NavigationBar(
+        modifier = modifier.fillMaxWidth().drawBehind {
+            drawLine(
+                color = glassHighlight,
+                start = Offset(0f, 0f),
+                end = Offset(size.width, 0f),
+                strokeWidth = 1.dp.toPx()
+            )
+        },
+        containerColor = LocalAppColors.current.glassFillStrong,
+        contentColor = LocalAppColors.current.onSurface,
+        tonalElevation = 0.dp
+    ) {
+        NavigationBarItem(
+            selected = currentRoute == Screen.Home.route,
+            onClick = {
+                navController.navigate(Screen.Home.route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true; restoreState = true
+                }
+            },
+            icon = { Icon(Icons.Default.Home, contentDescription = null) },
+            label = { Text(Localization.getString("nav_home", lang), style = MaterialTheme.typography.labelSmall) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = Brand,
+                selectedTextColor = Brand,
+                indicatorColor = LocalAppColors.current.glassFill,
+                unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+            )
+        )
+        NavigationBarItem(
+            selected = currentRoute == Screen.Explore.route,
+            onClick = {
+                navController.navigate(Screen.Explore.route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true; restoreState = true
+                }
+            },
+            icon = { Icon(Icons.Default.OndemandVideo, contentDescription = null) },
+            label = { Text(Localization.getString("nav_reels", lang), style = MaterialTheme.typography.labelSmall) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = Brand,
+                selectedTextColor = Brand,
+                indicatorColor = LocalAppColors.current.glassFill,
+                unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+            )
+        )
+        if (isProfessional) {
+        NavigationBarItem(
+            selected = false,
+            onClick = onAddClick,
+            icon = {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .liquidGlass(CircleShape, LocalAppColors.current.glassFillStrong),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = Localization.getString("nav_add", lang),
+                        tint = Brand,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            },
+            label = {},
+            alwaysShowLabel = false,
+            colors = NavigationBarItemDefaults.colors(
+                indicatorColor = Color.Transparent
+            )
+        )
+        }
+        if (isProfessional) {
+            NavigationBarItem(
+                selected = currentRoute == Screen.Dashboard.route,
+                onClick = {
+                    navController.navigate(Screen.Dashboard.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true; restoreState = true
+                    }
+                },
+                icon = { Icon(Icons.Default.BarChart, contentDescription = null) },
+                label = { Text(Localization.getString("nav_stats", lang), style = MaterialTheme.typography.labelSmall) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Brand,
+                    selectedTextColor = Brand,
+                    indicatorColor = LocalAppColors.current.glassFill,
+                    unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                    unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+                )
+            )
+        } else {
+            NavigationBarItem(
+                selected = currentRoute == Screen.Merchants.route,
+                onClick = {
+                    navController.navigate(Screen.Merchants.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true; restoreState = true
+                    }
+                },
+                icon = { Icon(Icons.Default.Storefront, contentDescription = null) },
+                label = { Text(Localization.getString("stores", lang), style = MaterialTheme.typography.labelSmall) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = Brand,
+                    selectedTextColor = Brand,
+                    indicatorColor = LocalAppColors.current.glassFill,
+                    unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                    unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+                )
+            )
+        }
+        NavigationBarItem(
+            selected = currentRoute == Screen.Profile.route,
+            onClick = {
+                navController.navigate(Screen.Profile.route) {
+                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                    launchSingleTop = true; restoreState = true
+                }
+            },
+            icon = { Icon(Icons.Default.Person, contentDescription = null) },
+            label = { Text(Localization.getString("nav_profile", lang), style = MaterialTheme.typography.labelSmall) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = Brand,
+                selectedTextColor = Brand,
+                indicatorColor = LocalAppColors.current.glassFill,
+                unselectedIconColor = LocalAppColors.current.onSurfaceMuted,
+                unselectedTextColor = LocalAppColors.current.onSurfaceMuted
+            )
+        )
+    }
+}

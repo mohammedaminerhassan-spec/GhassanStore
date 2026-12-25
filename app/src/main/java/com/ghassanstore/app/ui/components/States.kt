@@ -1,0 +1,152 @@
+package com.ghassanstore.app.ui.components
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ghassanstore.app.ui.theme.*
+val LocalShimmerTransition = compositionLocalOf<InfiniteTransition?> { null }
+@Composable
+fun ShimmerEffectHost(content: @Composable () -> Unit) {
+    val transition = rememberInfiniteTransition(label = "shimmer_host")
+    CompositionLocalProvider(LocalShimmerTransition provides transition) {
+        content()
+    }
+}
+
+fun Modifier.shimmerEffect(): Modifier = composed {
+    val shared = LocalShimmerTransition.current
+    val ownTransition = if (shared == null) rememberInfiniteTransition(label = "shimmer") else null
+    val transition = shared ?: ownTransition!!
+    val translateAnim by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1000f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_translate"
+    )
+    val appColors = LocalAppColors.current
+    val colors = remember(appColors.surface, appColors.surfaceHigh) {
+        listOf(appColors.surface, appColors.surfaceHigh, appColors.surface)
+    }
+    drawBehind {
+        drawRect(
+            Brush.linearGradient(
+                colors = colors,
+                start = Offset(translateAnim - 300f, 0f),
+                end = Offset(translateAnim, 0f)
+            )
+        )
+    }
+}
+@Composable
+fun EmptyState(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null
+) {
+    Column(
+        modifier = modifier.padding(AppSpacing.xxl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(80.dp)
+                .background(
+                    Brush.radialGradient(
+                        listOf(BrandLight.copy(alpha = 0.2f), Color.Transparent)
+                    ),
+                    CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = BrandLight.copy(alpha = 0.7f),
+                modifier = Modifier.size(40.dp)
+            )
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = LocalAppColors.current.onBackground
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalAppColors.current.onSurfaceMuted,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            lineHeight = 20.sp
+        )
+        action?.invoke()
+    }
+}
+@Composable
+fun ShimmerPlaceholder(modifier: Modifier = Modifier, shape: RoundedCornerShape = RoundedCornerShape(AppRadius.sm)) {
+    Box(modifier = modifier.clip(shape).shimmerEffect())
+}
+@Composable
+fun ErrorState(
+    message: String,
+    modifier: Modifier = Modifier,
+    onRetry: (() -> Unit)? = null
+) {
+    Column(
+        modifier = modifier.padding(AppSpacing.xxl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(AppSpacing.lg)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(72.dp)
+                .background(Error.copy(alpha = 0.15f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = null,
+                tint = Error,
+                modifier = Modifier.size(36.dp)
+            )
+        }
+        Text(
+            text = "حدث خطأ ما",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = LocalAppColors.current.onBackground
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = LocalAppColors.current.onSurfaceMuted,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+        if (onRetry != null) {
+            PrimaryButton(text = "إعادة المحاولة", onClick = onRetry)
+        }
+    }
+}

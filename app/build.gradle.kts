@@ -20,7 +20,7 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 android {
-    namespace = "com.example"
+    namespace = "com.ghassanstore.app"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -49,7 +49,7 @@ android {
     val computedVersionCode = ciBuildNumber?.let { fileVersionCode + it } ?: fileVersionCode
     val computedVersionName = if (ciBuildNumber != null) "$fileVersionName.$ciBuildNumber" else fileVersionName
     defaultConfig {
-        applicationId = "com.example.ghassanstore"
+        applicationId = "com.ghassanstore.app"
         minSdk = 24
         targetSdk = 37
         versionCode = computedVersionCode

@@ -126,6 +126,22 @@ BEGIN
     END IF;
 END $$;
 
+-- Legacy DBs may already have these helpers with different signatures/return
+-- types; drop by name (any signature) so the functions below can be created.
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure::text AS sig
+               FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public'
+                AND p.proname IN ('expire_stale_subscriptions', 'maintenance_job_claim',
+                                  'maintenance_job_finish', 'cleanup_expired_refresh_tokens',
+                                  'run_due_maintenance_jobs')
+    LOOP
+        EXECUTE 'DROP FUNCTION IF EXISTS ' || r.sig;
+    END LOOP;
+END $$;
+
 CREATE OR REPLACE FUNCTION expire_stale_subscriptions(p_batch_size INTEGER DEFAULT 1000)
 RETURNS BIGINT AS $$
 DECLARE v_batch INTEGER:=GREATEST(COALESCE(p_batch_size,1000),1); v_rows BIGINT; v_total BIGINT:=0;

@@ -1,0 +1,56 @@
+package com.ghassanstore.app.ui.viewmodel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.ghassanstore.app.core.domain.Result
+import com.ghassanstore.app.domain.repository.ai.IDashboardAnalyticsRepository
+import com.ghassanstore.app.ui.state.DashboardUiState
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+import com.ghassanstore.app.ui.state.userErrorString
+@HiltViewModel
+class DashboardViewModel @Inject constructor(
+    private val repository: IDashboardAnalyticsRepository,
+    private val savedStateHandle: androidx.lifecycle.SavedStateHandle
+) : ViewModel() {
+    private val _state = MutableStateFlow(DashboardUiState())
+    val state: StateFlow<DashboardUiState> = _state.asStateFlow()
+    var currentPeriod: String = savedStateHandle["period"] ?: DEFAULT_PERIOD
+        private set
+    private var loadJob: kotlinx.coroutines.Job? = null
+    init {
+        load(currentPeriod)
+    }
+    fun onPeriodChanged(period: String) {
+        if (period == currentPeriod && _state.value.overview != null) return
+        currentPeriod = period
+        savedStateHandle["period"] = period
+        load(period)
+    }
+    fun refresh() {
+        load(currentPeriod)
+    }
+    private fun load(period: String, silent: Boolean = false) {
+        if (!silent) _state.update { it.copy(isLoading = true, error = null) }
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            when (val result = repository.getOverview(period)) {
+                is Result.Success -> {
+                    if (period != currentPeriod) return@launch
+                    _state.update { it.copy(isLoading = false, overview = result.data, error = null) }
+                }
+                is Result.Error -> {
+                    if (period != currentPeriod) return@launch
+                    _state.update { it.copy(isLoading = false, error = userErrorString(result.error)) }
+                }
+            }
+        }
+    }
+    companion object {
+        const val DEFAULT_PERIOD = "week"
+    }
+}

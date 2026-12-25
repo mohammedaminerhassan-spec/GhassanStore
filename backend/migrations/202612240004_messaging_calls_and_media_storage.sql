@@ -159,6 +159,20 @@ CREATE TABLE IF NOT EXISTS upload_reservations (
 );
 CREATE INDEX IF NOT EXISTS idx_upload_reservations_user_expiry ON upload_reservations(user_id,expires_at);
 
+-- Legacy DBs may already have these helpers with different signatures/return
+-- types; drop by name (any signature) so CREATE OR REPLACE below can proceed.
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN SELECT p.oid::regprocedure::text AS sig
+               FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public'
+                AND p.proname IN ('reserve_upload_bytes', 'release_upload_bytes')
+    LOOP
+        EXECUTE 'DROP FUNCTION IF EXISTS ' || r.sig;
+    END LOOP;
+END $$;
+
 CREATE OR REPLACE FUNCTION reserve_upload_bytes(p_user TEXT,p_bytes BIGINT,p_max_bytes BIGINT)
 RETURNS BOOLEAN AS $$
 DECLARE v_day DATE:=(NOW() AT TIME ZONE 'UTC')::date; v_reserved BOOLEAN;

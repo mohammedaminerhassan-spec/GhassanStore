@@ -197,8 +197,7 @@ pub async fn create(
         .clone()
         .or_else(|| body.moderation_frame_urls_camel.clone())
         .unwrap_or_default();
-    let moderation_frames_json =
-        serde_json::to_string(&moderation_frames).unwrap_or_else(|_| "[]".to_string());
+    let moderation_frames_json = serde_json::json!(moderation_frames);
     sqlx::query(
         "INSERT INTO reels (id, product_id, video_uri, thumbnail_uri, audio_uri, description, \
          title, category, language, media_type, mime_type, file_size, duration_seconds, width, \

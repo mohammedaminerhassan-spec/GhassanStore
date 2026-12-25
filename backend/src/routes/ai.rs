@@ -490,8 +490,6 @@ pub async fn track_event(
 #[derive(Deserialize)]
 pub struct PriceRangeRequest {
     pub category: Option<String>,
-    pub title: Option<String>,
-    pub description: Option<String>,
 }
 
 pub async fn price_range(

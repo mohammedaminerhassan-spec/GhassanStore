@@ -393,6 +393,9 @@ pub async fn presign(
         return Err(bad_request("file_too_large"));
     }
     // Daily upload quota reserved in Postgres (works without Redis).
+    // Reservation + asset rows are written in one transaction so a failed
+    // insert never leaks a reservation (or quota) behind.
+    let mut tx = state.db.begin().await?;
     let quota_mb = state.cfg.upload_daily_quota_mb;
     if quota_mb > 0 {
         let reserved: bool = sqlx::query_scalar(
@@ -401,7 +404,7 @@ pub async fn presign(
         .bind(&auth.id)
         .bind(size)
         .bind(quota_mb * 1024 * 1024)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
         if !reserved {
             return Err(ApiError::RateLimited("too_many_uploads".to_string()));
@@ -429,7 +432,7 @@ pub async fn presign(
     .bind(size)
     .bind(&public_url)
     .bind(expires_at)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
     sqlx::query(
         "INSERT INTO media_assets (storage_kind, bucket, object_key, public_url, owner_id, kind, byte_size, mime_type) \
@@ -442,8 +445,9 @@ pub async fn presign(
     .bind(&kind)
     .bind(size)
     .bind(&content_type)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let upload_url = presign_url(&state, "PUT", &object_key, Some(&content_type), ttl);
     Ok(HttpResponse::Ok().json(json!({

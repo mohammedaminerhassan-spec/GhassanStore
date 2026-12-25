@@ -1,0 +1,554 @@
+package com.ghassanstore.app.data.push
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.media.RingtoneManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import com.ghassanstore.app.BuildConfig
+import com.ghassanstore.app.MainActivity
+import com.ghassanstore.app.R
+import com.ghassanstore.app.core.security.SecureStorage
+import com.ghassanstore.app.core.security.StorageKeys
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import androidx.core.graphics.createBitmap
+@AndroidEntryPoint
+class MyFirebaseMessagingService : FirebaseMessagingService() {
+    @Inject lateinit var secureStorage: SecureStorage
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private fun persistPushNotification(data: Map<String, String>, title: String, body: String, type: String) {
+        val serverId = data["notification_id"] ?: data["id"] ?: data["message_id"]
+        serviceScope.launch {
+            try {
+                val owner = try { secureStorage.getString(SecureStorage.KEY_USER_ID, null).orEmpty() } catch (_: Exception) { "" }
+                val dao = com.ghassanstore.app.data.database.ShopDatabase.getDatabase(applicationContext).shopDao()
+                dao.insertNotification(
+                    com.ghassanstore.app.data.database.NotificationEntity(
+                        id = serverId?.takeIf { it.isNotBlank() }
+                            ?: "push_" + java.util.UUID.randomUUID().toString(),
+                        title = title,
+                        body = body,
+                        type = type.uppercase(),
+                        metadataJson = org.json.JSONObject(data as Map<*, *>).toString(),
+                        createdAt = System.currentTimeMillis(),
+                        ownerId = owner
+                    )
+                )
+            } catch (_: Exception) {}
+        }
+    }
+    private fun pushKey(data: Map<String, String>, fallback: String): String =
+        (data["notification_id"] ?: data["id"] ?: data["message_id"] ?: fallback)
+    companion object {
+        const val CHANNEL_CALLS = "calls"
+        const val CHANNEL_FOLLOWS = "follows"
+        const val CHANNEL_MESSAGES = "messages"
+        const val CHANNEL_SOCIAL = "social"
+        const val EXTRA_CALL_ID = "call_id"
+        const val EXTRA_CHANNEL = "channel"
+        const val EXTRA_CALL_TYPE = "call_type"
+        const val EXTRA_PEER_ID = "peer_id"
+        const val EXTRA_PEER_NAME = "peer_name"
+        const val EXTRA_PEER_AVATAR = "peer_avatar"
+        const val EXTRA_AUTO_ACCEPT = "auto_accept"
+        const val ACTION_DECLINE = "com.ghassanstore.app.action.DECLINE_CALL"
+        fun callTag(callId: Long): String = "call_$callId"
+        private val RELEASE_AVATAR_HOSTS = setOf(
+            "ghassanstore.ma", "api.ghassanstore.ma", "cdn.ghassanstore.ma"
+        )
+        private fun isAllowedReleaseAvatarHost(host: String): Boolean =
+            host in RELEASE_AVATAR_HOSTS || host.endsWith(".ghassanstore.ma")
+        private fun isLocalDebugHttpHost(host: String): Boolean {
+            if (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2") return true
+            val octets = host.split('.')
+            if (octets.size != 4) return false
+            val nums = octets.map { it.toIntOrNull() }
+            if (!nums.all { it != null && it in 0..255 }) return false
+            val a = nums[0]!!
+            val b = nums[1]!!
+            return a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31)
+        }
+        fun ensureChannels(context: Context) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_CALLS,
+                        "Calls",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), null)
+                        enableVibration(true)
+                        vibrationPattern = longArrayOf(0, 600, 500, 600, 500, 600)
+                        setShowBadge(false)
+                    }
+                )
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_FOLLOWS,
+                        "المتابعات / Follows",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), null)
+                        enableVibration(true)
+                        vibrationPattern = longArrayOf(0, 250, 180, 250)
+                        setShowBadge(true)
+                    }
+                )
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_MESSAGES,
+                        "الرسائل / Messages",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), null)
+                        enableVibration(true)
+                        vibrationPattern = longArrayOf(0, 250, 180, 250)
+                        setShowBadge(true)
+                    }
+                )
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_SOCIAL,
+                        "التفاعلات / Social",
+                        NotificationManager.IMPORTANCE_HIGH
+                    ).apply {
+                        setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), null)
+                        enableVibration(true)
+                        vibrationPattern = longArrayOf(0, 250, 180, 250)
+                        setShowBadge(true)
+                    }
+                )
+            }
+        }
+    }
+    override fun onNewToken(token: String) {
+        super.onNewToken(token)
+        try {
+            secureStorage.putString(StorageKeys.PENDING_FCM_TOKEN, token)
+            secureStorage.putString(StorageKeys.ACTIVE_FCM_TOKEN, token)
+        } catch (_: Exception) {}
+        serviceScope.launch {
+            val ok = try { com.ghassanstore.app.data.push.PushRegistrar.registerPushToken(token) } catch (_: Exception) { false }
+            if (ok) {
+                try { secureStorage.remove(StorageKeys.PENDING_FCM_TOKEN) } catch (_: Exception) {}
+            }
+        }
+    }
+    override fun onDestroy() {
+        super.onDestroy()
+        serviceScope.cancel()
+    }
+    override fun onMessageReceived(message: RemoteMessage) {
+        super.onMessageReceived(message)
+        val memoryToken = com.ghassanstore.app.core.security.TokenStore.getToken()
+        val gate: Boolean = when {
+            !memoryToken.isNullOrBlank() -> true
+            else -> try {
+                !secureStorage.getString(SecureStorage.KEY_AUTH_TOKEN, null).isNullOrBlank()
+            } catch (_: Exception) {
+                false
+            }
+        }
+        if (!gate) {
+            android.util.Log.w("FCM", "Dropped push: no active session token")
+            return
+        }
+        try { ensureChannels(this) } catch (_: Exception) {}
+        val data = message.data
+        when ((data["type"] ?: "").lowercase()) {
+            "call_incoming" -> handleCallIncoming(data)
+            "follow" -> handleFollow(data)
+            "comment", "like" -> handleSocial(data)
+            "message", "new_message", "chat" -> handleChatMessage(data)
+            "product", "new_product", "reel", "new_reel" -> handleContent(data)
+            "order" -> handleOrder(data)
+            else -> android.util.Log.w("FCM", "Dropped unknown push type=${data["type"]}")
+        }
+    }
+    private fun handleCallIncoming(data: Map<String, String>) {
+        val callId = data["call_id"] ?: return
+        val peerName = data["actor_name"] ?: "User"
+        com.ghassanstore.app.data.websocket.CallSession.setIncoming(
+            com.ghassanstore.app.data.websocket.CallSession.Incoming(
+                callId = callId,
+                peerId = data["actor_id"] ?: "",
+                peerName = peerName,
+                peerInitial = peerName.firstOrNull()?.toString() ?: "?",
+                isVideo = data["call_type"].equals("video", ignoreCase = true),
+                channel = data["channel"] ?: ""
+            )
+        )
+        try {
+            val isVideoCall = data["call_type"].equals("video", ignoreCase = true)
+            val callText = if (isVideoCall) "Incoming video call" else "Incoming voice call"
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (manager != null) {
+                val openIntent = Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra("notif_type", "call")
+                    putExtra(EXTRA_CALL_ID, callId)
+                    putExtra(EXTRA_CHANNEL, data["channel"] ?: "")
+                    putExtra(EXTRA_CALL_TYPE, data["call_type"] ?: "")
+                    putExtra(EXTRA_PEER_ID, data["actor_id"] ?: "")
+                    putExtra(EXTRA_PEER_NAME, peerName)
+                    action = "OPEN_CALL"
+                }
+                val requestCode = callId.hashCode() and 0x7FFFFFFF
+                val openPending = PendingIntent.getActivity(
+                    this, requestCode, openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val builder = NotificationCompat.Builder(this, CHANNEL_CALLS)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(peerName)
+                    .setContentText(callText)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(callText))
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setAutoCancel(true)
+                    .setContentIntent(openPending)
+                val canFullScreen = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE ||
+                    manager.canUseFullScreenIntent()
+                if (canFullScreen) {
+                    builder.setFullScreenIntent(openPending, true)
+                }
+                builder.setLargeIcon(letterBitmap(peerName.firstOrNull()?.toString()?.uppercase() ?: "?"))
+                val callIdLong = callId.toLongOrNull()
+                if (callIdLong != null) {
+                    manager.notify(callTag(callIdLong), callIdLong.toInt(), builder.build())
+                } else {
+                    manager.notify(requestCode, builder.build())
+                }
+            }
+        } catch (_: Exception) {}
+        try {
+            persistPushNotification(
+                data,
+                peerName,
+                if (data["call_type"].equals("video", ignoreCase = true)) "Incoming video call" else "Incoming voice call",
+                "call"
+            )
+        } catch (_: Exception) {}
+    }
+    private fun handleFollow(data: Map<String, String>) {
+        val actorName = data["actor_name"] ?: data["title"] ?: return
+        val actorId = data["actor_id"] ?: ""
+        val actorAvatar = data["actor_avatar"] ?: ""
+        val isFollowingBack = data["is_following_back"]?.toBooleanStrictOrNull() == true
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_FOLLOWS,
+                    "المتابعات / Follows",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION), null)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(0, 250, 180, 250)
+                    setShowBadge(true)
+                }
+            )
+        }
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("notif_type", "follow")
+            putExtra(EXTRA_PEER_ID, actorId)
+            putExtra(EXTRA_PEER_NAME, actorName)
+            putExtra(EXTRA_PEER_AVATAR, actorAvatar)
+            action = "OPEN_FOLLOW"
+        }
+        val openPending = PendingIntent.getActivity(
+            this, actorId.hashCode() and 0x7FFFFFFF, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val body = if (isFollowingBack) {
+            "بدأ بمتابعتك الآن · تابعوه أيضًا / is now following you"
+        } else {
+            "بدأ بمتابعتك الآن / is now following you"
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_FOLLOWS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(actorName)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .setGroup("follows")
+            .setGroupSummary(false)
+        if (actorAvatar.isNotBlank()) {
+            builder.setLargeIcon(letterBitmap(actorName.firstOrNull()?.toString()?.uppercase() ?: "?"))
+        }
+        persistPushNotification(data, actorName, body, "follow")
+        manager.notify(pushKey(data, actorId).hashCode() and 0x7FFFFFFF, builder.build())
+        if (actorAvatar.isNotBlank()) {
+            serviceScope.launch {
+                val avatar = fetchAvatar(actorAvatar)
+                if (avatar != null) {
+                    builder.setLargeIcon(avatar)
+                    builder.setOnlyAlertOnce(true)
+                    manager.notify(pushKey(data, actorId).hashCode() and 0x7FFFFFFF, builder.build())
+                }
+            }
+        }
+    }
+    private fun handleSocial(data: Map<String, String>) {
+        val type = (data["type"] ?: "social").lowercase()
+        val title = data["title"] ?: data["actor_name"] ?: "Ghassanstore"
+        val body = data["body"] ?: data["text"] ?: "تفاعل جديد"
+        val reelId = data["reel_id"] ?: data["reelId"] ?: ""
+        val actorId = data["actor_id"] ?: ""
+        val actorName = data["actor_name"] ?: title
+        val actorAvatar = data["actor_avatar"] ?: ""
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("notif_type", "reel")
+            putExtra("reel_id", reelId)
+            putExtra(EXTRA_PEER_ID, actorId)
+            putExtra(EXTRA_PEER_NAME, actorName)
+            putExtra(EXTRA_PEER_AVATAR, actorAvatar)
+            action = "OPEN_REEL"
+        }
+        val pending = PendingIntent.getActivity(
+            this, (reelId + type).hashCode() and 0x7FFFFFFF, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_SOCIAL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("$actorName: $title")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setGroup("social")
+        persistPushNotification(data, "$actorName: $title", body, type)
+        manager.notify(pushKey(data, reelId + type + actorId).hashCode() and 0x7FFFFFFF, builder.build())
+    }
+    private fun handleChatMessage(data: Map<String, String>) {
+        if (com.ghassanstore.app.data.websocket.AppForeground.isForeground) return
+        val senderName = data["actor_name"] ?: data["sender_name"] ?: data["title"] ?: "رسالة جديدة"
+        val text = data["body"] ?: data["text"] ?: "📎 مرفق"
+        val convId = data["conversation_id"] ?: data["conversationId"] ?: ""
+        val senderId = data["actor_id"] ?: data["sender_id"] ?: ""
+        val avatar = data["actor_avatar"] ?: ""
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("notif_type", "chat")
+            putExtra("conversation_id", convId)
+            putExtra(EXTRA_PEER_ID, senderId)
+            putExtra(EXTRA_PEER_NAME, senderName)
+            putExtra(EXTRA_PEER_AVATAR, avatar)
+            action = "OPEN_CHAT"
+        }
+        val pending = PendingIntent.getActivity(
+            this, (convId + senderId).hashCode() and 0x7FFFFFFF, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(senderName)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setGroup("messages")
+            .setOnlyAlertOnce(false)
+        persistPushNotification(data, senderName, text, "message")
+        manager.notify(pushKey(data, convId.ifBlank { senderId }).hashCode() and 0x7FFFFFFF, builder.build())
+    }
+    private fun handleContent(data: Map<String, String>) {
+        val type = (data["type"] ?: "").lowercase()
+        val merchantName = data["actor_name"] ?: data["merchant_name"] ?: data["title"] ?: "متجر"
+        val title = data["title"] ?: "جديد من $merchantName"
+        val body = data["body"] ?: data["text"] ?: title
+        val productId = data["product_id"] ?: data["productId"] ?: ""
+        val reelId = data["reel_id"] ?: data["reelId"] ?: ""
+        val isReel = type.contains("reel") || (reelId.isNotBlank() && productId.isBlank())
+        val targetId = if (isReel) reelId else productId
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (isReel) {
+                putExtra("notif_type", "reel")
+                putExtra("reel_id", targetId)
+                action = "OPEN_REEL"
+            } else {
+                putExtra("notif_type", "product")
+                putExtra("product_id", targetId)
+                action = "OPEN_PRODUCT"
+            }
+            putExtra(EXTRA_PEER_NAME, merchantName)
+        }
+        val pending = PendingIntent.getActivity(
+            this, (targetId + type).hashCode() and 0x7FFFFFFF, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_SOCIAL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("$merchantName نشر ${if (isReel) "ريلز" else "منتجاً"}")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+        persistPushNotification(data, "$merchantName نشر ${if (isReel) "ريلز" else "منتجاً"}", body, type)
+        manager.notify(pushKey(data, type + ":" + targetId).hashCode() and 0x7FFFFFFF, builder.build())
+    }
+    private fun handleOrder(data: Map<String, String>) {
+        val title = data["title"] ?: "تحديث الطلب"
+        val body = data["body"] ?: data["text"] ?: ""
+        val orderId = data["order_id"] ?: data["orderId"] ?: ""
+        val status = data["status"] ?: ""
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("notif_type", "order")
+            putExtra("order_id", orderId)
+            putExtra("status", status)
+            action = "OPEN_ORDERS"
+        }
+        val notifKey = "order" + orderId + status
+        val pending = PendingIntent.getActivity(
+            this, notifKey.hashCode() and 0x7FFFFFFF, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = NotificationCompat.Builder(this, CHANNEL_SOCIAL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .setGroup("orders")
+        persistPushNotification(data, title, body, "order")
+        manager.notify(pushKey(data, notifKey).hashCode() and 0x7FFFFFFF, builder.build())
+    }
+    private suspend fun fetchAvatar(url: String): Bitmap? = withContext(Dispatchers.IO) {
+        if (url.isBlank() || url.length > 2048) return@withContext null
+        val parsed = try { java.net.URI(url) } catch (_: Exception) { return@withContext null }
+        val scheme = parsed.scheme?.lowercase()
+        val host = parsed.host?.lowercase()
+        if (scheme.isNullOrBlank() || host.isNullOrBlank()) return@withContext null
+        val isHttps = scheme == "https"
+        val isHttp = scheme == "http"
+        if (!isHttps && !isHttp) return@withContext null
+        if (BuildConfig.DEBUG) {
+            if (isHttp && !isLocalDebugHttpHost(host)) return@withContext null
+        } else {
+            if (!isHttps || !isAllowedReleaseAvatarHost(host)) return@withContext null
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            var currentUrl = URL(url)
+            var hops = 0
+            while (true) {
+                val scheme = currentUrl.protocol?.lowercase()
+                val host = currentUrl.host?.lowercase()
+                if (scheme.isNullOrBlank() || host.isNullOrBlank()) return@withContext null
+                if (BuildConfig.DEBUG) {
+                    if (scheme != "https" && scheme != "http") return@withContext null
+                    if (scheme == "http" && !isLocalDebugHttpHost(host)) return@withContext null
+                } else {
+                    if (scheme != "https" || !isAllowedReleaseAvatarHost(host)) return@withContext null
+                }
+                conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    doInput = true
+                    instanceFollowRedirects = false
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    if (++hops > 3) return@withContext null
+                    val location = conn.getHeaderField("Location") ?: return@withContext null
+                    conn.disconnect()
+                    conn = null
+                    currentUrl = URL(currentUrl, location)
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK) return@withContext null
+                break
+            }
+            val len = conn!!.contentLength
+            if (len > 1_048_576) return@withContext null
+            val tmp = java.io.File.createTempFile("avatar_", ".img", cacheDir)
+            try {
+                var total = 0L
+                conn.inputStream.use { input ->
+                    tmp.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > 1_048_576) return@withContext null
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(tmp.absolutePath, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+                if (bounds.outWidth > 2048 || bounds.outHeight > 2048) return@withContext null
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (maxDim / sample > 256) sample *= 2
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                BitmapFactory.decodeFile(tmp.absolutePath, decodeOpts)
+            } finally {
+                try { tmp.delete() } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+    private fun letterBitmap(letter: String): Bitmap {
+        val size = 128
+        val bmp = createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.rgb(124, 58, 237))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 64f
+            textAlign = Paint.Align.CENTER
+        }
+        val y = (size / 2f) - ((paint.descent() + paint.ascent()) / 2f)
+        canvas.drawText(letter, size / 2f, y, paint)
+        return bmp
+    }
+}
