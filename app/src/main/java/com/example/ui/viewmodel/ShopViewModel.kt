@@ -315,7 +315,7 @@ class ShopViewModel @Inject constructor(
                 val ok = repository.reportReelView(reelId)
                 if (ok) {
                     synchronized(viewsPrefsLock) {
-                        prefs.edit().putLong(key, System.currentTimeMillis()).apply()
+                        prefs.edit { putLong(key, System.currentTimeMillis()) }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {

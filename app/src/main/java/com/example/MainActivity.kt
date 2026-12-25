@@ -154,7 +154,7 @@ class MainActivity : ComponentActivity() {
         try { secureStorage.uiPrefs.getBoolean(KEY_NOTIFICATION_PERMISSION_PROMPTED, false) } catch (_: Exception) { false }
 
     private fun markNotifPermissionPrompted() {
-        try { secureStorage.uiPrefs.edit().putBoolean(KEY_NOTIFICATION_PERMISSION_PROMPTED, true).apply() } catch (_: Exception) {}
+        try { secureStorage.uiPrefs.edit { putBoolean(KEY_NOTIFICATION_PERMISSION_PROMPTED, true) } } catch (_: Exception) {}
     }
 
     private fun handleNotificationDeepLink(intent: Intent) {
@@ -298,9 +298,9 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) { null }
         if (stored == fingerprint) return true
         try {
-            secureStorage.uiPrefs.edit()
-                .putString(KEY_CONSUMED_INTENT_FINGERPRINT, fingerprint)
-                .apply()
+            secureStorage.uiPrefs.edit {
+                putString(KEY_CONSUMED_INTENT_FINGERPRINT, fingerprint)
+            }
         } catch (_: Exception) {}
         return false
     }

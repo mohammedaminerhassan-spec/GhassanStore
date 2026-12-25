@@ -83,7 +83,7 @@ fun AppNavigation() {
         if (showIntroSplash) {
         SplashScreen(
             onVideoEnd = {
-                introPrefs.edit().putBoolean("has_seen_intro_splash", true).apply()
+                introPrefs.edit { putBoolean("has_seen_intro_splash", true) }
                 splashDismissed = true
             },
             onLoginClick = {

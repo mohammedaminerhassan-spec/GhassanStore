@@ -2,6 +2,7 @@
 package com.example.core.security
 import android.content.Context
 import android.content.SharedPreferences
+import android.annotation.SuppressLint
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.example.core.common.ApplicationScope
@@ -14,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import androidx.core.content.edit
 class SecureStorageUnavailableException(message: String, cause: Throwable? = null) :
     RuntimeException(message, cause)
 private const val MAX_INIT_RETRIES = 3
@@ -101,15 +103,22 @@ class SecureStorage @Inject constructor(
         }
     }
     private fun removePlaintextCopy(key: String) {
-        try { uiPrefs.edit().remove(key).commit() } catch (_: Exception) {}
+        try { uiPrefs.edit(commit = true) { remove(key) } } catch (_: Exception) {}
     }
+    @SuppressLint("ApplySharedPref", "UseKtx")
     private fun storeValue(key: String, value: Any, put: (SharedPreferences.Editor) -> Unit) {
         memCache[key] = value
         val critical = isCriticalKey(key)
         val doPut: () -> Boolean = {
-            val editor = securePrefsOrInit().edit()
-            put(editor)
-            if (critical) editor.commit() else { editor.apply(); true }
+            val prefs = securePrefsOrInit()
+            if (critical) {
+                val editor = prefs.edit()
+                put(editor)
+                editor.commit()
+            } else {
+                prefs.edit { put(this) }
+                true
+            }
         }
         if (onMainThread()) {
             warmUpAsync()
@@ -134,13 +143,14 @@ class SecureStorage @Inject constructor(
     }
     fun putString(key: String, value: String) {
         if (isUiOnlyKey(key)) {
-            uiPrefs.edit().putString(key, value).apply()
+            uiPrefs.edit { putString(key, value) }
             return
         }
         storeValue(key, value) { it.putString(key, value) }
     }
     fun getString(key: String, defaultValue: String? = null): String? =
         getStringSafe(key, defaultValue)
+    @SuppressLint("ApplySharedPref", "UseKtx")
     fun getStringSafe(key: String, defaultValue: String? = null): String? {
         if (isUiOnlyKey(key)) {
             return try { uiPrefs.getString(key, defaultValue) } catch (_: Exception) { defaultValue }
@@ -173,7 +183,7 @@ class SecureStorage @Inject constructor(
     }
     fun putBoolean(key: String, value: Boolean) {
         if (isUiOnlyKey(key)) {
-            uiPrefs.edit().putBoolean(key, value).apply()
+            uiPrefs.edit { putBoolean(key, value) }
             return
         }
         storeValue(key, value) { it.putBoolean(key, value) }
@@ -198,14 +208,14 @@ class SecureStorage @Inject constructor(
     }
     fun putLong(key: String, value: Long) {
         if (isUiOnlyKey(key)) {
-            uiPrefs.edit().putLong(key, value).apply()
+            uiPrefs.edit { putLong(key, value) }
             return
         }
         storeValue(key, value) { it.putLong(key, value) }
     }
     fun putInt(key: String, value: Int) {
         if (isUiOnlyKey(key)) {
-            uiPrefs.edit().putInt(key, value).apply()
+            uiPrefs.edit { putInt(key, value) }
             return
         }
         storeValue(key, value) { it.putInt(key, value) }
@@ -230,7 +240,7 @@ class SecureStorage @Inject constructor(
     }
     fun putStringSet(key: String, values: Set<String>) {
         if (isUiOnlyKey(key)) {
-            uiPrefs.edit().putStringSet(key, values).apply()
+            uiPrefs.edit { putStringSet(key, values) }
             return
         }
         storeValue(key, HashSet(values)) { it.putStringSet(key, values) }
@@ -247,8 +257,8 @@ class SecureStorage @Inject constructor(
                     val legacy = try { securePrefsOrInit().getStringSet(key, null) } catch (_: Exception) { null }
                     if (legacy != null) {
                         try {
-                            uiPrefs.edit().putStringSet(key, legacy).apply()
-                            securePrefsOrInit().edit().remove(key).commit()
+                            uiPrefs.edit { putStringSet(key, legacy) }
+                            securePrefsOrInit().edit(commit = true) { remove(key) }
                         } catch (_: Exception) {  }
                         legacy
                     } else defaultValue
@@ -290,9 +300,9 @@ class SecureStorage @Inject constructor(
         keys.forEach { memCache.remove(it) }
         val removeFromSecure: () -> Unit = {
             try {
-                val ed = securePrefsOrInit().edit()
-                keys.forEach { ed.remove(it) }
-                ed.commit()
+                securePrefsOrInit().edit(commit = true) {
+                    keys.forEach { remove(it) }
+                }
             } catch (_: Exception) {}
         }
         if (onMainThread() && !secureReady) {
@@ -302,9 +312,9 @@ class SecureStorage @Inject constructor(
             removeFromSecure()
         }
         try {
-            val ed = uiPrefs.edit()
-            keys.forEach { ed.remove(it) }
-            ed.commit()
+            uiPrefs.edit(commit = true) {
+                keys.forEach { remove(it) }
+            }
         } catch (_: Exception) {}
         try { com.example.core.security.TokenStore.clearToken() } catch (_: Exception) {}
     }

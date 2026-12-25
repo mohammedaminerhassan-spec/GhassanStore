@@ -46,6 +46,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.core.net.toUri
+import androidx.core.content.edit
 private const val SUPPORT_EMAIL = "support@ghassanstore.ma"
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -410,7 +412,7 @@ fun SettingsScreen(
                     tint = MaterialTheme.colorScheme.error,
                     onClick = {
                         val intent = Intent(Intent.ACTION_SENDTO).apply {
-                            data = Uri.parse("mailto:$SUPPORT_EMAIL")
+                            data = ("mailto:$SUPPORT_EMAIL").toUri()
                             putExtra(Intent.EXTRA_SUBJECT, "${Localization.getString("support_label", lang)} - Ghassanstore")
                         }
                         try {
@@ -443,7 +445,7 @@ fun SettingsScreen(
                     onClick = {
                         val target = !crashEnabled
                         crashEnabled = target
-                        crashPrefs.edit().putBoolean("crashlytics_enabled", target).apply()
+                        crashPrefs.edit { putBoolean("crashlytics_enabled", target) }
                         Toast.makeText(
                             context,
                             if (lang == AppLanguage.ARABIC) {

@@ -42,10 +42,10 @@ class MerchantStore(
     private fun persistPagingLocked() {
         val owner = pagingOwner ?: return
         try {
-            prefs().edit()
-                .putInt("page_$owner", nextPage)
-                .putBoolean("has_more_$owner", hasMorePages)
-                .apply()
+            prefs().edit {
+                putInt("page_$owner", nextPage)
+                putBoolean("has_more_$owner", hasMorePages)
+            }
         } catch (_: Exception) {}
     }
 

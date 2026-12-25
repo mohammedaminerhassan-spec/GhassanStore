@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import androidx.core.content.edit
 class SessionState(
     private val context: Context,
     private val shopDao: ShopDao,
@@ -172,10 +173,10 @@ class SessionState(
     fun storeCursor(feed: String, cursor: String?) {
         try {
             val key = cursorKey(feed)
-            prefs().edit().apply {
+            prefs().edit {
                 putBoolean(cursorStateKey(feed), true)
                 if (cursor.isNullOrBlank()) remove(key) else putString(key, cursor)
-            }.apply()
+            }
         } catch (_: Exception) {}
     }
     fun clearSessionLocal(capturedOwner: String? = null) {
@@ -225,9 +226,9 @@ class SessionState(
             for (key in StorageKeys.SESSION_KEYS) {
                 try { secureStorage.remove(key) } catch (_: Exception) {}
             }
-            try { context.getSharedPreferences("ghassanstore_cursor", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
+            try { context.getSharedPreferences("ghassanstore_cursor", android.content.Context.MODE_PRIVATE).edit { clear() } } catch (_: Exception) {}
             try { secureStorage.remove("active_conversation_id") } catch (_: Exception) {}
-            try { context.getSharedPreferences("ghassanstore_views", android.content.Context.MODE_PRIVATE).edit().clear().apply() } catch (_: Exception) {}
+            try { context.getSharedPreferences("ghassanstore_views", android.content.Context.MODE_PRIVATE).edit { clear() } } catch (_: Exception) {}
             try { com.google.firebase.auth.FirebaseAuth.getInstance().signOut() } catch (_: Exception) {}
         }
     }
