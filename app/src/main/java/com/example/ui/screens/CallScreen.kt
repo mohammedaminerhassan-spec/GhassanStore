@@ -73,6 +73,25 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+private class CallJavascriptBridge(
+    private val onSignal: (String, String) -> Unit,
+    private val onConnected: () -> Unit,
+    private val onStateChange: (String) -> Unit,
+    private val onCallEnded: () -> Unit,
+) {
+    @JavascriptInterface
+    fun signal(type: String, payload: String) = onSignal(type, payload)
+
+    @JavascriptInterface
+    fun onConnected() = onConnected.invoke()
+
+    @JavascriptInterface
+    fun onStateChange(state: String) = onStateChange.invoke(state)
+
+    @JavascriptInterface
+    fun callEnded() = onCallEnded.invoke()
+}
+
 @Composable
 fun CallScreen(
     peerName: String,
@@ -142,9 +161,8 @@ fun CallScreen(
     }
 
     val bridge = remember {
-        object {
-            @JavascriptInterface
-            fun signal(type: String, payload: String) {
+        CallJavascriptBridge(
+            onSignal = { type, payload ->
                 scope.launch {
                     val obj = try {
                         if (type == "candidate") JSONObject(payload)
@@ -154,26 +172,14 @@ fun CallScreen(
                     }
                     chatViewModel.sendCallSignal(peerId, type, obj, callId, callTypeStr, channel)
                 }
-            }
-
-            @JavascriptInterface
-            fun onConnected() {
-                scope.launch { connected = true }
-            }
-
-            @JavascriptInterface
-            fun onStateChange(state: String) {
+            },
+            onConnected = { scope.launch { connected = true } },
+            onStateChange = { state ->
                 Log.d("CallWeb", "RTC state=$state")
-                if (state == "connected") {
-                    scope.launch { connected = true }
-                }
-            }
-
-            @JavascriptInterface
-            fun callEnded() {
-                scope.launch { finish(sendHangup = false) }
-            }
-        }
+                if (state == "connected") scope.launch { connected = true }
+            },
+            onCallEnded = { scope.launch { finish(sendHangup = false) } }
+        )
     }
 
     val webView = remember {
