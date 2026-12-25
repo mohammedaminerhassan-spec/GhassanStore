@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -103,6 +104,10 @@ fun LoginScreen(
     var showConfirmPassword by rememberSaveable { mutableStateOf(false) }
     var agreedToPolicy by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    // Configuration-aware strings captured in composition: stringResource
+    // recomposes on configuration changes, context.getString() can go stale.
+    val googleWebClientId = stringResource(R.string.default_web_client_id)
+    val noGoogleAccountError = stringResource(R.string.error_no_google_account)
     val credentialManager = remember { CredentialManager.create(context) }
     val googleScope = rememberCoroutineScope()
     var googleLoading by remember { mutableStateOf(false) }
@@ -119,7 +124,7 @@ fun LoginScreen(
             try {
                 val googleIdOption = GetGoogleIdOption.Builder()
                     .setFilterByAuthorizedAccounts(false)
-                    .setServerClientId(context.getString(R.string.default_web_client_id))
+                    .setServerClientId(googleWebClientId)
                     .setAutoSelectEnabled(false)
                     .build()
                 val request = GetCredentialRequest.Builder()
@@ -135,7 +140,7 @@ fun LoginScreen(
                 )
             } catch (e: NoCredentialException) {
                 android.util.Log.w("GoogleSignIn", "No Google credential available", e)
-                Toast.makeText(context, context.getString(R.string.error_no_google_account), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, noGoogleAccountError, Toast.LENGTH_SHORT).show()
             } catch (e: GetCredentialException) {
                 android.util.Log.e("GoogleSignIn", "Google sign in failed: ${e.message}", e)
                 Toast.makeText(context, Localization.getString("error_login", lang), Toast.LENGTH_LONG).show()

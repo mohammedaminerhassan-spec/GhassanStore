@@ -631,8 +631,9 @@ fun ReelFullScreenItem(
             run {
                 val posterUri = reel.thumbnailUri.ifBlank { associatedProduct?.logoUri ?: "" }
                 if (posterUri.isNotBlank()) {
-                    val config = androidx.compose.ui.platform.LocalConfiguration.current
-                    val posterW = (config.screenWidthDp * config.densityDpi / 160).coerceIn(480, 1080)
+                    val windowWidthPx = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width
+                    val density = androidx.compose.ui.platform.LocalDensity.current.density
+                    val posterW = (windowWidthPx / density).toInt().coerceIn(480, 1080)
                     AsyncImage(
                         model = com.ghassanstore.app.ui.components.rememberPosterRequest(
                             posterUri, posterW, (posterW * 16 / 9).coerceAtMost(1920)

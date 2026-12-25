@@ -20,7 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,10 +38,9 @@ fun PrivacyPolicyScreen(
     authViewModel: AuthViewModel = hiltViewModel()
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val privacyUrl = context.getString(R.string.privacy_policy_url)
-    val termsUrl = context.getString(R.string.terms_url)
-    val deletionUrl = context.getString(R.string.data_deletion_url)
+    val privacyUrl = stringResource(R.string.privacy_policy_url)
+    val termsUrl = stringResource(R.string.terms_url)
+    val deletionUrl = stringResource(R.string.data_deletion_url)
     var currentUrl by rememberSaveable { mutableStateOf(privacyUrl) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var isLoading by rememberSaveable { mutableStateOf(true) }

@@ -173,7 +173,6 @@ class ProductViewModel @Inject constructor(
         }
     }
     override fun onCleared() {
-        super.onCleared()
         merchantJob?.cancel()
         loadJob?.cancel()
     }

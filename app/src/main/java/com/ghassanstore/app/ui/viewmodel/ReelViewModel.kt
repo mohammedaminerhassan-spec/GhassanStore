@@ -72,7 +72,6 @@ class ReelViewModel @Inject constructor(
         _merchantReels.value = emptyList()
     }
     override fun onCleared() {
-        super.onCleared()
         reelsJob?.cancel()
         merchantReelsJob?.cancel()
     }

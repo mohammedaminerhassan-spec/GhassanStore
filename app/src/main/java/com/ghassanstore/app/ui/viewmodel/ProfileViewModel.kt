@@ -318,7 +318,6 @@ class ProfileViewModel @Inject constructor(
         _visitorFollowers.value = 0
     }
     override fun onCleared() {
-        super.onCleared()
         followerJob?.cancel()
         productsJob?.cancel()
         reelsJob?.cancel()

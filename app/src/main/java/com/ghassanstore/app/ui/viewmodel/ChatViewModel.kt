@@ -726,7 +726,6 @@ class ChatViewModel @Inject constructor(
         secureStorage.putString("active_conversation_id", "")
     }
     override fun onCleared() {
-        super.onCleared()
         messagesJob?.cancel()
         typingClearJob?.cancel()
         reconnectedSubscribers.clear()
