@@ -6,12 +6,12 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.Log
-import androidx.media3.common.Effects
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
@@ -397,9 +397,10 @@ object ReelVideoTranscoder {
                     }
                 })
                 .build()
-            val effects = Effects.Builder()
-                .setVideoEffects(listOf(Presentation.createForHeight(720)))
-                .build()
+            val effects = Effects(
+                emptyList(),
+                listOf(Presentation.createForHeight(720))
+            )
             val edited = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
                 .setEffects(effects)
                 .build()

@@ -285,12 +285,12 @@ fun ProfileScreen(
                 if (user != null) {
                     Spacer(Modifier.height(4.dp))
                     com.ghassanstore.app.ui.components.GsBadge(
-                        text = if (user.isProfessional) {
+                        text = if (user?.isProfessional == true) {
                             if (lang == AppLanguage.ENGLISH) "Business account" else "حساب تجاري"
                         } else {
                             if (lang == AppLanguage.ENGLISH) "Personal account" else "حساب شخصي"
                         },
-                        color = if (user.isProfessional) Brand else LocalAppColors.current.onSurfaceMuted
+                        color = if (user?.isProfessional == true) Brand else LocalAppColors.current.onSurfaceMuted
                     )
                 }
                 val savedBio = user?.storeDescription?.takeIf { it.isNotBlank() }

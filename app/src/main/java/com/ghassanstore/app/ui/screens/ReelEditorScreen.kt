@@ -168,10 +168,14 @@ fun ReelEditorScreen(
             try {
                 // Stage 1: real compression, mapped to 0..70% of the bar.
                 stageLabel = "جارٍ ضغط الفيديو…"
-                val prep = ReelVideoTranscoder.prepareReelVideo(context, uri) { p ->
-                    overallProgress = p * 0.7f
-                    viewModel.updateReelUploadProgress(reelId, overallProgress)
-                }.getOrElse { throw it }
+                val prep = ReelVideoTranscoder.prepareReelVideo(
+                    context = context,
+                    inputUri = uri,
+                    onProgress = { p ->
+                        overallProgress = p * 0.7f
+                        viewModel.updateReelUploadProgress(reelId, overallProgress)
+                    }
+                ).getOrElse { throw it }
 
                 val (persistentVideo, persistentThumb) = withContext(Dispatchers.IO) {
                     val pVideo = MediaStorage.copyUriToPersistent(context, prep.outputUri, "reel_video")
