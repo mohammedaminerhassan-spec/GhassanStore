@@ -337,6 +337,11 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
   "ksp"(libs.hilt.android.compiler)
+  // Hilt 2.61 bundles kotlin-metadata-jvm 2.3.x, which cannot read Kotlin
+  // 2.5 metadata (hiltJavaCompile fails). Force the Kotlin-versioned
+  // metadata library onto the processor classpath (Dagger workaround,
+  // google/dagger#5415). Remove once Hilt ships >= 2.5 metadata support.
+  "ksp"(libs.kotlin.metadata.jvm)
   implementation(libs.hilt.android)
   implementation(libs.androidx.hilt.navigation.compose)
   implementation(libs.androidx.hilt.work)
@@ -350,6 +355,8 @@ dependencies {
   debugImplementation(libs.leakcanary)
 }
 configurations.configureEach {
+  // See the kotlin-metadata-jvm note above (Kotlin 2.5 vs Hilt 2.61).
+  resolutionStrategy.force("org.jetbrains.kotlin:kotlin-metadata-jvm:${libs.versions.kotlin.get()}")
   if (name.startsWith("hiltAnnotationProcessor")) {
     exclude(mapOf("group" to "com.squareup.moshi", "module" to "moshi-kotlin-codegen"))
   }
