@@ -136,6 +136,8 @@ object GeoUtils {
         ) == PackageManager.PERMISSION_GRANTED
         return fine || coarse
     }
+    // Permission is checked immediately before the Play Services location calls.
+    @android.annotation.SuppressLint("MissingPermission")
     suspend fun getCurrentLocation(context: Context): Location? {
         if (!hasLocationPermission(context)) return null
         return withTimeoutOrNull(4_000L) {

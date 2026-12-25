@@ -67,7 +67,17 @@ jobs:
           fi
 
       - name: Android debug tests, build and lint
-        run: bash ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
+        run: |
+          set +e
+          bash ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --stacktrace
+          build_status=$?
+          lint_report="app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt"
+          if [ -f "$lint_report" ]; then
+            echo "::group::Complete Android lint report"
+            cat "$lint_report"
+            echo "::endgroup::"
+          fi
+          exit "$build_status"
 
       - name: Build signed release APK
         if: ${{ env.HAS_RELEASE_SECRETS == 'true' }}
