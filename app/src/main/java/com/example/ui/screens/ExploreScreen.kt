@@ -458,10 +458,10 @@ private fun ReelsEmptyState(onRefresh: (() -> Unit)? = null) {
 @Composable
 private fun ReelProgressBar(
     isPrepared: Boolean,
-    isPlaying: Boolean = true,
     getPositionMs: () -> Float,
     getDurationMs: () -> Float,
     modifier: Modifier = Modifier,
+    isPlaying: Boolean = true,
 ) {
     var position by remember { mutableFloatStateOf(0f) }
     var duration by remember { mutableFloatStateOf(1f) }

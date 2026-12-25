@@ -24,13 +24,13 @@ data class LatLng(val latitude: Double, val longitude: Double)
 @Composable
 fun LightMapView(
     center: LatLng,
+    modifier: Modifier = Modifier,
     markers: List<LatLng> = emptyList(),
     onTap: ((LatLng) -> Unit)? = null,
     enabled: Boolean = true,
     myLocation: LatLng? = null,
     zoom: Double = 15.0,
-    recenterKey: Any? = null,
-    modifier: Modifier = Modifier
+    recenterKey: Any? = null
 ) {
     val scheme = MaterialTheme.colorScheme
     val (bg, blockColor, roadMinor, roadMajor) = remember(scheme) {

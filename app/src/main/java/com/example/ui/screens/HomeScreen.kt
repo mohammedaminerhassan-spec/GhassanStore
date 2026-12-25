@@ -62,10 +62,10 @@ fun HomeScreen(
     onNavigateToChat: () -> Unit,
     onProductClick: (String) -> Unit,
     onOpenDrawer: () -> Unit,
+    modifier: Modifier = Modifier,
     onOrdersClick: () -> Unit = {},
     onOpenCategories: () -> Unit = {},
-    ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
-    modifier: Modifier = Modifier
+    ordersViewModel: com.example.ui.viewmodel.OrdersViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val favoriteProductIds by productViewModel.favoriteProductIds.collectAsStateWithLifecycle()
@@ -881,8 +881,9 @@ fun ProductItemCard(
     isFavorite: Boolean,
     onFavoriteToggle: () -> Unit,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier.width(168.dp)
+    modifier: Modifier = Modifier
 ) {
+    val cardModifier = if (modifier === Modifier) Modifier.width(168.dp) else modifier
     val (displayImage, isBarcode) = remember(product.logoUri, product.imagesUris, product.barcodeImageUri) {
         val raw = when {
             product.logoUri.isNotBlank() && product.logoUri != "placeholder" && product.logoUri != "default_logo" -> product.logoUri
@@ -895,7 +896,7 @@ fun ProductItemCard(
         Pair(url, barcode)
     }
     GsCard(
-        modifier = modifier
+        modifier = cardModifier
             .clickable { onClick() },
         containerColor = LocalAppColors.current.surfaceVariant
     ) {

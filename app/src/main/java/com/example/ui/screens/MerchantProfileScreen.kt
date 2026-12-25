@@ -52,15 +52,15 @@ import kotlinx.coroutines.flow.filter
 @Composable
 fun MerchantProfileScreen(
     merchantId: String,
-    profileViewModel: ProfileViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     shopViewModel: com.example.ui.viewmodel.ShopViewModel,
     authViewModel: AuthViewModel,
+    modifier: Modifier = Modifier,
+    profileViewModel: ProfileViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     reelViewModel: ReelViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(),
     onBack: () -> Unit = {},
     onNavigateToMessage: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onProductClick: (String) -> Unit = {},
-    onReelClick: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    onReelClick: (String) -> Unit = {}
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val user by authViewModel.currentUser.collectAsStateWithLifecycle()

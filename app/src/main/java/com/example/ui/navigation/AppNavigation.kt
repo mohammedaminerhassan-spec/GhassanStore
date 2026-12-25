@@ -776,10 +776,10 @@ LaunchedEffect(user, currentRoute) {
 fun AppBottomNavigation(
     navController: NavHostController,
     currentRoute: String?,
+    modifier: Modifier = Modifier,
     lang: AppLanguage = AppLanguage.ARABIC,
     isProfessional: Boolean = false,
-    onAddClick: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onAddClick: () -> Unit = {}
 ) {
     val glassHighlight = LocalAppColors.current.glassHighlight
     NavigationBar(

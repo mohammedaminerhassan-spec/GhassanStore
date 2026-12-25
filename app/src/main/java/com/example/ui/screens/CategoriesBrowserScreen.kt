@@ -52,9 +52,9 @@ fun CategoriesBrowserScreen(
     productViewModel: ProductViewModel = hiltViewModel(),
     authViewModel: AuthViewModel = hiltViewModel(),
     shopViewModel: com.example.ui.viewmodel.ShopViewModel,
+    modifier: Modifier = Modifier,
     onBack: () -> Unit = {},
-    onProductClick: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    onProductClick: (String) -> Unit = {}
 ) {
     val lang by authViewModel.appLanguage.collectAsStateWithLifecycle()
     val localProducts by productViewModel.products.collectAsStateWithLifecycle()

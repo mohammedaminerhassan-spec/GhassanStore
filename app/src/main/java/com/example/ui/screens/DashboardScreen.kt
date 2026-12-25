@@ -97,12 +97,12 @@ private fun DashboardSectionTitle(title: String, icon: ImageVector? = null) {
 @Composable
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 fun DashboardScreen(
+    modifier: Modifier = Modifier,
     authViewModel: AuthViewModel = hiltViewModel(),
     dashboardViewModel: DashboardViewModel = hiltViewModel(),
     productViewModel: ProductViewModel = hiltViewModel(),
     reelViewModel: ReelViewModel = hiltViewModel(),
     liveAnalyticsViewModel: LiveAnalyticsViewModel = hiltViewModel(),
-    modifier: Modifier = Modifier,
     onNavigateToContentManagement: () -> Unit = {},
     onOpenProduct: (String) -> Unit = {},
     onOpenReel: (String) -> Unit = {}

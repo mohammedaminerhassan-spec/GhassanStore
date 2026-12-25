@@ -14,8 +14,8 @@ import com.example.ui.theme.*
 @Composable
 fun GsBadge(
     text: String,
-    color: Color = BrandLight,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    color: Color = BrandLight
 ) {
     Box(
         modifier = modifier
