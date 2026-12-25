@@ -142,7 +142,7 @@ fun CallScreen(
             chatViewModel.endCallAsync(cid)
         }
         CallSession.clearIncoming(callId)
-        CallSession.setCallActive(false)
+        CallSession.markCallActive(false)
         com.ghassanstore.app.data.websocket.CallForegroundService.stop(context.applicationContext)
         onEndCall()
     }
@@ -166,7 +166,7 @@ fun CallScreen(
     }
     LaunchedEffect(Unit) {
         if (!permGranted) permissionLauncher.launch(requiredPerms)
-        CallSession.setCallActive(true)
+        CallSession.markCallActive(true)
     }
     LaunchedEffect(permGranted) {
         if (permGranted) {
@@ -283,7 +283,7 @@ fun CallScreen(
                 if (cid > 0L) chatViewModel.endCallAsync(cid)
                 CallSession.clearIncoming(callId)
             }
-            CallSession.setCallActive(false)
+            CallSession.markCallActive(false)
             com.ghassanstore.app.data.websocket.CallForegroundService.stop(context.applicationContext)
             webView.post {
                 try { webView.destroy() } catch (_: Exception) {}

@@ -31,7 +31,7 @@ object CallSession {
     @Volatile
     var isCallActive: Boolean = false
 
-    fun setCallActive(active: Boolean) {
+    fun markCallActive(active: Boolean) {
         isCallActive = active
     }
 
