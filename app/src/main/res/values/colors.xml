@@ -1,53 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-
-    <color name="brand_primary">#7C3AED</color>
 <color name="notification_accent">#7C3AED</color>
-    <color name="brand_primary_variant">#8B5CF6</color>
-    <color name="brand_secondary">#06B6D4</color>
-    <color name="brand_secondary_variant">#0891B2</color>
-
-    <color name="error">#EF4444</color>
-    <color name="error_container">#FEE2E2</color>
-    <color name="on_error">#FFFFFF</color>
-    <color name="on_error_container">#7F1D1D</color>
-
-    <color name="dark_surface">#0B0F1A</color>
-    <color name="dark_surface_variant">#141A2E</color>
-    <color name="dark_surface_high">#1E243B</color>
-    <color name="dark_on_surface">#F1F5F9</color>
-    <color name="dark_on_surface_variant">#94A3B8</color>
-    <color name="dark_on_surface_disabled">#475569</color>
-
     <color name="background">#F8F8FB</color>
     <color name="dark_background">#0A0A0F</color>
-    <color name="dark_on_background">#F8FAFC</color>
-
-    <color name="brand_on_primary">#FFFFFF</color>
-    <color name="brand_on_secondary">#FFFFFF</color>
-
-    <color name="white">#FFFFFFFF</color>
-    <color name="black">#FF000000</color>
-    <color name="transparent">#00000000</color>
-
-    <color name="gold">#C5A862</color>
-    <color name="gold_light">#D4B87A</color>
-
-    <color name="success">#10B981</color>
-    <color name="success_light">#34D399</color>
-    <color name="success_container">#064E3B</color>
-    <color name="warning">#F59E0B</color>
-    <color name="warning_light">#FBBF24</color>
-    <color name="warning_container">#78350F</color>
-
-    <color name="gradient_brand_start">#7C3AED</color>
-    <color name="gradient_brand_end">#06B6D4</color>
-
     <color name="ic_launcher_background">#000000</color>
-
-    <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF6200EE</color>
-    <color name="purple_700">#FF3700B3</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
 </resources>

@@ -6,24 +6,4 @@
     <string name="privacy_policy_url">https://ghassanstore.ma/privacy-policy</string>
     <string name="terms_url">https://ghassanstore.ma/terms</string>
     <string name="data_deletion_url">https://ghassanstore.ma/data-deletion</string>
-    <string name="security_policy_url">https://ghassanstore.ma/security-policy</string>
-
-    <string name="login_title">مرحباً بك مجدداً!</string>
-    <string name="signup_title">انضم إلى آلاف التجار المغاربة</string>
-    <string name="email_label">البريد الإلكتروني (Gmail)</string>
-    <string name="password_label">كلمة المرور</string>
-    <string name="name_label">اسم التاجر / المتجر</string>
-    <string name="phone_label">رقم الهاتف (WhatsApp)</string>
-    <string name="login_btn">تسجيل الدخول</string>
-    <string name="signup_btn">إنشاء حساب</string>
-    <string name="google_login">متابعة مع Google</string>
-    <string name="has_account">لديك حساب بالفعل؟</string>
-    <string name="no_account">ليس لديك حساب؟</string>
-    <string name="loading">جاري التحميل...</string>
-
-    <string name="error_invalid_email">البريد الإلكتروني يجب أن يكون Gmail صحيح</string>
-    <string name="error_user_not_found">المستخدم غير موجود</string>
-    <string name="error_wrong_password">كلمة المرور غير صحيحة</string>
-    <string name="error_email_exists">هذا البريد الإلكتروني مسجل مسبقاً</string>
-    <string name="error_generic">حدث خطأ ما، يرجى المحاولة لاحقاً</string>
 </resources>
